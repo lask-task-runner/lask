@@ -92,6 +92,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [11.10 Secret References (`secrets`)](#1110-secret-references-secrets)
     - [11.11 Formatting (`fmt`)](#1111-formatting-fmt)
     - [11.12 Signals](#1112-signals)
+    - [11.13 Servers (`serve`)](#1113-servers-serve)
   - [12. Observability](#12-observability)
     - [12.1 Observation Targets and Design Principles](#121-observation-targets-and-design-principles)
     - [12.2 Execution Log](#122-execution-log)
@@ -3340,7 +3341,7 @@ Develop:
 
 - `check`: returns static validation results.
 - `fmt`: formats the project's `.lask` files in a single style, or checks that they are formatted (11.11).
-- `serve`: provides editor integration (Language Server Protocol) functionality. It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
+- `serve`: starts a server (11.13). `serve lsp`, which `serve` alone also starts, provides editor integration (Language Server Protocol) functionality. It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one. `serve otel` runs a local trace viewer to send the traces of runs to (12.10).
 - `completion`: prints the shell completion script.
 - `version`: prints the version.
 
@@ -3365,7 +3366,8 @@ Common options:
 Minimal syntax per subcommand:
 
 ```text
-lask serve [--stdio | --tcp --port <n>]
+lask serve [lsp] [--stdio | --tcp --port <n>]
+lask serve otel [--ui-port <n>] [--otlp-port <n>]
 lask check [--module <path>]
 lask fmt [--module <path>] [--check] [<path> ...]
 lask fmt --stdin [--check]
@@ -4315,6 +4317,26 @@ The reaper:
 `cmd`:
 
 - `cmd` (11.8) does not stop on a signal: SIGTERM is passed on to the program it runs, and SIGINT reaches it from the terminal. Its exit code is the program's.
+
+### 11.13 Servers (`serve`)
+
+`serve` starts a long-running server, named by a word after it:
+
+```text
+lask serve [lsp]
+lask serve otel [--ui-port <n>] [--otlp-port <n>]
+```
+
+- `lsp` is the language server of editor integration (11.1). It is what `serve` alone starts, which is how an editor starts it.
+- `otel` runs, on the container engine (10.2), a trace viewer the traces of runs can be sent to (12.10): an OpenTelemetry collector, Tempo to keep the traces and Grafana to look at them, in one container (`grafana/otel-lgtm`, pinned to a version and digest). It is meant for looking at runs on a development machine, not for keeping them: nothing is kept once it stops.
+
+`serve otel`:
+
+- Pulls the image when the engine does not have it, reporting its progress on stderr. This is the one image lask pulls outside `sync` (11.7): it belongs to lask, not to a project, and needs no module.
+- Runs the container as `lask-otel`, publishing Grafana on `--ui-port` (3000 by default) and the OTLP/HTTP endpoint on `--otlp-port` (4318 by default), on the loopback interface only, since its Grafana lets anyone who reaches it in without signing in.
+- Once every part of the container is up, writes to stdout where Grafana is, a link to the traces of lask runs in it, the endpoint, and how to send a run's trace there (`--otlp-endpoint`, or `OTEL_EXPORTER_OTLP_ENDPOINT`).
+- Runs until SIGINT or SIGTERM, then stops the container, which is removed as it stops, and exits `0`.
+- An engine that cannot be reached, an image that cannot be pulled, or a container that does not start — a port in use, say — or that stops on its own, is `E-IO-ENV-RESOLVE` (exit code 3), with the last lines the container wrote.
 
 ## 12. Observability
 

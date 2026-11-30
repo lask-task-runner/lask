@@ -38,6 +38,7 @@ library
       Command.Lask.Progress
       Command.Lask.Project
       Command.Lask.Secrets
+      Command.Lask.ServeOtel
       Command.Lask.Table
       Language.Lask
       Language.Lask.Access
@@ -309,6 +310,7 @@ test-suite lask-e2e
       Cli.RetrySpec
       Cli.SecretRefsSpec
       Cli.SecretsSpec
+      Cli.ServeSpec
       Cli.SignalSpec
       Cli.TraceExportSpec
       ErrorCodeSpec

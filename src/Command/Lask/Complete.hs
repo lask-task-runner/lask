@@ -641,7 +641,7 @@ rootCommands =
       { -- Any number of files and directories.
         cmdPos = repeat (PosPath (PathSuffix ".lask"))
       },
-    plain "serve" "Start the language server" [],
+    Cmd "serve" "Start a server: the language server (the default), or a trace viewer" serveSubs [helpOpt] [] NoBoundary,
     (plain "completion" "Print the shell completion script" []) {cmdPos = [PosShell]},
     plain "version" "Print the lask version" []
   ]
@@ -707,6 +707,15 @@ rootCommands =
           }
       ]
 
+    serveSubs =
+      [ plain "lsp" "Start the language server" [],
+        plain
+          "otel"
+          "Run a local trace viewer (Grafana) to send the traces of runs to"
+          [ valueOpt "ui-port" VOpaque "Host port of Grafana",
+            valueOpt "otlp-port" VOpaque "Host port of the OTLP/HTTP endpoint"
+          ]
+      ]
     envsSubs =
       [ (plain "list" "List the environments, what the lock resolves them to, what requires them, and whether each image is on the container engine" commonOpts)
           { cmdPos = [PosFunction]

@@ -6,6 +6,7 @@ module Command.Lask.Options
     CommonOpts (..),
     commonOpts,
     RunOpts (..),
+    ServeOtelOpts (..),
     ObsOpts (..),
     EnvsOpts (..),
     SecretsOpts (..),
@@ -106,8 +107,17 @@ data FmtOpts = FmtOpts
     fmtPaths :: [FilePath]
   }
 
+-- | @lask serve otel@ (spec 11.13): the host ports of the trace
+-- viewer.
+data ServeOtelOpts = ServeOtelOpts
+  { otelUiPort :: Int,
+    otelOtlpPort :: Int
+  }
+
 data RootCommand
-  = CmdServe
+  = -- | @lask serve@ and @lask serve lsp@: the language server.
+    CmdServe
+  | CmdServeOtel ServeOtelOpts
   | CmdCheck CommonOpts
   | CmdFmt FmtOpts
   | CmdRun RunOpts
@@ -261,6 +271,7 @@ pFunctionPath = many (T.pack <$> argument str (metavar "FUNCTION..."))
 commonOpts :: Applicative f => (CommonOpts -> f CommonOpts) -> RootCommand -> f RootCommand
 commonOpts f cmd = case cmd of
   CmdServe -> pure CmdServe
+  CmdServeOtel o -> pure (CmdServeOtel o)
   CmdCheck o -> CmdCheck <$> f o
   CmdFmt o -> (\c -> CmdFmt o {fmtCommon = c}) <$> f (fmtCommon o)
   CmdRun o -> CmdRun <$> run o
@@ -333,7 +344,7 @@ pRootCommand =
       ( commandGroup "Develop:"
           <> command "check" (withHelp (CmdCheck <$> pCommon) (progDesc "Statically validate the module"))
           <> command "fmt" (withHelp (CmdFmt <$> pFmtOpts) (progDesc "Format the project's .lask files"))
-          <> command "serve" (withHelp (pure CmdServe) (progDesc "Start the language server"))
+          <> command "serve" (withHelp pServeCommand (progDesc "Start a server: the language server (the default), or a trace viewer"))
           <> command
             "completion"
             ( withHelp
@@ -377,6 +388,25 @@ runOptionsHelp subcommand =
     desc
       | subcommand == "eval" = "Run a function and print its result"
       | otherwise = "Run a function (result is not printed)"
+
+-- | @lask serve@ alone is the language server, which is what an editor
+-- starts (spec 11.1).
+pServeCommand :: Parser RootCommand
+pServeCommand =
+  hsubparser
+    ( command "lsp" (info (pure CmdServe) (progDesc "Start the language server"))
+        <> command
+          "otel"
+          ( info
+              ( fmap CmdServeOtel $
+                  ServeOtelOpts
+                    <$> option auto (long "ui-port" <> metavar "PORT" <> value 3000 <> showDefault <> help "Host port of Grafana")
+                    <*> option auto (long "otlp-port" <> metavar "PORT" <> value 4318 <> showDefault <> help "Host port of the OTLP/HTTP endpoint")
+              )
+              (progDesc "Run a local trace viewer (Grafana) to send the traces of runs to")
+          )
+    )
+    <|> pure CmdServe
 
 pEnvsCommand :: Parser RootCommand
 pEnvsCommand =

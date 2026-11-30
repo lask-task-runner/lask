@@ -194,6 +194,14 @@ fakeDocker =
       "  ps) case \"$*\" in *io.lask.owner=*) echo lask-left-behind ;; esac ;;",
       "  run) prev=''",
       "    case \" $* \" in *' -d '*) echo container-id; exit 0 ;; esac",
+      -- The trace viewer of `serve otel` (spec 11.13): ready at once,
+      -- and running until it is stopped.
+      "    case \"$*\" in *grafana/otel-lgtm*)",
+      "      [ -f \"$S/otel-fails\" ] && { cat \"$S/otel-fails\" >&2; exit 125; }",
+      "      echo 'Grafana is up and running. Startup time: 1 seconds'",
+      "      echo 'The OpenTelemetry collector and the Grafana LGTM stack are up and running. (created /tmp/ready)'",
+      "      while [ ! -f \"$S/stopped-lask-otel\" ]; do sleep 0.1; done; exit 0 ;;",
+      "    esac",
       "    touch \"$S/workload-ran\"",
       "    [ -f \"$S/run-fails\" ] && { cat \"$S/run-fails\" >&2; exit \"$(cat \"$S/run-exit\")\"; }",
       -- The container of a with_container session: ready at once, and
@@ -210,7 +218,8 @@ fakeDocker =
       "    fed=''; case \"$*\" in *lask_command=*) fed=$(cat) ;; esac",
       "    case \"$* $fed\" in *'sleep 30'*) sleep 30 ;; esac; echo ran ;;",
       "  exec) case \"$*\" in *lask_command=*) last=$(cat) ;; *) for a in \"$@\"; do last=\"$a\"; done ;; esac; echo \"exec: $last\" ;;",
-      "  stop|rm) ;;",
+      "  stop) for a in \"$@\"; do last=\"$a\"; done; touch \"$S/stopped-$last\" ;;",
+      "  rm) ;;",
       "  *) echo \"fake docker: unsupported: $*\" >&2; exit 2 ;;",
       "esac"
     ]
