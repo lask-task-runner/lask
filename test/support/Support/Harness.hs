@@ -187,12 +187,30 @@ fakeDocker =
       -- A variable named by `--env NAME` is taken from the client's
       -- environment, as docker takes it; @env@ records what it found.
       "  network) case \"$2\" in create) echo net-id ;; esac ;;",
-      "  logs) echo '{\"event\":\"ready\"}'; [ -f \"$S/workload-ran\" ] && [ -f \"$S/denied\" ] && cat \"$S/denied\"; exit 0 ;;",
+      "  logs) case \"$*\" in *lask-otel*)",
+      "      [ -f \"$S/otel-dies\" ] && { echo 'otel-collector: cannot bind'; exit 0; }",
+      "      echo 'The OpenTelemetry collector and the Grafana LGTM stack are up and running. (created /tmp/ready)'; exit 0 ;; esac",
+      "    echo '{\"event\":\"ready\"}'; [ -f \"$S/workload-ran\" ] && [ -f \"$S/denied\" ] && cat \"$S/denied\"; exit 0 ;;",
       "  inspect) echo true ;;",
       -- The containers an invocation labelled as its own, as the
       -- reaper asks for them (spec 11.12).
-      "  ps) case \"$*\" in *io.lask.owner=*) echo lask-left-behind ;; esac ;;",
+      -- The trace viewer of `otel serve` (spec 11.13) is running from
+      -- its `run` until it is stopped.
+      "  ps) case \"$*\" in",
+      "      *io.lask.owner=*) echo lask-left-behind ;;",
+      "      *io.lask.server=otel*) [ -f \"$S/otel-running\" ] && [ ! -f \"$S/stopped-lask-otel\" ] && echo lask-otel; exit 0 ;;",
+      "    esac ;;",
       "  run) prev=''",
+      -- The trace viewer: ready at once, and running until it is
+      -- stopped, when it ends as a stopped container does.
+      "    case \"$*\" in *grafana/otel-lgtm*)",
+      "      [ -f \"$S/otel-fails\" ] && { cat \"$S/otel-fails\" >&2; exit 125; }",
+      "      touch \"$S/otel-running\"",
+      "      case \" $* \" in *' -d '*) echo otel-container-id; exit 0 ;; esac",
+      "      echo 'Grafana is up and running. Startup time: 1 seconds'",
+      "      echo 'The OpenTelemetry collector and the Grafana LGTM stack are up and running. (created /tmp/ready)'",
+      "      while [ ! -f \"$S/stopped-lask-otel\" ]; do sleep 0.1; done; exit 143 ;;",
+      "    esac",
       "    case \" $* \" in *' -d '*) echo container-id; exit 0 ;; esac",
       "    touch \"$S/workload-ran\"",
       "    [ -f \"$S/run-fails\" ] && { cat \"$S/run-fails\" >&2; exit \"$(cat \"$S/run-exit\")\"; }",
@@ -210,7 +228,8 @@ fakeDocker =
       "    fed=''; case \"$*\" in *lask_command=*) fed=$(cat) ;; esac",
       "    case \"$* $fed\" in *'sleep 30'*) sleep 30 ;; esac; echo ran ;;",
       "  exec) case \"$*\" in *lask_command=*) last=$(cat) ;; *) for a in \"$@\"; do last=\"$a\"; done ;; esac; echo \"exec: $last\" ;;",
-      "  stop|rm) ;;",
+      "  stop) for a in \"$@\"; do last=\"$a\"; done; touch \"$S/stopped-$last\" ;;",
+      "  rm) ;;",
       "  *) echo \"fake docker: unsupported: $*\" >&2; exit 2 ;;",
       "esac"
     ]

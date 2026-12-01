@@ -92,6 +92,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [11.10 Secret References (`secrets`)](#1110-secret-references-secrets)
     - [11.11 Formatting (`fmt`)](#1111-formatting-fmt)
     - [11.12 Signals](#1112-signals)
+    - [11.13 Servers (`lsp`, `otel`)](#1113-servers-lsp-otel)
   - [12. Observability](#12-observability)
     - [12.1 Observation Targets and Design Principles](#121-observation-targets-and-design-principles)
     - [12.2 Execution Log](#122-execution-log)
@@ -283,7 +284,7 @@ The contiguous block of comments directly above a declaration (Chapter 5) is the
   - `@hidden`: excludes the declaration from listings (11.6). Help requested by name is still displayed.
 - Unknown tags are not errors; they are carried through into the description as written (forward compatibility).
 - An `@param` that names a parameter the declaration does not have is not an error either. It is reported as the advisory diagnostic `W-DOC-PARAM-UNKNOWN` (14.2).
-- Documentation comments have no effect on static or dynamic semantics. They are consumed by editor integration (`serve`) and by help display (11.6).
+- Documentation comments have no effect on static or dynamic semantics. They are consumed by editor integration (`lsp serve`) and by help display (11.6).
 
 ### 3.2 Identifiers
 
@@ -2744,7 +2745,7 @@ Reading:
 - A run reads each secret at most once. Two references that name the same secret (the same path and version, differing in their field at most) are answered by the same read, also when they are read concurrently (6.3). For a store that issues a new credential on every read, this is what makes the fields of one credential agree.
 - A resolved value is kept in memory for the rest of the run only. Nothing is written to disk.
 - Resolution never changes the process environment. A command reads the variables of its execution environment (10.6), and a `local` command that reads the variable itself sees the reference, not the secret; a value reaches a command only as the program passes it on, for instance as `#alpine:3.20{ env: { "TOKEN": get_env("TOKEN") } }`.
-- Nothing that does not evaluate a program resolves a reference: `check`, `serve`, completion and help never reach a store. `cmd --help` (11.8) reports a command whose environment reads a reference without resolving it.
+- Nothing that does not evaluate a program resolves a reference: `check`, `lsp serve`, completion and help never reach a store. `cmd --help` (11.8) reports a command whose environment reads a reference without resolving it.
 
 The `vault` scheme (HashiCorp Vault, and stores serving the same HTTP API, such as OpenBao):
 
@@ -3246,7 +3247,7 @@ pick(): String within { secrets: [token] } = $[#alpine:3.22.2{ env: { "T": token
 leak(--key!!: String = get_env("AWS_SECRET_ACCESS_KEY")): String within { secrets: [key] } =
   $[#alpine:3.22.2] echo #{key}
 ```
-- Checking is part of static verification (Chapter 7), and is made by `check`, `run`, `eval`, `repl`, `cmd` and `serve` before anything runs. The diagnostic is placed in what the broken constraint covers: for a parametric use, at the call that resolved it; for a use written in the covered declaration, or for a module constraint in the module, where the use is written; and for one reached through a call, at the call in the covered declaration, or the last call in the module, that leads out of it, since the declaration called keeps to its own constraints. Uses reached through one call are reported there once. It names the constraint, the declaration covered by it, the declarations through which the use is reached (`bad → release_of`), where the use is written, and the component that exceeds or cannot be determined, with its value as written.
+- Checking is part of static verification (Chapter 7), and is made by `check`, `run`, `eval`, `repl`, `cmd` and `lsp serve` before anything runs. The diagnostic is placed in what the broken constraint covers: for a parametric use, at the call that resolved it; for a use written in the covered declaration, or for a module constraint in the module, where the use is written; and for one reached through a call, at the call in the covered declaration, or the last call in the module, that leads out of it, since the declaration called keeps to its own constraints. Uses reached through one call are reported there once. It names the constraint, the declaration covered by it, the declarations through which the use is reached (`bad → release_of`), where the use is written, and the component that exceeds or cannot be determined, with its value as written.
 - `cmd` checks the environment of the command word it runs against the module constraint of the module that declares the word, before it runs; declaring the word is not a use, so `check` does not.
 - A constraint bounds the commands of a program. It does not bound `sync` (11.7), which runs no task: what a build of a recipe reaches is fixed by 10.3, and its probe runs only `command -v`.
 - What is not covered by a constraint is checked by nothing here, and any expression may give its options, as 10.2 allows.
@@ -3340,7 +3341,8 @@ Develop:
 
 - `check`: returns static validation results.
 - `fmt`: formats the project's `.lask` files in a single style, or checks that they are formatted (11.11).
-- `serve`: provides editor integration (Language Server Protocol) functionality. It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
+- `lsp serve`: provides editor integration (Language Server Protocol) functionality (11.13). It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
+- `otel serve` / `otel stop`: start and stop a local trace viewer to send the traces of runs to (11.13, 12.10).
 - `completion`: prints the shell completion script.
 - `version`: prints the version.
 
@@ -3365,7 +3367,9 @@ Common options:
 Minimal syntax per subcommand:
 
 ```text
-lask serve [--stdio | --tcp --port <n>]
+lask lsp serve [--stdio | --tcp --port <n>]
+lask otel serve [--detach] [--ui-port <n>] [--otlp-port <n>]
+lask otel stop
 lask check [--module <path>]
 lask fmt [--module <path>] [--check] [<path> ...]
 lask fmt --stdin [--check]
@@ -3507,7 +3511,7 @@ Standard input contract:
 - Structuring such as line splitting or JSON interpretation is performed inside the function by applying `split` / `from_json` etc.
 - `run` / `eval` accept stdin.
 - `repl` uses stdin for interactive input, and therefore does not provide the `stdin` reference variable to what is typed at the prompt (9.2, 9.3, 11.9).
-- `check` / `serve` may accept stdin, but the meaning must be defined in the subcommand specification.
+- `check` / `lsp serve` may accept stdin, but the meaning must be defined in the subcommand specification.
 - `cmd` connects stdin to the invoked program rather than binding it as a value (11.8). It evaluates no function, so the `stdin` reference variable of 9.3 does not arise.
 
 Standard output contract:
@@ -4316,6 +4320,31 @@ The reaper:
 
 - `cmd` (11.8) does not stop on a signal: SIGTERM is passed on to the program it runs, and SIGINT reaches it from the terminal. Its exit code is the program's.
 
+### 11.13 Servers (`lsp`, `otel`)
+
+`lsp` and `otel` each start a long-running server with `serve`:
+
+```text
+lask lsp serve
+lask otel serve [--detach] [--ui-port <n>] [--otlp-port <n>]
+lask otel stop
+```
+
+- `lsp serve` is the language server of editor integration (11.1), on stdin and stdout, which is how an editor starts it. `serve` alone, the name it had before, still starts it, so that an editor set up for that name keeps working; it is deprecated and not listed in help.
+- `otel serve` runs, on the container engine (10.2), a trace viewer the traces of runs can be sent to (12.10): an OpenTelemetry collector, Tempo to keep the traces and Grafana to look at them, in one container (`grafana/otel-lgtm`, pinned to a version and digest). It is meant for looking at runs on a development machine or in a CI job, not for keeping them: nothing is kept once it stops.
+
+`otel serve`:
+
+- Pulls the image when the engine does not have it, reporting its progress on stderr. This is the one image lask pulls outside `sync` (11.7): it belongs to lask, not to a project, and needs no module.
+- Runs the container as `lask-otel`, labelled `io.lask.server=otel`, publishing Grafana on `--ui-port` (3000 by default) and the OTLP/HTTP endpoint on `--otlp-port` (4318 by default), on the loopback interface only, since its Grafana lets anyone who reaches it in without signing in.
+- Once every part of the container is up, writes to stdout where Grafana is, a link to the traces of lask runs in it, the endpoint, how to send a run's trace there (`--otlp-endpoint`, or `OTEL_EXPORTER_OTLP_ENDPOINT`), and how to stop it.
+- Without `--detach`, runs until SIGINT or SIGTERM, or until `otel stop` stops the container, then exits `0`; on a signal, it stops the container first. The container is removed as it stops.
+- With `--detach` (`-d`), returns once the container is up, exit code `0`, and leaves it running until `otel stop`. A signal before it is up stops the container.
+- When `lask-otel` is already running, starts no other and is `E-IO-ENV-RESOLVE` (exit code 3).
+- An engine that cannot be reached, an image that cannot be pulled, or a container that does not start — a port in use, say — or that stops on its own other than by being stopped, is `E-IO-ENV-RESOLVE` (exit code 3), with the last lines the container wrote. A container that does not come up is stopped.
+
+`otel stop` stops the running `lask-otel` — only a container of that name with that label — waiting up to 5 seconds before it is killed, and the container is removed as it stops. When none is running, it says so on stderr and exits `0`, so that it can end a CI job whatever happened before it. An engine that cannot be reached, or a container that cannot be stopped, is `E-IO-ENV-RESOLVE` (exit code 3).
+
 ## 12. Observability
 
 This chapter defines the means of observing execution.
@@ -4464,7 +4493,7 @@ Implementations may provide progress diagnostics for long-running executions or 
 
 Targets:
 
-- `serve`: analysis start/completion, error counts, re-analysis triggers
+- `lsp serve`: analysis start/completion, error counts, re-analysis triggers
 - `repl`: evaluation start/end, summary of the most recent error
 - `run` / `eval`: execution stages (resolution, type validation, evaluation, external command execution)
 
@@ -4843,7 +4872,7 @@ An implementation must include at least the following when reporting an error.
 - `message`: human-readable message
 - `stage`: `syntax` / `static` / `runtime` / `io` / `cli`
 - `traceId`: the identifier of 12.5, when available
-- `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
+- `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `lsp serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
 
 Additional requirements related to types and names:
 

@@ -35,6 +35,7 @@ library
       Command.Lask.Locate
       Command.Lask.Observe
       Command.Lask.Options
+      Command.Lask.Otel
       Command.Lask.Progress
       Command.Lask.Project
       Command.Lask.Secrets
@@ -309,6 +310,7 @@ test-suite lask-e2e
       Cli.RetrySpec
       Cli.SecretRefsSpec
       Cli.SecretsSpec
+      Cli.ServersSpec
       Cli.SignalSpec
       Cli.TraceExportSpec
       ErrorCodeSpec

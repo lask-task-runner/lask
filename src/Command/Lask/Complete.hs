@@ -641,7 +641,8 @@ rootCommands =
       { -- Any number of files and directories.
         cmdPos = repeat (PosPath (PathSuffix ".lask"))
       },
-    plain "serve" "Start the language server" [],
+    Cmd "lsp" "Start the language server editors talk to" lspSubs [helpOpt] [] NoBoundary,
+    Cmd "otel" "Start and stop a local trace viewer for runs" otelSubs [helpOpt] [] NoBoundary,
     (plain "completion" "Print the shell completion script" []) {cmdPos = [PosShell]},
     plain "version" "Print the lask version" []
   ]
@@ -705,6 +706,20 @@ rootCommands =
         )
           { cmdPos = [PosFunction]
           }
+      ]
+
+    lspSubs =
+      [plain "serve" "Start the language server, on stdin and stdout" []]
+
+    otelSubs =
+      [ plain
+          "serve"
+          "Run a local trace viewer (Grafana) to send the traces of runs to"
+          [ Opt "detach" (Just 'd') Nothing "Leave the viewer running in the background once it is up" [] [],
+            valueOpt "ui-port" VOpaque "Host port of Grafana",
+            valueOpt "otlp-port" VOpaque "Host port of the OTLP/HTTP endpoint"
+          ],
+        plain "stop" "Stop the trace viewer and remove it" []
       ]
 
     envsSubs =
