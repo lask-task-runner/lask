@@ -86,6 +86,13 @@ spec = describe "OTLP export (spec 12.10)" $ do
       encoded `shouldSatisfy` contains "\"intValue\":\"3\""
       encoded `shouldSatisfy` contains "\"parentSpanId\":\"1111111111111111\""
       encoded `shouldSatisfy` contains "\"status\":{\"code\":2,\"message\":\"exit 1\"}"
+    it "ends a span at the next millisecond, so that its last lines are within it" $ do
+      let t0 = UTCTime (fromGregorian 2026 7 23) 0
+          cfg = OtlpConfig "http://c/v1/traces" [] "lask" []
+          sp = Span "run" "00f067aa0ba902b7" Nothing (addUTCTime 0.0001234 t0) (addUTCTime 0.7343521 t0) [] StatusUnset []
+          encoded = encodeExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [sp]
+      A.encode encoded `shouldSatisfy` contains "\"startTimeUnixNano\":\"1784764800000123400\""
+      A.encode encoded `shouldSatisfy` contains "\"endTimeUnixNano\":\"1784764800735000000\""
   describe "encodeLogsExport (spec 12.11)" $ do
     it "encodes log records in the OTLP JSON mapping" $ do
       let t0 = UTCTime (fromGregorian 2026 7 23) 0

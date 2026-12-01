@@ -226,7 +226,12 @@ encodeExport cfg traceId version spans =
           -- SPAN_KIND_INTERNAL
           ("kind", A.Number 1),
           ("startTimeUnixNano", nanos (spStart sp)),
-          ("endTimeUnixNano", nanos (spEnd sp)),
+          -- Rounded up to the millisecond: a viewer that finds a span's
+          -- logs by its time range has it in milliseconds, cut down, and
+          -- would otherwise miss the lines of its last fraction of one,
+          -- such as a command's exit line or a run's final diagnostic
+          -- (12.11). Rounding up keeps every child within its parent.
+          ("endTimeUnixNano", nanosUp (spEnd sp)),
           ("attributes", attrsJson (spAttrs sp)),
           ("events", A.toJSON (map eventJson (spEvents sp))),
           ("status", statusJson (spStatus sp))
@@ -257,6 +262,10 @@ attrsJson as = A.toJSON [A.object [("key", A.String k), ("value", attrValue v)] 
 -- | A time as OTLP JSON has it: nanoseconds since the epoch, a string.
 nanos :: UTCTime -> A.Value
 nanos t = A.String (T.pack (show (floor (utcTimeToPOSIXSeconds t * 1000000000) :: Integer)))
+
+-- | 'nanos', rounded up to the millisecond.
+nanosUp :: UTCTime -> A.Value
+nanosUp t = A.String (T.pack (show ((ceiling (utcTimeToPOSIXSeconds t * 1000) :: Integer) * 1000000)))
 
 -- Tracing a run ---------------------------------------------------------------
 

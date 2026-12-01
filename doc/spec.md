@@ -4579,6 +4579,7 @@ Spans:
 Rules:
 
 - Spans are made from the execution events and the command execution log, after masking (12.8): what is exported is what stderr would show.
+- A span's end is rounded up to the millisecond. A viewer that finds the logs of a span or a trace by its time range (12.11) has the range in milliseconds, cut down, and would otherwise miss what was written in the last fraction of one: the exit line of a command, or the diagnostic a failed run ends with. Rounding up keeps every span within its parent; a span so appears up to a millisecond longer than it ran.
 - Spans are sent as they end, in batches every few seconds and at the end of the run, which waits at most a few seconds for them (5 in this implementation). A span still open when the run ends, such as the call a signal stopped, ends with the run, in error.
 - A failure to send is reported once, at the end of the run, as the advisory `W-OBS-EXPORT`, and changes nothing else: neither the exit code nor what is written to stdout. Spans that could not be sent are not sent again.
 - The logs of the run are exported alongside (12.11); the end of the run waits for both side by side, not one after the other.
