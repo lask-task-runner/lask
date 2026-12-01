@@ -23,7 +23,7 @@ import Data.Functor.Const (Const (..))
 import Data.Monoid (First (..))
 import System.Directory (doesFileExist)
 import Control.Exception (IOException, SomeException, fromException, toException, try)
-import Control.Monad (forM, unless, when, (>=>))
+import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
 import qualified Data.ByteString as BS
@@ -51,7 +51,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Lexer (lexTokensWithComments)
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Obs.Summary (Subject (..))
-import Command.Lask.Observe (Observation (..), resolveTrace, withObservation)
+import Command.Lask.Observe (Observation (..), Severity (..), resolveTrace, withObservation)
 import Command.Lask.Otel (cmdOtelServe, cmdOtelStop)
 import Language.Lask.Obs.Events (TraceId, encodeEvent, noSink)
 import Language.Lask.Repl (runRepl)
@@ -285,13 +285,16 @@ cmdRunEval printResult runOpts = do
         logSink
           | optLogJson opts = jsonLogSink traceId (A.object [("module", A.String (T.pack (fst key))), ("function", A.String (snd key))]) writeErr
           | otherwise = textLogSink writeErr
+        -- And to the collector, with the call each line is written in
+        -- (12.11).
+        logIn = obExecLog ob logSink
     tracker <- newAsyncTracker
     secrets <- newSecretResolver
-    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions logSink tracker (readEnvVar secrets))
+    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar secrets))
     let sink
           | optLogJson opts = writeErr . encodeEvent
           | otherwise = noSink
-        ctx = ctx0 {rtTraceId = traceId, rtEmit = obEvents ob sink, rtSpan = Just (obRootSpan ob), rtRunnerIn = Just runnerIn}
+        ctx = ctx0 {rtTraceId = traceId, rtEmit = obEvents ob sink, rtSpan = Just (obRootSpan ob), rtRunnerIn = Just runnerIn, rtLogIn = Just logIn}
     -- A signal abandons the evaluation as a timeout abandons its body:
     -- its commands are stopped and its finally blocks run, and the
     -- computations it started are cancelled with it (spec 11.12). They
@@ -312,7 +315,10 @@ cmdRunEval printResult runOpts = do
         -- order the computations were started, unless the run failed
         -- already: a failure nobody awaited is not lost.
         unawaited <- drainUnawaited tracker
-        mapM_ (fmap (unawaitedDiagnostic opts traceId) . maskOutcome >=> writeErr) unawaited
+        forM_ unawaited $ \u -> do
+          masked <- maskOutcome u
+          writeErr (unawaitedDiagnostic opts traceId masked)
+          obDiagnostic ob SevWarn (advisoryText WAsyncUnawaited) "runtime" (unawaitedDiagnostic opts {optLogJson = False} traceId masked)
         let failures = [unawaitedFailure ex | (_, Left ex) <- unawaited]
         pure $ case (result, failures) of
           (Right _, lf : _) -> Left lf
@@ -327,14 +333,14 @@ cmdRunEval printResult runOpts = do
       Right r -> pure r
       Left sig -> do
         obInterrupted ob
-        failureExit opts traceId $
+        failureExitReporting (obDiagnostic ob) opts traceId $
           LaskFailure
             (Just ERuntimeInterrupted)
             (errorValue (fromIntegral (128 + fromIntegral sig :: Int)) ("the run was stopped by " <> signalName sig))
             []
             Nothing
     case result of
-      Left lf -> failureExit opts traceId lf
+      Left lf -> failureExitReporting (obDiagnostic ob) opts traceId lf
       Right v -> do
         when printResult $ case v of
           VVoid -> pure ()
@@ -569,7 +575,12 @@ encodeResult enc v = case enc of
 -- trace, spec 12.3) and exit with the error value's code, normalized
 -- to 1..255 (spec 8.10, 11.3).
 failureExit :: CommonOpts -> TraceId -> LaskFailure -> IO a
-failureExit opts traceId uncaught = do
+failureExit = failureExitReporting (\_ _ _ _ -> pure ())
+
+-- | 'failureExit', also reporting the diagnostic, as text, to an
+-- observation of the run (spec 12.11).
+failureExitReporting :: (Severity -> Text -> Text -> Text -> IO ()) -> CommonOpts -> TraceId -> LaskFailure -> IO a
+failureExitReporting report opts traceId uncaught = do
   -- The message of a failed command is its stderr, so a secret it
   -- printed is in the failure as much as in the relayed lines (12.8).
   lf <- maskFailure uncaught
@@ -582,6 +593,9 @@ failureExit opts traceId uncaught = do
               StageIo
         _ -> StageRuntime
       msg = failureMessage lf
+  report SevError codeLabel (stageText stage) . T.intercalate "\n" $
+    (codeLabel <> ": " <> msg)
+      : if null (lfFrames lf) then [] else "stack trace (innermost first):" : map ("  at " <>) (lfFrames lf)
   if optLogJson opts
     then
       hPutStrLn stderr . T.unpack . TE.decodeUtf8 . BL.toStrict . A.encode $
@@ -784,7 +798,7 @@ cmdCmd cmdOpts
                 -- Failures before the program starts keep the existing
                 -- classification (spec 11.8); the program's own exit code
                 -- passes through verbatim.
-                Left failure -> failureExit opts traceId failure
+                Left failure -> failureExitReporting (obDiagnostic ob) opts traceId failure
                 Right 0 -> exitSuccess
                 Right code -> exitWith (ExitFailure code)
 

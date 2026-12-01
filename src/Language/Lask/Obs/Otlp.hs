@@ -15,7 +15,9 @@
 module Language.Lask.Obs.Otlp
   ( -- * Configuration
     OtlpConfig (..),
+    Signal (..),
     otlpConfigFrom,
+    otlpSignalConfigFrom,
     -- * Trace identity
     otelTraceId,
     parseTraceparent,
@@ -32,6 +34,12 @@ module Language.Lask.Obs.Otlp
     tracerEvents,
     tracerCommandLog,
     finishTracer,
+    -- * Sending
+    attrsJson,
+    resourceJson,
+    nanos,
+    postExport,
+    clip,
   )
 where
 
@@ -66,7 +74,7 @@ import System.Timeout (timeout)
 -- Configuration --------------------------------------------------------------
 
 data OtlpConfig = OtlpConfig
-  { -- | The traces URL spans are posted to.
+  { -- | The URL a signal is posted to: @/v1/traces@ or @/v1/logs@.
     ocEndpoint :: Text,
     ocHeaders :: [(Text, Text)],
     ocServiceName :: Text,
@@ -75,34 +83,46 @@ data OtlpConfig = OtlpConfig
   }
   deriving (Show, Eq)
 
--- | The export the option and the environment ask for (spec 12.10),
--- with the warnings they give. @--otlp-endpoint@ is a base endpoint,
--- as @OTEL_EXPORTER_OTLP_ENDPOINT@ is, and wins over the variables that
--- turn the export off; @OTEL_EXPORTER_OTLP_TRACES_ENDPOINT@ is taken as
--- the traces URL itself.
+-- | What is exported over OTLP: the trace (12.10) and the logs (12.11).
+data Signal = Traces | Logs
+  deriving (Show, Eq)
+
+-- | The trace export the option and the environment ask for.
 otlpConfigFrom :: Maybe Text -> [(String, String)] -> (Maybe OtlpConfig, [Text])
-otlpConfigFrom flag env =
+otlpConfigFrom = otlpSignalConfigFrom Traces
+
+-- | The export of a signal the option and the environment ask for
+-- (spec 12.10, 12.11), with the warnings they give. @--otlp-endpoint@
+-- is a base endpoint, as @OTEL_EXPORTER_OTLP_ENDPOINT@ is, and wins
+-- over the variables that turn the export off; the signal's own
+-- @OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT@ is taken as its URL itself.
+otlpSignalConfigFrom :: Signal -> Maybe Text -> [(String, String)] -> (Maybe OtlpConfig, [Text])
+otlpSignalConfigFrom signal flag env =
   case endpoint of
     Nothing -> (Nothing, [])
     Just url -> (Just (OtlpConfig url headers service resource), protocolWarning)
   where
+    (upper, suffix) = case signal of
+      Traces -> ("TRACES", "/v1/traces")
+      Logs -> ("LOGS", "/v1/logs")
+    own k = "OTEL_EXPORTER_OTLP_" <> upper <> "_" <> k
     var k = T.pack <$> lookup k env
     nonEmpty k = case T.strip <$> var k of
       Just v | not (T.null v) -> Just v
       _ -> Nothing
     disabled =
       fmap T.toLower (nonEmpty "OTEL_SDK_DISABLED") == Just "true"
-        || fmap T.toLower (nonEmpty "OTEL_TRACES_EXPORTER") == Just "none"
+        || fmap T.toLower (nonEmpty ("OTEL_" <> upper <> "_EXPORTER")) == Just "none"
     endpoint = case flag of
-      Just f -> Just (tracesUrl f)
+      Just f -> Just (signalUrl f)
       Nothing
         | disabled -> Nothing
-        | Just t <- nonEmpty "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" -> Just t
-        | otherwise -> tracesUrl <$> nonEmpty "OTEL_EXPORTER_OTLP_ENDPOINT"
-    tracesUrl base
-      | "/v1/traces" `T.isSuffixOf` base = base
-      | otherwise = T.dropWhileEnd (== '/') base <> "/v1/traces"
-    headers = pairs (firstOf ["OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"])
+        | Just t <- nonEmpty (own "ENDPOINT") -> Just t
+        | otherwise -> signalUrl <$> nonEmpty "OTEL_EXPORTER_OTLP_ENDPOINT"
+    signalUrl base
+      | suffix `T.isSuffixOf` base = base
+      | otherwise = T.dropWhileEnd (== '/') base <> suffix
+    headers = pairs (firstOf [own "HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"])
     attrs = pairs (nonEmpty "OTEL_RESOURCE_ATTRIBUTES")
     service = fromMaybe "lask" (nonEmpty "OTEL_SERVICE_NAME" `orElse` lookup "service.name" attrs)
     resource = filter ((/= "service.name") . fst) attrs
@@ -115,9 +135,11 @@ otlpConfigFrom flag env =
         | not (T.null v), not (T.null (T.strip k)) -> Just (decode (T.strip k), decode (T.strip (T.drop 1 v)))
       _ -> Nothing
     decode = TE.decodeUtf8Lenient . urlDecode False . TE.encodeUtf8
+    -- The same words for either signal, so that one variable both
+    -- read is reported once.
     protocolWarning =
-      [ "OTLP protocol '" <> p <> "' is not supported; spans are sent as http/json"
-      | Just p <- [firstOf ["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL"]],
+      [ "OTLP protocol '" <> p <> "' is not supported; http/json is used"
+      | Just p <- [firstOf [own "PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL"]],
         T.toLower p /= "http/json"
       ]
     orElse a b = maybe b Just a
@@ -182,7 +204,7 @@ encodeExport cfg traceId version spans =
     [ ( "resourceSpans",
         A.toJSON
           [ A.object
-              [ ("resource", A.object [("attributes", attrsJson (("service.name", AStr (ocServiceName cfg)) : [(k, AStr v) | (k, v) <- ocResource cfg]))]),
+              [ ("resource", resourceJson cfg),
                 ( "scopeSpans",
                   A.toJSON
                     [ A.object
@@ -204,7 +226,12 @@ encodeExport cfg traceId version spans =
           -- SPAN_KIND_INTERNAL
           ("kind", A.Number 1),
           ("startTimeUnixNano", nanos (spStart sp)),
-          ("endTimeUnixNano", nanos (spEnd sp)),
+          -- Rounded up to the millisecond: a viewer that finds a span's
+          -- logs by its time range has it in milliseconds, cut down, and
+          -- would otherwise miss the lines of its last fraction of one,
+          -- such as a command's exit line or a run's final diagnostic
+          -- (12.11). Rounding up keeps every child within its parent.
+          ("endTimeUnixNano", nanosUp (spEnd sp)),
           ("attributes", attrsJson (spAttrs sp)),
           ("events", A.toJSON (map eventJson (spEvents sp))),
           ("status", statusJson (spStatus sp))
@@ -216,13 +243,29 @@ encodeExport cfg traceId version spans =
       StatusUnset -> A.object []
       StatusOk -> A.object [("code", A.Number 1)]
       StatusError m -> A.object [("code", A.Number 2), ("message", A.String m)]
-    attrsJson as = A.toJSON [A.object [("key", A.String k), ("value", attrValue v)] | (k, v) <- as]
+
+-- | The resource every export names: the service, and the attributes
+-- of @OTEL_RESOURCE_ATTRIBUTES@.
+resourceJson :: OtlpConfig -> A.Value
+resourceJson cfg =
+  A.object [("attributes", attrsJson (("service.name", AStr (ocServiceName cfg)) : [(k, AStr v) | (k, v) <- ocResource cfg]))]
+
+attrsJson :: [(Text, Attr)] -> A.Value
+attrsJson as = A.toJSON [A.object [("key", A.String k), ("value", attrValue v)] | (k, v) <- as]
+  where
     attrValue v = case v of
       AStr t -> A.object [("stringValue", A.String t)]
       -- int64 is a string in the protobuf JSON mapping.
       AInt n -> A.object [("intValue", A.String (T.pack (show n)))]
       ABool b -> A.object [("boolValue", A.Bool b)]
-    nanos t = A.String (T.pack (show (floor (utcTimeToPOSIXSeconds t * 1000000000) :: Integer)))
+
+-- | A time as OTLP JSON has it: nanoseconds since the epoch, a string.
+nanos :: UTCTime -> A.Value
+nanos t = A.String (T.pack (show (floor (utcTimeToPOSIXSeconds t * 1000000000) :: Integer)))
+
+-- | 'nanos', rounded up to the millisecond.
+nanosUp :: UTCTime -> A.Value
+nanosUp t = A.String (T.pack (show ((ceiling (utcTimeToPOSIXSeconds t * 1000) :: Integer) * 1000000)))
 
 -- Tracing a run ---------------------------------------------------------------
 
@@ -371,27 +414,34 @@ flush :: Tracer -> IO ()
 flush tr = do
   spans <- atomicModifyIORef' (trDone tr) (\xs -> ([], reverse xs))
   unless (null spans) $ do
-    r <- try (try (post tr spans))
-    let failed reason = atomicModifyIORef' (trFailure tr) (\f -> (Just (fromMaybe ("could not send the trace to " <> ocEndpoint (trConfig tr) <> ": " <> reason) f), ()))
+    r <- postExport (trManager tr) (trConfig tr) (encodeExport (trConfig tr) (trTraceId tr) (trVersion tr) spans)
     case r of
-      Left e -> failed (oneLine (T.pack (show (e :: SomeException))))
-      Right (Left e) -> failed (httpReason e)
-      Right (Right s)
-        | s >= 200 && s < 300 -> pure ()
-        | otherwise -> failed ("HTTP " <> T.pack (show s))
+      Right () -> pure ()
+      Left reason ->
+        atomicModifyIORef' (trFailure tr) (\f -> (Just (fromMaybe ("could not send the trace to " <> ocEndpoint (trConfig tr) <> ": " <> reason) f), ()))
 
-post :: Tracer -> [Span] -> IO Int
-post tr spans = do
-  req0 <- parseRequest (T.unpack (ocEndpoint (trConfig tr)))
-  let req =
-        req0
-          { method = "POST",
-            requestHeaders =
-              (hContentType, "application/json")
-                : [(CI.mk (TE.encodeUtf8 k), TE.encodeUtf8 v) | (k, v) <- ocHeaders (trConfig tr)],
-            requestBody = RequestBodyLBS (A.encode (encodeExport (trConfig tr) (trTraceId tr) (trVersion tr) spans))
-          }
-  statusCode . responseStatus <$> httpLbs req (trManager tr)
+-- | Post one export request; why it failed, in a few words, if it did.
+postExport :: Manager -> OtlpConfig -> A.Value -> IO (Either Text ())
+postExport mgr cfg body = do
+  r <- try (try send)
+  pure $ case r of
+    Left e -> Left (oneLine (T.pack (show (e :: SomeException))))
+    Right (Left e) -> Left (httpReason e)
+    Right (Right s)
+      | s >= 200 && s < 300 -> Right ()
+      | otherwise -> Left ("HTTP " <> T.pack (show s))
+  where
+    send = do
+      req0 <- parseRequest (T.unpack (ocEndpoint cfg))
+      let req =
+            req0
+              { method = "POST",
+                requestHeaders =
+                  (hContentType, "application/json")
+                    : [(CI.mk (TE.encodeUtf8 k), TE.encodeUtf8 v) | (k, v) <- ocHeaders cfg],
+                requestBody = RequestBodyLBS (A.encode body)
+              }
+      statusCode . responseStatus <$> httpLbs req mgr
 
 -- | Why a request failed, in a few words rather than the request.
 httpReason :: HttpException -> Text

@@ -28,6 +28,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, RtHooks (..), callBuiltin)
+import Language.Lask.Obs.ExecLog (LogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker (..))
 import Language.Lask.Core.AST
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
@@ -55,7 +56,11 @@ data RtCtx = RtCtx
     -- | The command runner for each span, so that a command's span has
     -- the call that ran it as its parent. Nothing leaves
     -- 'hookRunCommand' as it is.
-    rtRunnerIn :: Maybe (Maybe SpanId -> CommandRunner)
+    rtRunnerIn :: Maybe (Maybe SpanId -> CommandRunner),
+    -- | The sink of @log@ for each span, so that a line is exported
+    -- with the call it was written in (12.11). Nothing leaves
+    -- 'hookLog' as it is.
+    rtLogIn :: Maybe (Maybe SpanId -> LogSink)
   }
 
 -- | An evaluation bounded by 'withStepLimit' took more steps than it
@@ -113,7 +118,7 @@ mkRtCtx :: CoreProgram -> Text -> RtHooks -> IO RtCtx
 mkRtCtx prog stdinText hooks = do
   cache <- newIORef Map.empty
   traceId <- newTraceId
-  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing)
+  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing)
 
 -- | Top-level values are evaluated once, on first reference.
 topValue :: RtCtx -> (FilePath, Text) -> IO Value
@@ -331,7 +336,10 @@ instrument ctx lam args action
       let inner =
             ctx
               { rtSpan = Just spanId,
-                rtHooks = maybe (rtHooks ctx) (\at -> (rtHooks ctx) {hookRunCommand = at (Just spanId)}) (rtRunnerIn ctx)
+                rtHooks =
+                  let withRunner h = maybe h (\at -> h {hookRunCommand = at (Just spanId)}) (rtRunnerIn ctx)
+                      withLog h = maybe h (\at -> h {hookLog = at (Just spanId)}) (rtLogIn ctx)
+                   in withLog (withRunner (rtHooks ctx))
               }
           emit = emitIn spanId
       emit EvCall [("args", summarizeArgs)]

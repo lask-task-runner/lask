@@ -39,6 +39,7 @@ spec = beforeAll findLask $ do
         banner <- timeout 20000000 (readUntil out ("Ctrl-C" `isInfixOf`))
         banner `shouldSatisfy` maybe False (any ("Grafana:    http://localhost:13000" `isPrefixOf`))
         banner `shouldSatisfy` maybe False (any ("export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318" `isInfixOf`))
+        banner `shouldSatisfy` maybe False (elem "The logs of lask runs:")
         Just pid <- getPid ph
         signalProcess sigINT pid
         code <- timeout 20000000 (waitForProcess ph)
@@ -107,7 +108,8 @@ spec = beforeAll findLask $ do
     it "stops a detached viewer" $ \lask ->
       withFakeDocker $ \state engineEnv -> do
         tmp <- getTemporaryDirectory
-        _ <- runLaskEnv lask tmp engineEnv ["otel", "serve", "--detach"] ""
+        started <- runLaskEnv lask tmp engineEnv ["otel", "serve", "--detach"] ""
+        resExit started `shouldBe` 0
         r <- runLaskEnv lask tmp engineEnv ["otel", "stop"] ""
         resExit r `shouldBe` 0
         resErr r `shouldSatisfy` isInfixOf "stopped lask-otel"

@@ -13,15 +13,17 @@ module Command.Lask.Otel
     otelContainerName,
     otelLabel,
     tracesUrl,
+    logsUrl,
   )
 where
 
 import Command.Lask.Options (OtelServeOpts (..))
 import Control.Concurrent (forkIO, myThreadId, throwTo)
-import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar, tryPutMVar)
 import Control.Exception (Exception, IOException, catch, finally, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -69,8 +71,12 @@ cmdOtelServe o = do
         -- The image says so once every part of it is up; each part
         -- says it is up too, before that.
         when ("LGTM stack are up and running" `T.isInfixOf` l) (void (tryPutMVar ready True))
-      supervise ph = do
-        _ <- forkIO (waitForProcess ph >> void (tryPutMVar ready False))
+      -- Read what the process writes, and wait until it is up. It ended
+      -- without being up only once all it wrote has been read: the
+      -- line that says so may be among its last.
+      supervise mOut mErr ph = do
+        drained <- mapM (\h -> do d <- newEmptyMVar; _ <- forkIO (watch h `finally` putMVar d ()); pure d) (catMaybes [mOut, mErr])
+        _ <- forkIO (mapM_ takeMVar drained >> waitForProcess ph >> void (tryPutMVar ready False))
         timeout (300 * 1000000) (takeMVar ready)
       pipes c = c {std_in = NoStream, std_out = CreatePipe, std_err = CreatePipe}
   withStopSignals $
@@ -82,19 +88,15 @@ cmdOtelServe o = do
         -- Its output, followed until it is up; the container is not
         -- this process's, so following it may end without stopping it.
         outcome <- try $ withCreateProcess (pipes (proc exe ["logs", "-f", T.unpack otelContainerName])) $ \_ mOut mErr ph -> do
-          forM_ mOut (forkIO . watch)
-          forM_ mErr (forkIO . watch)
-          supervise ph
+          supervise mOut mErr ph
         case outcome of
           Left Stop -> stopping exe
           Right (Just True) -> printBanner (banner o True)
           Right (Just False) -> stopContainer exe >> failRecent recent "the server did not start"
           Right Nothing -> stopContainer exe >> failRecent recent "the server did not start within 5 minutes"
       else withCreateProcess (pipes (proc exe (runArgs False))) $ \_ mOut mErr ph -> do
-        forM_ mOut (forkIO . watch)
-        forM_ mErr (forkIO . watch)
         outcome <- try $ do
-          started <- supervise ph
+          started <- supervise mOut mErr ph
           case started of
             Just True -> do
               printBanner (banner o False)
@@ -192,6 +194,8 @@ banner o detached =
     "",
     "The traces of lask runs:",
     "  " <> tracesUrl (otelUiPort o),
+    "The logs of lask runs:",
+    "  " <> logsUrl (otelUiPort o),
     "",
     "Send the trace of a run:",
     "  lask run --otlp-endpoint " <> otlp <> " <function>",
@@ -208,10 +212,16 @@ banner o detached =
 -- | Grafana's Explore, listing the traces of lask runs in Tempo.
 tracesUrl :: Int -> Text
 tracesUrl ui =
-  "http://localhost:"
-    <> T.pack (show ui)
-    <> "/explore?schemaVersion=1&panes="
-    <> enc "{\"a\":{\"datasource\":\"tempo\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"tempo\",\"uid\":\"tempo\"},\"queryType\":\"traceql\",\"query\":\"{resource.service.name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+  exploreUrl ui "{\"a\":{\"datasource\":\"tempo\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"tempo\",\"uid\":\"tempo\"},\"queryType\":\"traceql\",\"query\":\"{resource.service.name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+
+-- | Grafana's Explore, listing the log lines of lask runs in Loki.
+logsUrl :: Int -> Text
+logsUrl ui =
+  exploreUrl ui "{\"a\":{\"datasource\":\"loki\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"loki\",\"uid\":\"loki\"},\"expr\":\"{service_name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+
+exploreUrl :: Int -> Text -> Text
+exploreUrl ui panes =
+  "http://localhost:" <> T.pack (show ui) <> "/explore?schemaVersion=1&panes=" <> enc panes
   where
     enc = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
 
