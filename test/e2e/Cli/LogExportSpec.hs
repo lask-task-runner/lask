@@ -5,7 +5,7 @@
 module Cli.LogExportSpec (spec) where
 
 import qualified Data.Aeson as A
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, sort)
 import qualified Data.Text as T
 import Support.FakeCollector
 import Support.Harness
@@ -45,10 +45,16 @@ spec = beforeAll findLask $ describe "log export (spec 12.11)" $ do
       [logLine] <- pure (withBody "building with ***")
       clgSpanId logLine `shouldBe` buildSpan
       logAttrText "lask.function" logLine `shouldBe` Just "all"
-      -- The command's lines, from its span, in the order stderr has them.
+      -- The command's lines, from its span: the start line first and
+      -- the exit line last; its stdout and stderr come through two
+      -- pipes, so they may be relayed in either order.
       let commandLines = [l | l <- logs, clgSpanId l == commandSpan]
-      map clgBody commandLines `shouldBe` ["$ sh -c \"echo out ***; echo err 1>&2\"", "out ***", "err", "exit 0"]
-      map (logAttrText "log.iostream") commandLines `shouldBe` [Nothing, Just "stdout", Just "stderr", Nothing]
+          streamOf b = [logAttrText "log.iostream" l | l <- commandLines, clgBody l == b]
+      map clgBody (take 1 commandLines) `shouldBe` ["$ sh -c \"echo out ***; echo err 1>&2\""]
+      map clgBody (drop 3 commandLines) `shouldBe` ["exit 0"]
+      sort (map clgBody (take 2 (drop 1 commandLines))) `shouldBe` ["err", "out ***"]
+      streamOf "out ***" `shouldBe` [Just "stdout"]
+      streamOf "err" `shouldBe` [Just "stderr"]
       map clgSeverity commandLines `shouldBe` replicate 4 "info"
       -- All in the run's trace, and masked as stderr is (12.8).
       map clgTraceId logs `shouldSatisfy` all (`elem` map csTraceId (take 1 spans))
