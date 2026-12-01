@@ -108,7 +108,8 @@ spec = beforeAll findLask $ do
     it "stops a detached viewer" $ \lask ->
       withFakeDocker $ \state engineEnv -> do
         tmp <- getTemporaryDirectory
-        _ <- runLaskEnv lask tmp engineEnv ["otel", "serve", "--detach"] ""
+        started <- runLaskEnv lask tmp engineEnv ["otel", "serve", "--detach"] ""
+        resExit started `shouldBe` 0
         r <- runLaskEnv lask tmp engineEnv ["otel", "stop"] ""
         resExit r `shouldBe` 0
         resErr r `shouldSatisfy` isInfixOf "stopped lask-otel"
