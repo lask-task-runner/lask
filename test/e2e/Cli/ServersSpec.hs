@@ -39,6 +39,7 @@ spec = beforeAll findLask $ do
         banner <- timeout 20000000 (readUntil out ("Ctrl-C" `isInfixOf`))
         banner `shouldSatisfy` maybe False (any ("Grafana:    http://localhost:13000" `isPrefixOf`))
         banner `shouldSatisfy` maybe False (any ("export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318" `isInfixOf`))
+        banner `shouldSatisfy` maybe False (elem "The logs of lask runs:")
         Just pid <- getPid ph
         signalProcess sigINT pid
         code <- timeout 20000000 (waitForProcess ph)

@@ -104,6 +104,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [12.8 Protection of Sensitive Information and Retention Policy](#128-protection-of-sensitive-information-and-retention-policy)
     - [12.9 Run Summary](#129-run-summary)
     - [12.10 Trace Export](#1210-trace-export)
+    - [12.11 Log Export](#1211-log-export)
   - [13. Serialization Conventions](#13-serialization-conventions)
     - [13.1 Data Values](#131-data-values)
     - [13.2 Function Values](#132-function-values)
@@ -3342,7 +3343,7 @@ Develop:
 - `check`: returns static validation results.
 - `fmt`: formats the project's `.lask` files in a single style, or checks that they are formatted (11.11).
 - `lsp serve`: provides editor integration (Language Server Protocol) functionality (11.13). It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
-- `otel serve` / `otel stop`: start and stop a local trace viewer to send the traces of runs to (11.13, 12.10).
+- `otel serve` / `otel stop`: start and stop a local viewer to send the traces and the logs of runs to (11.13, 12.10, 12.11).
 - `completion`: prints the shell completion script.
 - `version`: prints the version.
 
@@ -3360,7 +3361,7 @@ Common options:
 - The two are independent, one per stream, so that a CI job can read the logs of a run as JSON Lines while what it prints stays text, or the other way round.
 - `--trace-id <id>`: specifies the execution trace identifier.
 - `--summary` (`run`, `eval` and `cmd`): ends the run with a summary of it on stderr: how it ended, how long it took, and one row per command execution (12.9).
-- `--otlp-endpoint <url>` (`run`, `eval` and `cmd`): sends the trace of the run to an OpenTelemetry collector over OTLP/HTTP (12.10).
+- `--otlp-endpoint <url>` (`run`, `eval` and `cmd`): sends the trace and the logs of the run to an OpenTelemetry collector over OTLP/HTTP (12.10, 12.11).
 - `--no-color`: disables decorative colors in the output.
 - `--help` / `-h`: displays usage. For `run` / `eval`, when a function name is given, the help of that function is displayed (11.6).
 
@@ -4331,13 +4332,13 @@ lask otel stop
 ```
 
 - `lsp serve` is the language server of editor integration (11.1), on stdin and stdout, which is how an editor starts it. `serve` alone, the name it had before, still starts it, so that an editor set up for that name keeps working; it is deprecated and not listed in help.
-- `otel serve` runs, on the container engine (10.2), a trace viewer the traces of runs can be sent to (12.10): an OpenTelemetry collector, Tempo to keep the traces and Grafana to look at them, in one container (`grafana/otel-lgtm`, pinned to a version and digest). It is meant for looking at runs on a development machine or in a CI job, not for keeping them: nothing is kept once it stops.
+- `otel serve` runs, on the container engine (10.2), a viewer the traces and the logs of runs can be sent to (12.10, 12.11): an OpenTelemetry collector, Tempo to keep the traces, Loki to keep the logs and Grafana to look at them, in one container (`grafana/otel-lgtm`, pinned to a version and digest). It is meant for looking at runs on a development machine or in a CI job, not for keeping them: nothing is kept once it stops.
 
 `otel serve`:
 
 - Pulls the image when the engine does not have it, reporting its progress on stderr. This is the one image lask pulls outside `sync` (11.7): it belongs to lask, not to a project, and needs no module.
 - Runs the container as `lask-otel`, labelled `io.lask.server=otel`, publishing Grafana on `--ui-port` (3000 by default) and the OTLP/HTTP endpoint on `--otlp-port` (4318 by default), on the loopback interface only, since its Grafana lets anyone who reaches it in without signing in.
-- Once every part of the container is up, writes to stdout where Grafana is, a link to the traces of lask runs in it, the endpoint, how to send a run's trace there (`--otlp-endpoint`, or `OTEL_EXPORTER_OTLP_ENDPOINT`), and how to stop it.
+- Once every part of the container is up, writes to stdout where Grafana is, links to the traces and to the logs of lask runs in it, the endpoint, how to send a run's trace there (`--otlp-endpoint`, or `OTEL_EXPORTER_OTLP_ENDPOINT`), and how to stop it.
 - Without `--detach`, runs until SIGINT or SIGTERM, or until `otel stop` stops the container, then exits `0`; on a signal, it stops the container first. The container is removed as it stops.
 - With `--detach` (`-d`), returns once the container is up, exit code `0`, and leaves it running until `otel stop`. A signal before it is up stops the container.
 - When `lask-otel` is already running, starts no other and is `E-IO-ENV-RESOLVE` (exit code 3).
@@ -4580,7 +4581,39 @@ Rules:
 - Spans are made from the execution events and the command execution log, after masking (12.8): what is exported is what stderr would show.
 - Spans are sent as they end, in batches every few seconds and at the end of the run, which waits at most a few seconds for them (5 in this implementation). A span still open when the run ends, such as the call a signal stopped, ends with the run, in error.
 - A failure to send is reported once, at the end of the run, as the advisory `W-OBS-EXPORT`, and changes nothing else: neither the exit code nor what is written to stdout. Spans that could not be sent are not sent again.
+- The logs of the run are exported alongside (12.11); the end of the run waits for both side by side, not one after the other.
 - When the run summary is also written (12.9), the export is finished first, so that the summary stays the last thing on stderr.
+
+### 12.11 Log Export
+
+Along with its trace (12.10), a run can send its logs to an OpenTelemetry collector, each record with the trace and the span it belongs to, so that a span's lines are found from the span and a line's span from the line.
+
+Enabling:
+
+- The export is on when `--otlp-endpoint <url>` is given, or when the standard variable `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `--otlp-endpoint` and `OTEL_EXPORTER_OTLP_ENDPOINT` are base endpoints, to which `/v1/logs` is added unless they end with it; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is the logs URL itself. A base endpoint so sends both the trace and the logs; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` sends the trace alone, and `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` the logs alone.
+- `OTEL_SDK_DISABLED=true` or `OTEL_LOGS_EXPORTER=none` turns off an export the variables asked for, the second leaving the trace as it is; `--otlp-endpoint` is not turned off by them.
+- Headers are read from `OTEL_EXPORTER_OTLP_LOGS_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS`, and the protocol from `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` or `OTEL_EXPORTER_OTLP_PROTOCOL`, as for the trace; the service and the resource attributes are the trace's. A protocol warning both read is reported once.
+- The export is independent of `--log-format`: what is sent is structured whichever format stderr has.
+
+Records — a record is sent for each of these lines stderr has, with the line's time, its level of 12.2 as the severity (`info`, `warn`, `error`), the trace of 12.10, and a span:
+
+| Line | Body | Severity | Span | Attributes |
+|---|---|---|---|---|
+| Start line of a command (12.3) | `$ ` and the command | `info` | the command's | `lask.exec`, `lask.env`, `lask.event: "start"` |
+| Relayed output line (12.3) | the line | `info` | the command's | `lask.exec`, `log.iostream` (`stdout` or `stderr`) |
+| Exit or killed line (12.3) | `exit <code>` or `killed` | as 12.3 gives it | the command's | `lask.exec`, `lask.event`, `process.exit.code` |
+| Line of `log` (15.12) | the message | `info` | the call it was written in, or the run's | `lask.module`, and `lask.function` or `lask.command`, the context of 12.2 |
+| Diagnostic a failed run ends with (11.3) | the text-format diagnostic, with its stack trace | `error` | the run's | `lask.error.code`, `lask.stage` |
+| Advisory at run time, such as `W-ASYNC-UNAWAITED` (14.2) | the text-format advisory | `warn` | the run's | `lask.error.code`, `lask.stage` |
+
+- Execution events (12.6) are not records: they are the spans of 12.10. Neither the run summary (12.9) nor `W-OBS-EXPORT` itself is sent.
+- For `cmd` (11.8), the records are the command execution log `cmd` writes: its stdout is not among them, nor a stderr attached to a terminal.
+
+Rules:
+
+- Records are made after masking (12.8): what is exported is what stderr shows.
+- Records are sent in batches, when a batch is full (512 records in this implementation) and every few seconds, and at the end of the run, which waits for them at most as long as for the spans (12.10).
+- A failure to send is reported once, at the end of the run, as `W-OBS-EXPORT`, and changes nothing else; records that could not be sent are not sent again. A run whose output outpaces the collector holds a bounded number of records unsent (10,000 in this implementation); records beyond it are dropped, and how many is reported in the same advisory.
 
 ## 13. Serialization Conventions
 
@@ -4854,7 +4887,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `W-CLI-PARAM-SHADOWED` | advisory | — | a keyword parameter is named `help`, so it cannot be supplied as `--help` from the CLI (11.6). |
 | `W-EXPORT-INCONSISTENT` | advisory | — | one module writes `export` on some of its declarations and leaves it out on others, so an omitted marker may be misread as non-public (5) |
 | `W-BOUND-REDUNDANT` | advisory | — | a part of a bound joined with `+` is written twice, or is entailed by another part, so it adds nothing (4.4) |
-| `W-OBS-EXPORT` | advisory | — | the trace of the run could not be sent to the collector, or the export is configured in a way this implementation does not support (12.10). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
+| `W-OBS-EXPORT` | advisory | — | the trace or the logs of the run could not be sent to the collector, in full or in part, or the export is configured in a way this implementation does not support (12.10, 12.11). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
 
 ¹ The default: a runtime or external I/O error carries the `code` of its `Error` value, which a command failure takes from the process (8.10, 14.8).
 

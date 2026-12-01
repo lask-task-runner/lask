@@ -13,6 +13,7 @@ module Command.Lask.Otel
     otelContainerName,
     otelLabel,
     tracesUrl,
+    logsUrl,
   )
 where
 
@@ -192,6 +193,8 @@ banner o detached =
     "",
     "The traces of lask runs:",
     "  " <> tracesUrl (otelUiPort o),
+    "The logs of lask runs:",
+    "  " <> logsUrl (otelUiPort o),
     "",
     "Send the trace of a run:",
     "  lask run --otlp-endpoint " <> otlp <> " <function>",
@@ -208,10 +211,16 @@ banner o detached =
 -- | Grafana's Explore, listing the traces of lask runs in Tempo.
 tracesUrl :: Int -> Text
 tracesUrl ui =
-  "http://localhost:"
-    <> T.pack (show ui)
-    <> "/explore?schemaVersion=1&panes="
-    <> enc "{\"a\":{\"datasource\":\"tempo\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"tempo\",\"uid\":\"tempo\"},\"queryType\":\"traceql\",\"query\":\"{resource.service.name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+  exploreUrl ui "{\"a\":{\"datasource\":\"tempo\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"tempo\",\"uid\":\"tempo\"},\"queryType\":\"traceql\",\"query\":\"{resource.service.name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+
+-- | Grafana's Explore, listing the log lines of lask runs in Loki.
+logsUrl :: Int -> Text
+logsUrl ui =
+  exploreUrl ui "{\"a\":{\"datasource\":\"loki\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"loki\",\"uid\":\"loki\"},\"expr\":\"{service_name=\\\"lask\\\"}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+
+exploreUrl :: Int -> Text -> Text
+exploreUrl ui panes =
+  "http://localhost:" <> T.pack (show ui) <> "/explore?schemaVersion=1&panes=" <> enc panes
   where
     enc = TE.decodeUtf8 . urlEncode True . TE.encodeUtf8
 

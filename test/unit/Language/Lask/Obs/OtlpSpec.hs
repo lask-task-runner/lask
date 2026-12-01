@@ -9,6 +9,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (UTCTime (..), addUTCTime)
 import Language.Lask.Obs.Otlp
+import Language.Lask.Obs.OtlpLogs (LogRecord (..), Severity (..), encodeLogsExport)
 import Test.Hspec
 
 spec :: Spec
@@ -43,6 +44,23 @@ spec = describe "OTLP export (spec 12.10)" $ do
     it "warns of a protocol other than http/json" $ do
       snd (otlpConfigFrom (Just "http://c") [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")]) `shouldSatisfy` (not . null)
       snd (otlpConfigFrom (Just "http://c") [("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")]) `shouldBe` []
+  describe "otlpSignalConfigFrom Logs (spec 12.11)" $ do
+    let endpointOf flag env = ocEndpoint <$> fst (otlpSignalConfigFrom Logs flag env)
+    it "takes the option and the base variable as base endpoints" $ do
+      endpointOf (Just "http://c:4318/") [] `shouldBe` Just "http://c:4318/v1/logs"
+      endpointOf Nothing [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e:4318")] `shouldBe` Just "http://e:4318/v1/logs"
+    it "takes its own variable as the URL, and ignores the traces one" $ do
+      endpointOf Nothing [("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://l/x")] `shouldBe` Just "http://l/x"
+      endpointOf Nothing [("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://t/x")] `shouldBe` Nothing
+    it "is turned off by its own exporter variable, not the traces one" $ do
+      endpointOf Nothing [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e"), ("OTEL_LOGS_EXPORTER", "none")] `shouldBe` Nothing
+      endpointOf Nothing [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e"), ("OTEL_TRACES_EXPORTER", "none")] `shouldBe` Just "http://e/v1/logs"
+    it "prefers its own headers" $
+      ocHeaders <$> fst (otlpSignalConfigFrom Logs (Just "http://c") [("OTEL_EXPORTER_OTLP_HEADERS", "a=1"), ("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "b=2")])
+        `shouldBe` Just [("b", "2")]
+    it "words a protocol warning as the traces do, so that it is given once" $
+      snd (otlpSignalConfigFrom Logs (Just "http://c") [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")])
+        `shouldBe` snd (otlpConfigFrom (Just "http://c") [("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")])
   describe "trace identity" $ do
     it "keeps a 32-digit lowercase hex trace id, and hashes any other" $ do
       otelTraceId "4bf92f3577b34da6a3ce929d0e0e4736" `shouldBe` "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -68,5 +86,19 @@ spec = describe "OTLP export (spec 12.10)" $ do
       encoded `shouldSatisfy` contains "\"intValue\":\"3\""
       encoded `shouldSatisfy` contains "\"parentSpanId\":\"1111111111111111\""
       encoded `shouldSatisfy` contains "\"status\":{\"code\":2,\"message\":\"exit 1\"}"
+  describe "encodeLogsExport (spec 12.11)" $ do
+    it "encodes log records in the OTLP JSON mapping" $ do
+      let t0 = UTCTime (fromGregorian 2026 7 23) 0
+          cfg = OtlpConfig "http://c/v1/logs" [] "lask" []
+          r = LogRecord t0 SevWarn "exit 1" "00f067aa0ba902b7" [("lask.exec", AInt 3)]
+          A.Object o = encodeLogsExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [r]
+          encoded = A.encode (A.Object o)
+      KM.member "resourceLogs" o `shouldBe` True
+      encoded `shouldSatisfy` contains "\"timeUnixNano\":\"1784764800000000000\""
+      encoded `shouldSatisfy` contains "\"severityNumber\":13"
+      encoded `shouldSatisfy` contains "\"severityText\":\"warn\""
+      encoded `shouldSatisfy` contains "\"body\":{\"stringValue\":\"exit 1\"}"
+      encoded `shouldSatisfy` contains "\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\""
+      encoded `shouldSatisfy` contains "\"spanId\":\"00f067aa0ba902b7\""
   where
     contains needle hay = needle `BS.isInfixOf` BL.toStrict hay

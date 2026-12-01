@@ -81,6 +81,7 @@ library
       Language.Lask.Obs.Events
       Language.Lask.Obs.ExecLog
       Language.Lask.Obs.Otlp
+      Language.Lask.Obs.OtlpLogs
       Language.Lask.Obs.Summary
       Language.Lask.Repl
       Language.Lask.Runtime.AsyncTrack
@@ -300,6 +301,7 @@ test-suite lask-e2e
       Cli.ImagesSpec
       Cli.InterruptSpec
       Cli.InvocationSpec
+      Cli.LogExportSpec
       Cli.LogsSpec
       Cli.LspProtocolSpec
       Cli.ModulesSpec
