@@ -52,7 +52,7 @@ import Language.Lask.Lexer (lexTokensWithComments)
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Obs.Summary (Subject (..))
 import Command.Lask.Observe (Observation (..), resolveTrace, withObservation)
-import Command.Lask.ServeOtel (cmdServeOtel)
+import Command.Lask.Otel (cmdOtelServe, cmdOtelStop)
 import Language.Lask.Obs.Events (TraceId, encodeEvent, noSink)
 import Language.Lask.Repl (runRepl)
 import Language.Lask.Runtime.Environment
@@ -116,8 +116,9 @@ requireEntry opts = do
 
 runResolved :: RootCommand -> IO ()
 runResolved cmd = case cmd of
-  CmdServe -> LSP.serve >> pure ()
-  CmdServeOtel o -> cmdServeOtel o
+  CmdLspServe -> LSP.serve >> pure ()
+  CmdOtelServe o -> cmdOtelServe o
+  CmdOtelStop -> cmdOtelStop
   CmdCheck opts -> cmdCheck opts
   CmdFmt fmtOpts -> cmdFmt fmtOpts
   CmdRun runOpts -> cmdRunEval False runOpts

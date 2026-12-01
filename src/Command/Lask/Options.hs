@@ -6,7 +6,7 @@ module Command.Lask.Options
     CommonOpts (..),
     commonOpts,
     RunOpts (..),
-    ServeOtelOpts (..),
+    OtelServeOpts (..),
     ObsOpts (..),
     EnvsOpts (..),
     SecretsOpts (..),
@@ -107,17 +107,20 @@ data FmtOpts = FmtOpts
     fmtPaths :: [FilePath]
   }
 
--- | @lask serve otel@ (spec 11.13): the host ports of the trace
--- viewer.
-data ServeOtelOpts = ServeOtelOpts
-  { otelUiPort :: Int,
+-- | @lask otel serve@ (spec 11.13): the host ports of the trace
+-- viewer, and whether to leave it running in the background.
+data OtelServeOpts = OtelServeOpts
+  { otelDetach :: Bool,
+    otelUiPort :: Int,
     otelOtlpPort :: Int
   }
 
 data RootCommand
-  = -- | @lask serve@ and @lask serve lsp@: the language server.
-    CmdServe
-  | CmdServeOtel ServeOtelOpts
+  = -- | @lask lsp serve@, and @lask serve@ as it was named before: the
+    -- language server.
+    CmdLspServe
+  | CmdOtelServe OtelServeOpts
+  | CmdOtelStop
   | CmdCheck CommonOpts
   | CmdFmt FmtOpts
   | CmdRun RunOpts
@@ -270,8 +273,9 @@ pFunctionPath = many (T.pack <$> argument str (metavar "FUNCTION..."))
 -- module is looked for once, before the command runs.
 commonOpts :: Applicative f => (CommonOpts -> f CommonOpts) -> RootCommand -> f RootCommand
 commonOpts f cmd = case cmd of
-  CmdServe -> pure CmdServe
-  CmdServeOtel o -> pure (CmdServeOtel o)
+  CmdLspServe -> pure CmdLspServe
+  CmdOtelServe o -> pure (CmdOtelServe o)
+  CmdOtelStop -> pure CmdOtelStop
   CmdCheck o -> CmdCheck <$> f o
   CmdFmt o -> (\c -> CmdFmt o {fmtCommon = c}) <$> f (fmtCommon o)
   CmdRun o -> CmdRun <$> run o
@@ -344,7 +348,8 @@ pRootCommand =
       ( commandGroup "Develop:"
           <> command "check" (withHelp (CmdCheck <$> pCommon) (progDesc "Statically validate the module"))
           <> command "fmt" (withHelp (CmdFmt <$> pFmtOpts) (progDesc "Format the project's .lask files"))
-          <> command "serve" (withHelp pServeCommand (progDesc "Start a server: the language server (the default), or a trace viewer"))
+          <> command "lsp" (withHelp pLspCommand (progDesc "Start the language server editors talk to"))
+          <> command "otel" (withHelp pOtelCommand (progDesc "Start and stop a local trace viewer for runs"))
           <> command
             "completion"
             ( withHelp
@@ -354,6 +359,9 @@ pRootCommand =
           <> command "version" (withHelp (pure CmdVersion) (progDesc "Print the lask version"))
           <> hidden
       )
+    -- What @lsp serve@ was called before (spec 11.13), which editors
+    -- that were set up for it still start: kept, and left out of help.
+    <|> subparser (command "serve" (withHelp (pure CmdLspServe) (progDesc "Start the language server (deprecated: lsp serve)")) <> internal)
   where
     withHelp p = info (p <**> helper)
 
@@ -389,24 +397,27 @@ runOptionsHelp subcommand =
       | subcommand == "eval" = "Run a function and print its result"
       | otherwise = "Run a function (result is not printed)"
 
--- | @lask serve@ alone is the language server, which is what an editor
--- starts (spec 11.1).
-pServeCommand :: Parser RootCommand
-pServeCommand =
+pLspCommand :: Parser RootCommand
+pLspCommand =
   hsubparser
-    ( command "lsp" (info (pure CmdServe) (progDesc "Start the language server"))
-        <> command
-          "otel"
-          ( info
-              ( fmap CmdServeOtel $
-                  ServeOtelOpts
-                    <$> option auto (long "ui-port" <> metavar "PORT" <> value 3000 <> showDefault <> help "Host port of Grafana")
-                    <*> option auto (long "otlp-port" <> metavar "PORT" <> value 4318 <> showDefault <> help "Host port of the OTLP/HTTP endpoint")
-              )
-              (progDesc "Run a local trace viewer (Grafana) to send the traces of runs to")
-          )
+    (command "serve" (info (pure CmdLspServe) (progDesc "Start the language server, on stdin and stdout")))
+
+pOtelCommand :: Parser RootCommand
+pOtelCommand =
+  hsubparser
+    ( command
+        "serve"
+        ( info
+            ( fmap CmdOtelServe $
+                OtelServeOpts
+                  <$> switch (long "detach" <> short 'd' <> help "Leave the viewer running in the background once it is up")
+                  <*> option auto (long "ui-port" <> metavar "PORT" <> value 3000 <> showDefault <> help "Host port of Grafana")
+                  <*> option auto (long "otlp-port" <> metavar "PORT" <> value 4318 <> showDefault <> help "Host port of the OTLP/HTTP endpoint")
+            )
+            (progDesc "Run a local trace viewer (Grafana) to send the traces of runs to")
+        )
+        <> command "stop" (info (pure CmdOtelStop) (progDesc "Stop the trace viewer and remove it"))
     )
-    <|> pure CmdServe
 
 pEnvsCommand :: Parser RootCommand
 pEnvsCommand =
