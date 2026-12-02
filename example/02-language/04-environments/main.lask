@@ -11,6 +11,7 @@
 //   lask eval tool_versions
 //   lask eval uname_in --env built
 //   lask eval kept_in_session
+//   lask eval sealed_identity
 
 // The host itself. There is no default environment, so `#local` is
 // something you write — a command that names no environment at all is
@@ -97,6 +98,30 @@ access Sealed = { files: "ro", outbound: false }
 // @return The user the sealed container runs as.
 sealed_user(): String within Sealed = $ id -un
   |> trim
+
+// Constraints compose with `&`: what a declaration reaches is within
+// `A & B` when it is within both, and each is checked, and reported,
+// as written. A named constraint is so refined where it is used, with
+// no copy of its fields, and `access` can name the result in turn.
+access Contained = { runs: ["container"] }
+access Locked = Sealed & Contained
+
+// The groups the sealed container's user is in.
+//
+// @return The group names, as `id -Gn` prints them.
+sealed_groups(): String within Locked & { secrets: false } = $ id -Gn
+  |> trim
+
+// `within` goes on a value as it does on a function: here it bounds
+// what evaluating the value runs.
+sealed_uid: String within Sealed = $ id -u
+  |> trim
+
+// Who the sealed container runs as, by number and by group. A value is
+// not a command of its own, so a function puts it on the command line.
+//
+// @return The user's id and groups.
+sealed_identity(): String = "uid #{sealed_uid}: #{sealed_groups()}"
 
 // The release of the digest-pinned image.
 //
