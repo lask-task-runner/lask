@@ -24,7 +24,7 @@ import Data.Text (Text)
 import Language.Lask.Deps.File (defaultDepsFileName)
 import Language.Lask.Deps.Lock (defaultLockFileName)
 import Language.Lask.Confirm (validateConfirm)
-import Language.Lask.Core.Access (checkWithin, secretAdvisories, withinConstraints)
+import Language.Lask.Core.Access (checkWithin, secretAdvisories, withinAdvisories, withinConstraints)
 import Data.List (isPrefixOf, sortOn)
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, diagSpan, settleDiagnostics)
 import Language.Lask.Elaborate (CoreProgram (..), Elaborated, elaborateModules, elaborateRecovering, elaborateRecoveringFrom)
@@ -126,7 +126,7 @@ checkResolved constrained elaborate prog nameDs scopes =
       -- Where secrets are given is advised on whether or not a
       -- constraint covers them (spec 10.11).
       advised
-        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisories core <> declarationAdvisories prog)}
+        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisories core <> withinAdvisories cons <> declarationAdvisories prog)}
         | otherwise = core
    in (settleDiagnostics (nameDs <> typeDs <> specDs <> withinDs), scopes, advised)
 
