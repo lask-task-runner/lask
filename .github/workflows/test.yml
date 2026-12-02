@@ -40,6 +40,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-stack-
 
+      # Z3, which lask links statically (doc/development.md), built once
+      # per version of the script that pins it.
+      - name: Cache Z3
+        uses: actions/cache@v4
+        with:
+          path: .z3
+          key: ${{ runner.os }}-${{ runner.arch }}-z3-${{ hashFiles('tools/z3/build.sh') }}
+
+      - name: Build Z3
+        run: tools/z3/build.sh
+
       - name: Install dependencies
         run: stack build --only-dependencies
 
@@ -129,6 +140,17 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-stack-${{ hashFiles('stack.yaml', 'package.yaml') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-stack-
+
+      # Z3, which lask links statically (doc/development.md), built once
+      # per version of the script that pins it.
+      - name: Cache Z3
+        uses: actions/cache@v4
+        with:
+          path: .z3
+          key: ${{ runner.os }}-${{ runner.arch }}-z3-${{ hashFiles('tools/z3/build.sh') }}
+
+      - name: Build Z3
+        run: tools/z3/build.sh
 
       - name: Install dependencies
         run: stack build --only-dependencies --test

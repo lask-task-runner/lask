@@ -6,6 +6,16 @@ How to build, test and release Lask. For the language itself, see the [specifica
 
 You need [Stack](https://docs.haskellstack.org/) (through [GHCup](https://www.haskell.org/ghcup/) or `brew install haskell-stack`), Docker, and a `lask` binary to run the tasks in [main.lask](../main.lask). The first `lask run install` below gives you one from this checkout; until then, `stack --local-bin-path ~/.local/bin install` does the same.
 
+lask links [Z3](https://github.com/Z3Prover/z3) statically: it proves refinements (spec 4.7). Build it once before the first `stack build`, and again whenever [tools/z3/build.sh](../tools/z3/build.sh) pins a new version:
+
+```console
+$ tools/z3/build.sh        # Z3's static library into .z3/<os>; needs CMake, Python 3 and a C++20 compiler
+```
+
+The version is pinned because the prover's answers are part of what `lask check` reports, and the same program has to get the same answers on every machine (spec 4.7). The tasks of main.lask run the script first. The `docker` environment of those tasks (`#haskell:9.10.3`, Debian 11) cannot build Z3 5: its compiler has no `<format>`. Run them with `--env local` until the image moves to a newer Debian.
+
+To see what the prover asks Z3, set `LASK_PROVER_TRACE` to a directory: each query is written there as `query-N.smt2`, with Z3's answer at its end. The scripts run as they are in any Z3 of the pinned version.
+
 Work happens on `dev`: branch from it, and open pull requests against it. `main` moves only when a release is made.
 
 ## Commands
