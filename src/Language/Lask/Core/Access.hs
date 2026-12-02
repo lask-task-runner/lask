@@ -28,6 +28,8 @@ module Language.Lask.Core.Access
     UseKind (..),
     UseSite (..),
     collectUseSites,
+    staticValue,
+    staticFailure,
     listedOptions,
     targetAccess,
     targetParametric,
@@ -57,7 +59,7 @@ module Language.Lask.Core.Access
 where
 
 import Control.Applicative ((<|>))
-import Control.Exception (SomeException, evaluate, throwIO, try)
+import Control.Exception (SomeException, evaluate, fromException, throwIO, try)
 import Control.Monad.State.Strict (State, evalState, gets, modify')
 import Data.List (groupBy, nub, sortOn)
 import qualified Data.Map.Lazy as LazyMap
@@ -83,7 +85,7 @@ import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), buildSco
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
 import Language.Lask.Runtime.Image (Recipe (..))
-import Language.Lask.Runtime.Value (Value (..), ioFailure)
+import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure)
 import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Field (..), Type (..))
@@ -666,6 +668,8 @@ scalarResult core c = case coreF c of
   COr _ _ -> True
   CNot _ -> True
   CIsType _ _ -> True
+  CHolds _ _ -> True
+  CCheck a _ _ -> scalarResult core a
   CBin PAdd a b -> scalarResult core a || scalarResult core b
   CBin _ _ _ -> True
   CCast _ t -> scalar t
@@ -793,16 +797,28 @@ reachRaw core here seen binds c = case coreF c of
 -- evaluate it, with hooks that refuse anything else; one that fails,
 -- or takes more than 'staticSteps' steps, is not static.
 staticEval :: CoreProgram -> Map Text AVal -> Core -> Maybe SVal
-staticEval core binds c
+staticEval core binds c = case staticRun core binds c of
+  Just (Right v) -> fromValue v
+  _ -> Nothing
+
+-- | The failure a closed expression that can only compute ends in,
+-- when it ends in one (spec 10.11): Nothing when it is not static, or
+-- has a value.
+staticFailure :: CoreProgram -> Core -> Maybe LaskFailure
+staticFailure core c = case staticRun core Map.empty c of
+  Just (Left e) -> fromException e
+  _ -> Nothing
+
+-- | What evaluating an expression that can only compute comes to: its
+-- value or its failure, or Nothing when it is not static.
+staticRun :: CoreProgram -> Map Text AVal -> Core -> Maybe (Either SomeException Value)
+staticRun core binds c
   | not (computesOnly core c) = Nothing
   | otherwise = do
       scope <- traverse (\x -> knownValue =<< Map.lookup x binds) (Map.fromSet id locals)
       unsafePerformIO $ do
         ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv)
-        r <- try (evaluate . forceValue =<< evalCore ctx scope c)
-        pure $ case r of
-          Right v -> fromValue v
-          Left e -> const Nothing (e :: SomeException)
+        Just <$> try (evaluate . forceValue =<< evalCore ctx scope c)
   where
     -- The locals the expression reads that the walk has a value for;
     -- any other is bound inside it, by a lambda.
@@ -813,6 +829,11 @@ staticEval core binds c
     refuseEnv _ = throwIO refusal
     refusal = ioFailure EIoEnvResolve "not evaluated statically"
     forceValue v = length (show (fromValue v)) `seq` v
+
+-- | The value of a closed expression that can only compute (spec
+-- 10.11), as 'staticEval' finds it: Nothing when it is not static.
+staticValue :: CoreProgram -> Core -> Maybe SVal
+staticValue core = staticEval core Map.empty
 
 -- | The steps an expression that only computes may take (spec 10.11).
 -- A bound in steps rather than in time, so that whether an expression

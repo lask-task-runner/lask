@@ -13,6 +13,10 @@ module Language.Lask.Core.AST
     IndexKind (..),
     PrimOp (..),
     Lam (..),
+    Contract (..),
+    ParamCheck (..),
+    substContract,
+    contractPredicates,
     coreChildren,
     transformCore,
     substCoreTypes,
@@ -90,7 +94,57 @@ data CoreF
     -- value passes the runtime type check of @cast@ at this type.
     -- Unlike 'CCast' it neither converts the value nor fails.
     CIsType Core Type
+  | -- | A value checked against the contract of a refinement type
+    -- (spec 4.7), with what the check is of (@the value of 'port'@):
+    -- the value when it satisfies the contract, and otherwise the
+    -- failure @E-RUNTIME-REFINEMENT@.
+    CCheck Core Contract Text
+  | -- | Whether a value satisfies a contract (spec 4.7): the second
+    -- half of the condition of a @case@ type head that is refined
+    -- (6.4).
+    CHolds Core Contract
   deriving (Show, Eq)
+
+-- | What the refinement types of a type ask of its values beyond the
+-- type (spec 4.7). A part of the type that refines nothing has no
+-- contract: a 'Contract' is built only where something is to be
+-- checked.
+data Contract
+  = -- | A predicate: as written, for messages, help and hover; as
+    -- core, in which the local @it@ is the value; and the contract of
+    -- the type it refines, when that has one, as an alias of another
+    -- refined alias does.
+    KWhere Text Core (Maybe Contract)
+  | -- | Every element.
+    KArray Contract
+  | -- | Every value of a map.
+    KMap Contract
+  | -- | The fields named, where they are present.
+    KRecord [(Text, Contract)]
+  | -- | A union with a refined member: every member, with its
+    -- contract if it has one. A value satisfies it when it is of a
+    -- member whose contract it satisfies.
+    KUnion [(Type, Maybe Contract)]
+  deriving (Show, Eq)
+
+-- | A parameter whose type is refined (spec 4.7): its name, whether it
+-- is a secret (6.10), whose value a failure does not show, and its
+-- contract.
+data ParamCheck = ParamCheck
+  { pcName :: Text,
+    pcSecret :: Bool,
+    pcContract :: Contract
+  }
+  deriving (Show, Eq)
+
+-- | The predicates of a contract, as written.
+contractPredicates :: Contract -> [Text]
+contractPredicates k = case k of
+  KWhere p _ inner -> maybe [] contractPredicates inner <> [p]
+  KArray c -> contractPredicates c
+  KMap c -> contractPredicates c
+  KRecord fs -> concatMap (contractPredicates . snd) fs
+  KUnion ms -> concat [contractPredicates c | (_, Just c) <- ms]
 
 data CorePart = CPText Text | CPExpr Core
   deriving (Show, Eq)
@@ -127,7 +181,11 @@ data Lam = Lam
     lamKeywords :: [(Text, Maybe Core)],
     lamBody :: Core,
     -- | The function type ('Language.Lask.Types.TyFun').
-    lamType :: Type
+    lamType :: Type,
+    -- | The parameters whose types are refined (spec 4.7), in the
+    -- order they are declared, with their contracts: checked once
+    -- every parameter is bound, before the body (8.3).
+    lamChecks :: [ParamCheck]
   }
   deriving (Show, Eq)
 
@@ -155,6 +213,11 @@ coreChildren c = case coreF c of
   CRunnable e args -> e : map snd args
   CCast a _ -> [a]
   CIsType a _ -> [a]
+  -- A contract's predicates compute and read only the value and the
+  -- parameters (spec 4.7): nothing a walk over what an expression
+  -- reaches has to see.
+  CCheck a _ _ -> [a]
+  CHolds a _ -> [a]
   CNull -> []
   CBool _ -> []
   CNumber _ -> []
@@ -190,6 +253,8 @@ transformCore f = go
       CRunnable e args -> CRunnable (go e) [(n, go v) | (n, v) <- args]
       CCast a t -> CCast (go a) t
       CIsType a t -> CIsType (go a) t
+      CCheck a k w -> CCheck (go a) k w
+      CHolds a k -> CHolds (go a) k
       other -> other
 
 -- | Put types in for type variables throughout a core expression: in
@@ -201,8 +266,20 @@ substCoreTypes pairs = transformCore one
   where
     sub = applySubst (Map.fromList pairs)
     one (Core sp c) = Core sp $ case c of
-      CLam lam -> CLam lam {lamType = sub (lamType lam)}
+      CLam lam -> CLam lam {lamType = sub (lamType lam), lamChecks = [pc {pcContract = subK (pcContract pc)} | pc <- lamChecks lam]}
       CCast a t -> CCast a (sub t)
       CIsType a t -> CIsType a (sub t)
+      CCheck a k w -> CCheck a (subK k) w
+      CHolds a k -> CHolds a (subK k)
       CVar (InstRef p n inst) -> CVar (InstRef p n [(v, sub t) | (v, t) <- inst])
       other -> other
+    subK = substContract (Map.fromList pairs)
+
+-- | Put types in for type variables in the member types of a contract.
+substContract :: Map.Map Text Type -> Contract -> Contract
+substContract m k = case k of
+  KWhere p c inner -> KWhere p c (fmap (substContract m) inner)
+  KArray c -> KArray (substContract m c)
+  KMap c -> KMap (substContract m c)
+  KRecord fs -> KRecord [(f, substContract m c) | (f, c) <- fs]
+  KUnion ms -> KUnion [(applySubst m t, fmap (substContract m) c) | (t, c) <- ms]
