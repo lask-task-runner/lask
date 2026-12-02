@@ -1,0 +1,25 @@
+// A constant that only computes and breaks the refinement it is held
+// to is a static error (4.7); anything else is checked at run time.
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Replicas = Number where it > 0
+
+deploy(--replicas: Replicas = 1, --port: Port = 8080): String = "#{replicas} on #{port}"
+window(xs: Array<String>, start: Number where it <= size(xs)): Array<String> = drop(xs, start)
+
+ok_call(): String = deploy(replicas = 2, port = 443)
+ok_dynamic(n: Number): String = deploy(replicas = n)
+bad_call(): String = deploy(replicas = 0) // expect: E-TYPE-REFINEMENT
+bad_computed(): String = deploy(port = 60000 + 6000) // expect: E-TYPE-REFINEMENT
+bad_param_read(): Array<String> = window(["a"], 2) // expect: E-TYPE-REFINEMENT
+ok_param_read(): Array<String> = window(["a", "b"], 2)
+bad_default(--port: Port = 0): Number = port // expect: E-TYPE-REFINEMENT
+bad_value: Port = 0.5 // expect: E-TYPE-REFINEMENT
+bad_nested: Array<Port> = [80, 0] // expect: E-TYPE-REFINEMENT
+bad_record: Record<port: Port> = {port: -1} // expect: E-TYPE-REFINEMENT
+bad_result(): Replicas = 1 - 1 // expect: E-TYPE-REFINEMENT
+ok_result(n: Number): Replicas = n
+bad_local(): Number = do {
+  r: Replicas = 0 // expect: E-TYPE-REFINEMENT
+  r
+}
+ok_union: Port | Null = null

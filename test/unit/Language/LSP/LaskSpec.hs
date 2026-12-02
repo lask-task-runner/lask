@@ -356,6 +356,28 @@ spec = do
     it "shows the type of local parameter references" $ do
       t <- hoverText 2 25 -- trailing `x` in the body
       t `shouldSatisfy` maybe False (T.isInfixOf "x: Number")
+    describe "of a refined type (spec 4.7)" $ do
+      let refined =
+            "type Pos = Number where it > 0\n\
+            \limit: Pos = 3\n\
+            \f(n: Pos, m: Number where it < n): Number = n + m + limit\n"
+          refinedText l c = do
+            h <- hoverAt "test.lask" refined (Position l c)
+            pure $ case h of
+              Just (Hover (InL (MarkupContent _ t)) _) -> Just t
+              _ -> Nothing
+      it "shows the predicate of a parameter, as written" $ do
+        t <- refinedText 2 48 -- `m` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "m: Number where it < n")
+      it "shows the predicate of a parameter's alias" $ do
+        t <- refinedText 2 44 -- `n` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "n: Number where it > 0")
+      it "shows the predicate of a refined value" $ do
+        t <- refinedText 2 52 -- `limit` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where it > 0")
+      it "shows the predicate on the declaration name" $ do
+        t <- refinedText 1 0
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where it > 0")
     it "shows the documentation of a builtin" $ do
       h <- hoverAt "test.lask" "f(xs: Array<Number>) = map(xs, \\(x: Number) -> x + 1)\n" (Position 0 24)
       let t = case h of
