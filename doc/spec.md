@@ -3253,6 +3253,18 @@ leak(--key!!: String = get_env("AWS_SECRET_ACCESS_KEY")): String within { secret
 - A constraint bounds the commands of a program. It does not bound `sync` (11.7), which runs no task: what a build of a recipe reaches is fixed by 10.3, and its probe runs only `command -v`.
 - What is not covered by a constraint is checked by nothing here, and any expression may give its options, as 10.2 allows.
 
+Implication:
+
+- A constraint **implies** another when every access set within the first is within the second, and every secret it admits the second admits. It is decided component by component, each a small order or a list compared by coverage:
+  - `files`: for `"."` and every key of either, the mode the first gives the path is no wider than the second gives it, a constraint without `files` giving `"rw"` to every path;
+  - `volumes`, `outbound` and `inbound`: each entry the first lists is covered by one entry of the second, as an entry of a use would be (Constraints, above); `true`, or the field left out, admits what any list does, except that `outbound` left out admits the host's network, which `true` does not;
+  - `secrets` and `runs`: what the first admits is among what the second admits, secrets compared by the names they give.
+  - A use that reaches the host (Access sets, above) is within a constraint only when it gives none of `files`, `volumes`, `outbound` and `inbound` and its `runs` admits `local`; so the first implies the second only when, if the first admits such a use, the second does as well. A constraint that admits no use implies every constraint.
+- The terms a declaration is checked against **admit no use** together when neither every term admits a use that reaches the host nor every term admits a use in a container, since a container that reaches nothing is within every term that admits a container.
+- Each is advised, without reading what the constraints cover (14.2):
+  - `W-WITHIN-EMPTY`: the terms a declaration is checked against admit no use together, and none gives `runs: false`, which says so on purpose. It is placed at the declaration's own constraint, or at the module's when that alone admits none. `{ runs: ["local"] } & { outbound: false }` is one: the host is within no constraint that gives `outbound`.
+  - `W-WITHIN-REDUNDANT`: a term is implied by another term the same declaration is checked against, the module's included, so it adds nothing. Of two that imply each other, the later is reported. A term written by the name of an access declaration that is a conjunction is one term. It is placed at the term, and is not reported where the terms admit no use.
+
 ### 10.12 Egress
 
 `egress` lets the commands of a container reach the destinations it lists, and nothing else. It is enforced by where the container is placed, not by what its programs choose to do: the container is on a network with no route out, and the only way out is a proxy Lask runs, which forwards a connection only to a listed destination.
@@ -4888,6 +4900,8 @@ The table below is the complete list of codes. An implementation reports every o
 | `W-CLI-PARAM-SHADOWED` | advisory | — | a keyword parameter is named `help`, so it cannot be supplied as `--help` from the CLI (11.6). |
 | `W-EXPORT-INCONSISTENT` | advisory | — | one module writes `export` on some of its declarations and leaves it out on others, so an omitted marker may be misread as non-public (5) |
 | `W-BOUND-REDUNDANT` | advisory | — | a part of a bound joined with `+` is written twice, or is entailed by another part, so it adds nothing (4.4) |
+| `W-WITHIN-EMPTY` | advisory | — | the terms of the access constraints a declaration is checked against admit no use together, and none of them gives `runs: false` (10.11). Reported statically, with `stage: "static"`. |
+| `W-WITHIN-REDUNDANT` | advisory | — | a term of an access constraint is implied by another term the same declaration is checked against, so it adds nothing (10.11). Reported statically, with `stage: "static"`. |
 | `W-OBS-EXPORT` | advisory | — | the trace or the logs of the run could not be sent to the collector, in full or in part, or the export is configured in a way this implementation does not support (12.10, 12.11). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
 
 ¹ The default: a runtime or external I/O error carries the `code` of its `Error` value, which a command failure takes from the process (8.10, 14.8).
