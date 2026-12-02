@@ -57,6 +57,7 @@ library
       Language.Lask.Core.Compare
       Language.Lask.Core.Lint
       Language.Lask.Core.Pretty
+      Language.Lask.Core.Prove
       Language.Lask.Core.Refine
       Language.Lask.Deps.Cache
       Language.Lask.Deps.Fetch
@@ -84,6 +85,8 @@ library
       Language.Lask.Obs.Otlp
       Language.Lask.Obs.OtlpLogs
       Language.Lask.Obs.Summary
+      Language.Lask.Prover.Smt
+      Language.Lask.Prover.Z3
       Language.Lask.Repl
       Language.Lask.Runtime.AsyncTrack
       Language.Lask.Runtime.CancelScope
@@ -121,6 +124,8 @@ library
   hs-source-dirs:
       src
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  extra-libraries:
+      z3
   build-depends:
       aeson >=2.0 && <3
     , aeson-pretty >=0.8 && <1
@@ -168,6 +173,12 @@ library
   default-language: Haskell2010
   if os(windows)
     buildable: False
+  if os(darwin)
+    extra-libraries:
+        c++
+  if !os(darwin)
+    extra-libraries:
+        stdc++
 
 executable lask
   main-is: Main.hs
@@ -407,6 +418,7 @@ test-suite lask-unit
       Language.Lask.CommandSchemaSpec
       Language.Lask.ConfirmSpec
       Language.Lask.Core.LintSpec
+      Language.Lask.Core.ProveSpec
       Language.Lask.CorpusSpec
       Language.Lask.Deps.DepsSpec
       Language.Lask.DocSpec

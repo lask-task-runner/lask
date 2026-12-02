@@ -75,10 +75,22 @@ ghc-options:
 
 library:
   source-dirs: src
+  # Z3, which proves refinements (spec 4.7), linked from the static
+  # library tools/z3/build.sh builds into .z3/<os>, which stack.yaml
+  # gives the linker (doc/development.md).
+  extra-libraries:
+    - z3
   # Windows is not a host (spec 10.2): there, lask runs inside WSL 2.
   when:
     - condition: os(windows)
       buildable: false
+    # Z3 is C++, and its library needs the C++ standard library.
+    - condition: os(darwin)
+      extra-libraries:
+        - c++
+    - condition: "!os(darwin)"
+      extra-libraries:
+        - stdc++
 
 executables:
   lask:

@@ -903,7 +903,7 @@ The predicate:
 
 Meaning:
 
-- A refinement type is the type it refines: `Port` is `Number` for conformance (4.4), inference and every other rule of this chapter, and `Port` conforms to `Number` and `Number` to `Port`. What the predicate says is a **contract**, checked at run time where a value crosses into the type, and a conversion that is not proven to satisfy it is allowed, unlike the constraints of `within` (10.11).
+- A refinement type is the type it refines: `Port` is `Number` for conformance (4.4), inference and every other rule of this chapter, and `Port` conforms to `Number` and `Number` to `Port`. What the predicate says is a **contract**, checked at run time where a value crosses into the type. Each crossing is also put to a prover (below): one it refutes is an error, but one it cannot prove is allowed, with an advisory, unlike a use the constraints of `within` do not prove (10.11).
 - The contract of a type is the predicate written on it and those of the refined aliases it names: of each element of an `Array`, each value of a `Map`, each field of a `Record` that is present, and the member of a union the value is of. A value of a union satisfies the contract when it is of a member whose contract it satisfies. A `Function` or an `AsyncHandle` type checks nothing of what it describes: a function checks its own parameters and result.
 
 | Where | Check |
@@ -916,8 +916,31 @@ Meaning:
 
 - A value that breaks a contract is the runtime error `E-RUNTIME-REFINEMENT`, which `try` catches as any other (6.9). Its message names the predicate as written, the value, masked as every diagnostic is (12.8), and what was checked: the parameter, the result, or the value, and the position inside it, `the value of 'ports' at [1] is 0, which does not satisfy 'it >= 1 && ...'`. The value of a parameter marked `!!` (6.10) is not shown.
 - A predicate that fails, as a division by zero does, fails the check with its own error.
-- A constant that only computes (10.11) and breaks the contract it is held to is a static error (`E-TYPE-REFINEMENT`): an annotated value or a result, the argument of a call of a declared function, `deploy(replicas = 0)`, and the default of a refined keyword parameter. A predicate that reads a parameter is checked statically when what the call gives that parameter is static as well. Anything else is left to the check at run time.
+- A constant that only computes (10.11) and breaks the contract it is held to is a static error (`E-TYPE-REFINEMENT`): an annotated value or a result, the argument of a call of a declared function, `deploy(replicas = 0)`, and the default of a refined keyword parameter. A predicate that reads a parameter is checked statically when what the call gives that parameter is static as well. Anything else is left to the check at run time, and to the prover.
 - Help (11.6), hover and listings show a refined type with its predicates as written: `--port : Number where it >= 1 && it <= 65535 && floor(it) == it = 8080`.
+
+Proof:
+
+```lask fragment
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+
+serve(port: Port): String = "on #{port}"
+
+a(n: Number): String = n >= 1 && n <= 100 && floor(n) == n ? serve(n) : "no"   // proven
+b(n: Number): String = serve(n)          // W-REFINEMENT-UNPROVEN: it does not when n is 0
+c(n: Port): String = serve(0 - n)        // E-TYPE-REFINEMENT: never a port
+```
+
+- A **crossing** is where a value is held to a contract: the value of an annotated declaration or binding, the result of a function, and an argument of a call of a declared function, a refined keyword parameter left to its default included. A `cast` (15.8), an argument on the command line (11.2) and a `case` type head (6.4) are not: each is the program's own word that the value is checked when it runs.
+- At each crossing, the prover asks whether the contract holds whenever the crossing is reached. What it knows there is what holds of every way it is reached: the conditions of the `?:`, `if`, `&&` and `||` that lead to it; that what was evaluated before it in its block did not fail; the contracts of the parameters in scope, of the values and bindings checked before it, and of the results of the declared functions called; and what is computed of these by literals, `+ - * /`, the comparisons, `&& || !`, `?:` and the built-ins `length`, `size`, `is_empty`, `floor`, `ceil`, `abs`, `min`, `max`, `clamp`, `add`, `sub`, `mul`, `div`, `contains`, `contains_array` of a literal array, and `regex_test` of a literal pattern. Of any other value it knows nothing but its type.
+- Numbers are exact (4.1), and so is what the prover reasons with: `+ - *` are exact within the range of `Number`, with a result beyond it failing and one below its least magnitude being `0`. `/`, which rounds through doubles, is known only not to divide by zero. `length` counts code points as 15.3 does. Of `regex_test`, it is known only that one pattern gives one answer of one string, and the order of strings is not known.
+- The contract of a part of a value, an element of an array or a field of a record, is known of what is written out as an array or a record literal, and of a value checked against the same contract before; the contract of any other part is not proven.
+- A crossing is then one of three:
+  - **proven**: the contract holds whenever it is reached. Nothing is reported.
+  - **refuted**: the contract holds on no way it is reached, so the check at run time fails wherever it runs. It is a static error, `E-TYPE-REFINEMENT`, unless a constant already breaks it there (above).
+  - otherwise **not proven**: the advisory `W-REFINEMENT-UNPROVEN`, with values of the locals in scope under which the contract does not hold, when the prover finds some.
+- The check at run time stays at every crossing, proven or not: what the prover shows is what the checker reports, not what evaluation relies on.
+- The prover is Z3, linked into `lask` at a version each release fixes, and bounded by Z3's count of the work it does rather than by time: the same program gets the same answers on every machine. A crossing the prover cannot decide within the bound is not proven.
 
 ## 5. Declarations and Modules
 
@@ -4915,7 +4938,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-TYPE-SECRET-NON-STRING` | static | `1` | `!!` applied to a binding whose type is not `String` (6.10) |
 | `E-TYPE-BOUND` | static | `1` | a type variable instantiated at a type that does not satisfy its bound, at a call, a reference, or a type alias application; or an operand of `==` / `!=`, a `case` scrutinee with value heads, or an interpolation outside the predicate it needs (4.2, 4.4, 4.6, 6.2, 6.4, 6.6) |
 | `E-TYPE-INSTANCE` | static | `1` | an instance declaration that leaves a method without a default undefined, is for a type outside its class's superclass, is of a closed class, or is declared in a dependency for a class of another module (4.6) |
-| `E-TYPE-REFINEMENT` | static | `1` | a predicate outside the fragment a refinement is written in, a refined method signature or function value, or a constant that only computes and breaks the refinement it is held to (4.7) |
+| `E-TYPE-REFINEMENT` | static | `1` | a predicate outside the fragment a refinement is written in, a refined method signature or function value, a constant that only computes and breaks the refinement it is held to, or a crossing the prover refutes (4.7) |
 | `E-MODULE-CYCLE` | static | `1` | module circular dependency |
 | `E-MODULE-UNRESOLVED` | static | `1` | unresolvable import (undeclared dependency name, or a declared dependency not present or not verified in the cache; Chapter 5) |
 | `E-MODULE-DEEP-IMPORT` | static | `1` | an external import naming a path inside a dependency tree rather than its entry module (Chapter 5) |
@@ -4957,6 +4980,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `W-CLI-PARAM-SHADOWED` | advisory | — | a keyword parameter is named `help`, so it cannot be supplied as `--help` from the CLI (11.6). |
 | `W-EXPORT-INCONSISTENT` | advisory | — | one module writes `export` on some of its declarations and leaves it out on others, so an omitted marker may be misread as non-public (5) |
 | `W-BOUND-REDUNDANT` | advisory | — | a part of a bound joined with `+` is written twice, or is entailed by another part, so it adds nothing (4.4) |
+| `W-REFINEMENT-UNPROVEN` | advisory | — | a value that crosses into a refined type is not proven to satisfy its predicate, so only the check at run time holds it to it (4.7) |
 | `W-OBS-EXPORT` | advisory | — | the trace or the logs of the run could not be sent to the collector, in full or in part, or the export is configured in a way this implementation does not support (12.10, 12.11). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
 
 ¹ The default: a runtime or external I/O error carries the `code` of its `Error` value, which a command failure takes from the process (8.10, 14.8).
@@ -5160,6 +5184,7 @@ Semantics:
 - `add`/`sub`/`mul`/`div`/`mod` have meaning equivalent to the arithmetic operators of 6.2.
 - If the divisor of `div` is 0, it is `E-RUNTIME-DIV-BY-ZERO`.
 - If the right-hand side of `mod` is 0, it is also `E-RUNTIME-DIV-BY-ZERO`.
+- `floor`/`ceil` are of the number itself, and exact: `floor(2.0000000000000001)` is `2` and `ceil(2.0000000000000001)` is `3`, though the double nearest the argument is `2`.
 - `min`/`max` return the smaller and the larger of the two arguments respectively, and return the left argument when they are equal.
 - `sum(xs)` adds the elements from left to right. The sum of an empty array is `0`. A partial sum beyond the range of `Number` (4.1) is `E-RUNTIME-VALUE`, as for `add`.
 - `pow(base, exponent)` raises `base` to `exponent`. The exponent need not be an integer, and `pow(0, 0)` is `1`. A result that is not a real number (for example a negative base with a fractional exponent) is `E-RUNTIME-VALUE`.

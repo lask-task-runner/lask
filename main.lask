@@ -41,7 +41,7 @@ command { "stack", "uname", "mv", "rm" } on #local
 // @complete env @keys envs
 // @example lask run unittest --match Parser
 unittest(--env: String = "docker", --match: String = "") =
-  $[envs[env]] HSPEC_MATCH=#{match} stack test lask:lask-unit
+  $[envs[env]] tools/z3/build.sh && HSPEC_MATCH=#{match} stack test lask:lask-unit
 
 // Run the end-to-end suite (test/e2e): the built lask binary, as a
 // person or CI runs it. Some of it starts containers.
@@ -52,7 +52,7 @@ unittest(--env: String = "docker", --match: String = "") =
 // @complete env @keys envs
 // @example lask run e2etest --match Cli.Help
 e2etest(--env: String = "docker", --match: String = "") =
-  $[envs[env]] stack build && HSPEC_MATCH=#{match} stack test lask:lask-e2e
+  $[envs[env]] tools/z3/build.sh && stack build && HSPEC_MATCH=#{match} stack test lask:lask-e2e
 
 // Measure how often the language server's completion offers the name
 // being written, over the examples: each name a file has written before
@@ -62,7 +62,7 @@ e2etest(--env: String = "docker", --match: String = "") =
 // @param env  Environment to build and measure in ("local" or "docker").
 // @complete env @keys envs
 completion_accuracy(--env: String = "docker") =
-  $[envs[env]] stack bench lask:completion-accuracy
+  $[envs[env]] tools/z3/build.sh && stack bench lask:completion-accuracy
 
 // Run the diagnostics corpus (test/unit/corpus): programs whose expected
 // diagnostics are written on the lines that raise them.
@@ -86,7 +86,7 @@ proptest(--env: String = "docker") = unittest(env = env, match = "Syntax.Propert
 // @complete env @keys envs
 // @example lask run goldentest --accept
 goldentest(--env: String = "docker", --accept: Bool = false) =
-  $[envs[env]] stack build && LASK_ACCEPT=#{accept ? "1" : "0"} HSPEC_MATCH=test/e2e/golden stack test lask:lask-e2e
+  $[envs[env]] tools/z3/build.sh && stack build && LASK_ACCEPT=#{accept ? "1" : "0"} HSPEC_MATCH=test/e2e/golden stack test lask:lask-e2e
 
 // Check the lask code blocks of doc/spec.md: the examples check
 // cleanly, and the fragments that name their errors report exactly
@@ -105,7 +105,7 @@ spectest(--env: String = "docker") = e2etest(env = env, match = "doc/spec.md exa
 // @param offline  Leave the projects with dependencies pending.
 // @complete env @keys envs
 exampletest(--env: String = "docker", --offline: Bool = false) =
-  $[envs[env]] stack build && LASK_TEST_OFFLINE=#{offline ? "1" : "0"} HSPEC_MATCH="example projects" stack test lask:lask-e2e
+  $[envs[env]] tools/z3/build.sh && stack build && LASK_TEST_OFFLINE=#{offline ? "1" : "0"} HSPEC_MATCH="example projects" stack test lask:lask-e2e
 
 // Raise every error and advisory code of spec chapter 14 through the
 // binary.
@@ -118,7 +118,7 @@ errorcodetest(--env: String = "docker") = e2etest(env = env, match = "ErrorCode"
 //
 // @param env  Environment to build and test in ("local" or "docker").
 // @complete env @keys envs
-doctest(--env: String = "docker") = $[envs[env]] stack build --test --no-run-tests && stack exec doctest app/** src/**
+doctest(--env: String = "docker") = $[envs[env]] tools/z3/build.sh && stack build --test --no-run-tests && stack exec doctest app/** src/**
 
 // Run every suite: the unit tests and the doctests in parallel, then
 // the end-to-end tests.
@@ -237,6 +237,7 @@ internal built_lask(): String = do {
 // is counted.
 ci_test() = do {
   $[#local] rm -rf .stack-work/cli-tix
+  $[#local] tools/z3/build.sh
   $[#local] LASK_TEST_TIX_DIR="$PWD/.stack-work/cli-tix" stack test --coverage
   $[#local] stack exec doctest app src
 }

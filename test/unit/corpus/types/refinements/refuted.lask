@@ -1,0 +1,15 @@
+// A crossing the prover refutes is a static error (spec 4.7): the
+// check at run time would fail on every way it is reached.
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Pos = Number where it > 0
+
+serve(port: Port): String = "on #{port}"
+
+negated(n: Pos): String = serve(0 - n) // expect: E-TYPE-REFINEMENT
+too_big(n: Number): String = n > 65535 ? serve(n) : "no" // expect: E-TYPE-REFINEMENT
+fraction(n: Number): String = serve(floor(n) + 0.5) // expect: E-TYPE-REFINEMENT
+emptied(s: String): Pos = length(s) - length(s) // expect: E-TYPE-REFINEMENT
+// Unreachable: no way reaches it, so it is not refuted.
+dead(n: Number): String = n > 1 && n < 0 ? serve(n) : "no"
+// Reachable only when the guard holds, and then it is proven.
+guarded(n: Pos): String = n <= 0 ? "no" : serve(clamp(floor(n), 1, 80))
