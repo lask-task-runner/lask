@@ -598,6 +598,13 @@ commonOpts =
     switchOpt "no-color" "Disable colored output"
   ]
 
+-- | The options of the commands that evaluate (spec 12.9).
+obsOpts :: [Opt]
+obsOpts =
+  [ switchOpt "summary" "End with a summary of the run and its commands on stderr",
+    valueOpt "otlp-endpoint" VOpaque "Send the trace of the run to this OTLP/HTTP endpoint"
+  ]
+
 plain :: Text -> Text -> [Opt] -> Cmd
 plain n h opts = Cmd n h [] (opts <> [helpOpt]) [] NoBoundary
 
@@ -609,7 +616,7 @@ rootCommands =
   [ -- Run tasks.
     runLike "run" "Run a function (its result is not printed)",
     runLike "eval" "Run a function and print its result",
-    (plain "cmd" "Run a declared command in its declared environment" commonOpts)
+    (plain "cmd" "Run a declared command in its declared environment" (commonOpts <> obsOpts))
       { cmdPos = [PosCommandWord],
         -- Spec 11.8: every token after the command word reaches the
         -- program verbatim, @--help@ included.
@@ -634,7 +641,8 @@ rootCommands =
       { -- Any number of files and directories.
         cmdPos = repeat (PosPath (PathSuffix ".lask"))
       },
-    plain "serve" "Start the language server" [],
+    Cmd "lsp" "Start the language server editors talk to" lspSubs [helpOpt] [] NoBoundary,
+    Cmd "otel" "Start and stop a local trace viewer for runs" otelSubs [helpOpt] [] NoBoundary,
     (plain "completion" "Print the shell completion script" []) {cmdPos = [PosShell]},
     plain "version" "Print the lask version" []
   ]
@@ -644,7 +652,7 @@ rootCommands =
         { cmdName = n,
           cmdHelp = h,
           cmdSubs = [],
-          cmdOpts = commonOpts <> runOpts,
+          cmdOpts = commonOpts <> obsOpts <> runOpts,
           cmdPos = [PosFunction],
           cmdBoundary = FunctionArgs
         }
@@ -698,6 +706,20 @@ rootCommands =
         )
           { cmdPos = [PosFunction]
           }
+      ]
+
+    lspSubs =
+      [plain "serve" "Start the language server, on stdin and stdout" []]
+
+    otelSubs =
+      [ plain
+          "serve"
+          "Run a local trace viewer (Grafana) to send the traces of runs to"
+          [ Opt "detach" (Just 'd') Nothing "Leave the viewer running in the background once it is up" [] [],
+            valueOpt "ui-port" VOpaque "Host port of Grafana",
+            valueOpt "otlp-port" VOpaque "Host port of the OTLP/HTTP endpoint"
+          ],
+        plain "stop" "Stop the trace viewer and remove it" []
       ]
 
     envsSubs =

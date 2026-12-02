@@ -28,12 +28,12 @@ The excerpt below comes from [example/01-projects/02-webapp-on-aws](example/01-p
 
 ## Why Lask
 
-- **One small file**: a project is a `main.lask` in a small language with familiar syntax, and Lask and a container engine are all it needs.
-- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type.
-- **The same everywhere**: every command runs in the environment the file names, a container image pinned by digest unless it says otherwise, on a laptop and in CI alike.
 - **Tasks are functions**: tasks take typed arguments, call each other, and handle errors and concurrency in the language, and each one is a command with its own `--help`.
+- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type.
+- **Nothing else to install**: a project is one `main.lask`, and every command runs in a container image pinned by digest, so Lask and a container engine are all a laptop or a CI runner needs, and both run the same thing.
+- **Bounds you can check**: nothing runs on the host unless the file says so, and `within` states what a task may reach, from files and the network to secrets; `lask check` refuses any command that could reach more, in a library too.
+- **See what ran**: every command is logged, secrets masked; `--summary` ends a run with what ran and how it ended, and its trace and logs go to any OpenTelemetry backend, or to Grafana on your machine with `lask otel serve`.
 - **Reusable**: tasks, and the environments they run in, are imported from other projects and pinned in a lock file.
-- **Safe by default**: nothing runs on the host unless the file says so, secrets stay out of the log, and what a task may reach can be declared and checked.
 
 Lask is a task runner, not a build system or a CI platform: it replaces what your CI jobs run, not the CI itself. [Why Lask](https://lask-task-runner.github.io/guide/why-lask) covers all of this, with a [comparison to make, Taskfile and Dagger](https://lask-task-runner.github.io/guide/why-lask#how-lask-compares).
 

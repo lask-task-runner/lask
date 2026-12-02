@@ -92,6 +92,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [11.10 Secret References (`secrets`)](#1110-secret-references-secrets)
     - [11.11 Formatting (`fmt`)](#1111-formatting-fmt)
     - [11.12 Signals](#1112-signals)
+    - [11.13 Servers (`lsp`, `otel`)](#1113-servers-lsp-otel)
   - [12. Observability](#12-observability)
     - [12.1 Observation Targets and Design Principles](#121-observation-targets-and-design-principles)
     - [12.2 Execution Log](#122-execution-log)
@@ -101,6 +102,9 @@ This document is the language specification of Lask that satisfies the requireme
     - [12.6 Execution Event Output](#126-execution-event-output)
     - [12.7 In-flight Diagnostics](#127-in-flight-diagnostics)
     - [12.8 Protection of Sensitive Information and Retention Policy](#128-protection-of-sensitive-information-and-retention-policy)
+    - [12.9 Run Summary](#129-run-summary)
+    - [12.10 Trace Export](#1210-trace-export)
+    - [12.11 Log Export](#1211-log-export)
   - [13. Serialization Conventions](#13-serialization-conventions)
     - [13.1 Data Values](#131-data-values)
     - [13.2 Function Values](#132-function-values)
@@ -281,7 +285,7 @@ The contiguous block of comments directly above a declaration (Chapter 5) is the
   - `@hidden`: excludes the declaration from listings (11.6). Help requested by name is still displayed.
 - Unknown tags are not errors; they are carried through into the description as written (forward compatibility).
 - An `@param` that names a parameter the declaration does not have is not an error either. It is reported as the advisory diagnostic `W-DOC-PARAM-UNKNOWN` (14.2).
-- Documentation comments have no effect on static or dynamic semantics. They are consumed by editor integration (`serve`) and by help display (11.6).
+- Documentation comments have no effect on static or dynamic semantics. They are consumed by editor integration (`lsp serve`) and by help display (11.6).
 
 ### 3.2 Identifiers
 
@@ -745,9 +749,9 @@ Type parameters within the body of their declaration (rigidity):
 
 ```ebnf
 ClassDecl     = "class" lower_id "<" TypeParam ">" "{" { ClassMethod decl_end } "}" .
-ClassMethod   = lower_id "(" [ MethodParam { "," MethodParam } ] ")" ":" Type [ "=" Expression ] .
+ClassMethod   = lower_id ( "(" [ MethodParam { "," MethodParam } ] ")" ":" Type | ":" Type ) [ "=" Expression ] .
 MethodParam   = lower_id ":" Type .
-InstanceDecl  = "instance" [ TypeParams ] ClassName "<" Type ">" "{" { FunctionDecl decl_end } "}" .
+InstanceDecl  = "instance" [ TypeParams ] ClassName "<" Type ">" "{" { Declaration decl_end } "}" .
 ClassName     = [ lower_id "." ] lower_id .
 ```
 
@@ -773,14 +777,25 @@ Classes:
 - A `ClassDecl` declares a class over one type parameter. Its name is a `lower_id`, written where a bound is (4.2), bare or qualified by a namespace (`<T: m.ord>`). It is not a value: written as an expression, it is a type error (`E-TYPE-MISMATCH`). It must not be the name of a named bound, which a bound would read first (`E-NAME-DUPLICATE`).
 - The name of a class and the name of each of its methods are names of the module, in the namespace of values (5): each is a public symbol unless the class is marked `internal`, which makes its methods internal with it; each is imported, re-exported and renamed as a function is; and each collides, as a duplicate definition (`E-NAME-DUPLICATE`), with any other name of the module in that namespace, a method of another class included.
 - The bound of the type parameter, when it has one, is the class's **superclass**: a named bound or another class. An instance is then only for a type that satisfies it, and a type parameter bounded by the class has what the superclass gives as well (entailment, 4.4). A type bound there is ill-formed (`E-TYPE-ILLFORMED`), and so is a class that is its own superclass, directly or through others.
-- A `ClassMethod` is a signature written in full: each parameter positional and annotated, and the return type. Anything else is ill-formed (`E-TYPE-ILLFORMED`). The method is a function of the module whose type parameter is the class's, bounded by the class: `compare` above is `compare<T: ord>(a: T, b: T): Number`. A call of it at a type calls the method of that type's instance. The signature mentions the class's type parameter, in a parameter or the result: a method that does not has nothing at a call to say which instance it means (`E-TYPE-ILLFORMED`).
+- A `ClassMethod` is a signature written in full: each parameter positional and annotated, and the return type. Anything else is ill-formed (`E-TYPE-ILLFORMED`).
+- A method may be written as a value is declared, `m: Function<T, R>`: it is then the method whose parameters are those of the function type and whose result is its result, `m(a: T): R`. The type is written as a `Function` type, not through an alias, since it is what gives the method its parameters; any other type is ill-formed (`E-TYPE-ILLFORMED`), so a method is a function in either form. The method is a function of the module whose type parameter is the class's, bounded by the class: `compare` above is `compare<T: ord>(a: T, b: T): Number`. A call of it at a type calls the method of that type's instance. The signature mentions the class's type parameter, in a parameter or the result: a method that does not has nothing at a call to say which instance it means (`E-TYPE-ILLFORMED`).
 - A method may have a **default** body, after `=`, which an instance that does not define the method takes. It is checked as the body of a declaration with the class's type parameter bounded by the class: the parameter is opaque (4.4), and the body may call the methods of the class, and of its superclasses, on it.
+- The default of a method written as a value is a function value of its type: `modify: Function<T, T> = destroy >> deploy` is `modify(a: T): T = (destroy >> deploy)(a)`, and a lambda with as many positional parameters and nothing annotated, `\(a) -> e`, is the body `e` with its parameters, so that `m: Function<T, T> = \(a) -> e` and `m(a: T): T = e` are one method.
+
+  ```lask
+  class resource<T> {
+    deploy(a: T): T
+    destroy: Function<T, T>
+    modify: Function<T, T> = destroy >> deploy
+  }
+  ```
 
 Instances:
 
 - An `InstanceDecl` declares that a type has an instance of a class, and defines its methods: `instance ord<Version> { ... }`. The class is written as in a bound. The type is any type other than `Any` and `Void` that mentions no type parameter but those of the instance (`E-TYPE-ILLFORMED`); an instance with type parameters is parametric (below).
 - An instance is for a type, not for the name it is written with: a type alias is expanded (4.3), so `Version` above and any other alias of `Record<major: Number, minor: Number>` name the one type with the one instance.
-- A method of an instance is a `FunctionDecl` named after a method of the class, with no type parameters and no `WithinClause` (`E-TYPE-ILLFORMED`), and with the positional parameters of the signature, as many as it has (`E-TYPE-ARITY`). Its types are those of the signature with the instance's type put in for the class's type parameter: a parameter or a return type written without an annotation takes them, and one written with an annotation must give them exactly (`E-TYPE-MISMATCH`). It is covered by the module constraint of the module it is in (5, 10.11).
+- A method of an instance is a `FunctionDecl` named after a method of the class, with no type parameters and no `WithinClause` (`E-TYPE-ILLFORMED`), and with the positional parameters of the signature, as many as it has (`E-TYPE-ARITY`).
+- It may instead be written as a `ValueDecl`, `m = e` or `m: Function<A, R> = e`, with no `!!` marker and no `WithinClause`, and with no annotation other than a `Function` type (`E-TYPE-ILLFORMED`). It is the method a default written as a value is (above): `e` applied to the parameters of the signature, or the body of a lambda that takes them. `up = inc >> inc` and `up = \(a) -> a + 1` define `up` as `up(a) = (inc >> inc)(a)` and `up(a) = a + 1` do. Its types are those of the signature with the instance's type put in for the class's type parameter: a parameter or a return type written without an annotation takes them, and one written with an annotation must give them exactly (`E-TYPE-MISMATCH`). It is covered by the module constraint of the module it is in (5, 10.11).
 - A name that is not a method of the class is undefined (`E-NAME-UNDEFINED`); a method defined twice is a duplicate definition (`E-NAME-DUPLICATE`); a method with no default that the instance does not define is `E-TYPE-INSTANCE`.
 - The type must satisfy the superclass: a named bound by what the type is, and a class by an instance of it in effect where the instance is declared. Otherwise it is `E-TYPE-INSTANCE`.
 - A program has at most one instance of a class for a type. A second, wherever it is declared, is a duplicate definition (`E-NAME-DUPLICATE`), so which instance a use means never depends on where the use is.
@@ -837,7 +852,7 @@ Parametric instances:
 Using a class:
 
 - A type satisfies a class bound (4.4) when it has an instance of the class in effect where the bound is checked, or when it is a type parameter whose bound entails the class. The instance is found by the type exactly, after alias expansion and reduction of unions to canonical form (4.2), or by the type matching that of a parametric instance: conformance takes no part, so `Number | String` and `Number` are distinct types, and an instance for `Array<Number>` is not one for `Array<Any>`.
-- A class bound is written on a type parameter of a top-level declaration: a function declaration, a binding of a lambda (6.1), or a type alias. A lambda bound by a block takes no class bound (`E-TYPE-ILLFORMED`); a class bound is resolved where the declaration is instantiated at concrete types, which a local function, being a value of the body it is in, never is. A type parameter with a class bound appears in a parameter or the result of the declaration, so that a call can determine it, from its arguments or from the type expected of it (`E-TYPE-ILLFORMED`).
+- A class bound is written on a type parameter of a top-level declaration: a function declaration, a binding of a lambda (6.1), or a type alias. A lambda bound by a block, or a function declared in one (6.5), takes no class bound (`E-TYPE-ILLFORMED`); a class bound is resolved where the declaration is instantiated at concrete types, which a local function, being a value of the body it is in, never is. A type parameter with a class bound appears in a parameter or the result of the declaration, so that a call can determine it, from its arguments or from the type expected of it (`E-TYPE-ILLFORMED`).
 - Which instance a call uses is decided statically, by the type its type parameter is instantiated at (4.4). The value's own content plays no part, and `Any`, having no instances, satisfies no class bound.
 - A declaration generic over a class behaves as if written again for each type it is instantiated at, with the methods of that type's instances in place of its class's: so it is checked against the access constraints that cover it (10.11) at each of those types, and a recursive call of it stays at the types it was called with (4.3).
 - The CLI instantiates a class-bounded type parameter from the values it decodes (11.2).
@@ -855,15 +870,16 @@ decl_end      = newline | ";" .
 Visibility    = "export" | "internal" .
 TypeAliasDecl = "type" upper_id [ TypeParams ] "=" Type .
 Declaration = ValueDecl | FunctionDecl .
-ValueDecl   = lower_id [ "!!" ] [ ":" Type ] "=" Expression .
+ValueDecl   = lower_id [ "!!" ] [ ":" Type ] [ WithinClause ] "=" Expression .
 FunctionDecl = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ]
                [ WithinClause ] "=" Expression .
 
 ModuleWithin  = "within" AccessBound .
 WithinClause  = "within" AccessBound .
-AccessBound   = AccessSpec | AccessName .
+AccessBound   = AccessTerm { "&" AccessTerm } .
+AccessTerm    = AccessSpec | AccessName .
 AccessName    = [ lower_id "." ] upper_id .
-AccessDecl    = "access" upper_id "=" AccessSpec .
+AccessDecl    = "access" upper_id "=" AccessBound .
 AccessSpec    = "{" [ AccessField { "," AccessField } ] "}" .
 AccessField   = lower_id ":" Expression .
 
@@ -892,24 +908,32 @@ Declaration termination rules:
 - `export` and `internal` are reserved words (3.3), so a leading marker is unambiguous and needs no lookahead: `Visibility` appears only at the start of a top-level declaration, and for `export` a following `{` begins an `ExportDecl` instead. Neither word can be a declaration name, and like every reserved word neither is a `lower_id` in any other position (4.2 covers what this means for field names).
 - `export` is not a continuation token. An `ExportDecl` must be written on one line, except inside the braces of `NamedImports`; the closing `}` and the `from` clause must be placed on the same line.
 - `schema` is a contextual keyword, like `on`: it is a keyword only after the environment of a command declaration, and remains usable as an identifier everywhere else. The environment expression ends before it, and it must be placed on the same line as the end of that expression; the schema expression may span lines by the open-bracket continuation rule.
-- `within` is a contextual keyword (3.3). In a `FunctionDecl` it is placed on the same line as the end of the return type, or of the parameter list when there is none; the `AccessSpec` may span lines by the open-bracket continuation rule, and the `=` follows its closing `}`, or the `AccessName`. Like the braces of `RunOptions` (6.7), an `AccessSpec` is not an object literal and builds no value.
-- `access` is a contextual keyword (3.3). An `AccessDecl` is written on one line up to the `{` of its `AccessSpec`, which may span lines by the open-bracket continuation rule.
+- `within` is a contextual keyword (3.3). In a `FunctionDecl` it is placed on the same line as the end of the return type, or of the parameter list when there is none, and in a `ValueDecl` on the same line as the end of its type, or of its name when it has none; the `AccessSpec` may span lines by the open-bracket continuation rule, a line-final `&` continues the `AccessBound` (6.5), and the `=` follows the closing `}`, or the `AccessName`, of its last `AccessTerm`. Like the braces of `RunOptions` (6.7), an `AccessSpec` is not an object literal and builds no value.
+- `access` is a contextual keyword (3.3). An `AccessDecl` is written on one line up to its first `AccessTerm`; an `AccessSpec` may span lines by the open-bracket continuation rule, and a line-final `&` continues the `AccessBound` (6.5).
 - `class` and `instance` are contextual keywords (3.3). A `ClassDecl` or an `InstanceDecl` is written on one line up to its `{`. The braces enclose a block, as those of `do` do (6.5), not an object literal: each method in them is ended by a newline or `;`, and an expression in a method spans lines by the continuation rules of 6.5. `ClassDecl` and `InstanceDecl` are defined in 4.6.
 
 Access constraints:
 
-- A `ModuleWithin` declares the **module constraint**, and a `WithinClause` the constraint of its function. Both bound the files and the network that what they cover may reach in the environments its commands run in, and the secrets those environments are given; their fields and their meaning are those of 10.11, which also defines how they are checked. They are checked statically, and nothing about them is evaluated.
+- A `ModuleWithin` declares the **module constraint**, and a `WithinClause` the constraint of its declaration, a function or a value. Both bound the files and the network that what they cover may reach in the environments its commands run in, and the secrets those environments are given; their fields and their meaning are those of 10.11, which also defines how they are checked. They are checked statically, and nothing about them is evaluated.
 - A module has at most one `ModuleWithin`. A second is a static error (`E-TYPE-WITHIN-SPEC`). It may be written anywhere among the module's top-level declarations, and covers all of them regardless of position: every declaration of the module, and every expression evaluated in the module's scope, including those typed into `repl` (11.9) and the commands `cmd` runs from the module's command declarations (11.8).
-- A module constraint is a ceiling. A function's own constraint narrows it and cannot widen it: the constraint a function is checked against is the intersection of the two (10.11).
+- A module constraint is a ceiling. A declaration's own constraint narrows it and cannot widen it: the constraint a declaration is checked against is the intersection of the two (10.11).
 - A module constraint belongs to the module it is written in. It does not cover a module that imports it, nor one it imports; the declarations of a module it imports are still checked as part of whatever in it calls them (10.11).
-- A `ValueDecl` takes no `WithinClause`. It is covered by its module's constraint.
+- A `ValueDecl` takes a `WithinClause` as a `FunctionDecl` does, and it covers what its right-hand side reaches: for a lambda, what a call of it does, as for the function declaration that binds the same function (6.1); for any other value, what its evaluation does. `status: String within { outbound: false } = $[open] curl ...` is checked as a function with that constraint would be.
 
 Access declarations:
 
-- An `AccessDecl` names an access constraint: `access Offline = { outbound: false, inbound: false }` declares `Offline`, and `within Offline`, as a `ModuleWithin` or a `WithinClause`, is the constraint its `AccessSpec` gives, as if its braces were written there. Nothing is evaluated: the name is replaced by what it names, and its fields are read and checked as 10.11 reads and checks those written in place.
+- An `AccessDecl` names an access constraint: `access Offline = { outbound: false, inbound: false }` declares `Offline`, and `within Offline`, as a `ModuleWithin` or a `WithinClause`, is the constraint its `AccessBound` gives, as if it were written there. Nothing is evaluated: the name is replaced by what it names, and its fields are read and checked as 10.11 reads and checks those written in place.
 - The name of an access declaration is in the namespace of type aliases (4.2). It is a public symbol unless it is marked `internal`, is imported, renamed and re-exported as a type alias is, and is written qualified, `m.Offline`, through a namespace import, in an `AccessName` only. A type alias and an access declaration of one name in one module are a duplicate definition (`E-NAME-DUPLICATE`).
 - An `AccessName` names an access declaration visible in the module, by its bare name or qualified; anything else is a static error. A name that is neither an access declaration nor a type alias visible in the module, or a namespace with no such public symbol, is `E-NAME-UNDEFINED`; the name of a type alias, a built-in one included, is `E-TYPE-WITHIN-SPEC`. The name of an access declaration written where a type is is `E-NAME-UNDEFINED`, as an undefined type is (4.4): it is no type.
-- An `AccessDecl` takes an `AccessSpec` only, not the name of another declaration, so a name always stands for braces written once.
+- An `AccessDecl` may name other access declarations in its `AccessBound`, but none that leads back to it: a declaration that names itself, directly or through the declarations it names, is `E-TYPE-WITHIN-SPEC`, reported at each name of the cycle. A name of it is then checked as if it were not written.
+
+Conjunctions:
+
+- An `AccessBound` of several `AccessTerm`s joined by `&` is their **conjunction**: an access set is within `A & B` when it is within `A` and within `B`. `access Sealed = Offline & Contained` names the conjunction, and `within Offline & { files: { ".": "ro", "dist": "rw" } }` refines a named constraint for one function without copying its fields.
+- Each `AccessTerm` is a constraint of its own, read and checked as written (10.11): the terms are not merged into one `AccessSpec`, which they could not always be, since two `outbound` arrays such as `["*.github.com:443"]` and `["x.com:443"]` admit what no one array of egress entries does. A name stands for every term of the bound it names.
+- `&` is commutative and idempotent, and `{}` is its identity, so a conjunction needs no parentheses, and none can be written.
+- A field is given at most once in one `AccessSpec` (10.11); it may be given again in another term of the conjunction, whose bound then applies as well.
+- A conjunction that admits nothing, such as `{ runs: ["local"] } & { files: "ro" }` (the access set of `#local` is within no constraint that gives `files`), is no error: each use it covers exceeds it, as it would exceed `runs: false`.
 - Its `secrets`, when given, is `false`. The names an array gives are secret bindings of what the constraint covers (10.11), which a declaration written apart from it has none of; any other value is `E-TYPE-WITHIN-SPEC`.
 - What is wrong with the fields of an access declaration is reported once, where it is declared, whether or not it is named. A constraint that names one is then checked as if it were not written.
 
@@ -1287,7 +1311,7 @@ labels(): String = do {
 Function declarations and lambdas:
 
 - `name(p1, p2, ..., pn) = body` binds the same function as `name = \(p1, p2, ..., pn) -> body`, and a call of either is checked and evaluated alike: both keep their declaration parameter information (7.5), so keyword arguments, defaults and variadic collection work through either. The parameter specification of `FunctionDecl` follows the same rules as the `FunctionParameterList` of `LambdaExpr`, and both may declare type parameters (above).
-- The two are not interchangeable in every respect, so the first is not sugar for the second. Only a function declaration may carry an access constraint (`within`, Chapter 5), which is a property of a declaration rather than of a value.
+- An access constraint (`within`, Chapter 5) is a property of the declaration, and either form carries it: `name(p1, ..., pn) within W = body` and `name within W = \(p1, ..., pn) -> body` are checked against the same constraint.
 - A declaration that refers to itself is checked against the type its annotations give, since it is still being checked when the reference is reached: for a function declaration, its return type and the types of its positional parameters; for a binding, the type annotation of the binding, or, when the binding is a lambda with its return type written, that lambda's type. A recursive declaration that gives neither is a static error (`E-TYPE-MISMATCH`).
 
 Equivalence example:
@@ -1355,6 +1379,7 @@ The meaning of each operator is as follows.
 - `f <| e1` is syntactic sugar for `f(e1)`.
 - `f >> g` denotes function composition equivalent to `\(x) -> g(f(x))`.
 - `f << g` denotes function composition equivalent to `\(x) -> f(g(x))`.
+- A composition applied to one argument, `(f >> g)(x)`, is checked as `g(f(x))`, and `(f << g)(x)` as `f(g(x))`: each function is called with its argument, so a generic one, a method of a class among them (4.6), is instantiated by it, where referenced as a value with no type expected of it, it could not be (4.4).
 
 The types of the operators are as follows.
 
@@ -1603,8 +1628,9 @@ summarize(): String = do {
 
 ```ebnf
 DoExpr     = "do" Block .
-DoStmt     = ( BindStmt | ExprStmt ) stmt_end .
+DoStmt     = ( BindStmt | FunctionStmt | ExprStmt ) stmt_end .
 BindStmt   = lower_id [ "!!" ] [ ":" Type ] "=" Expression .
+FunctionStmt = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ] "=" Expression .
 ExprStmt   = Expression .
 stmt_end   = newline | ";" .
 ```
@@ -1618,6 +1644,20 @@ Binding annotations:
 - The annotation follows the type well-formedness rules of 4.2, and `Void` is not among the positions those rules allow: a binding cannot be annotated `Void` (`E-TYPE-ILLFORMED`), because a `Void` value must not be used as a value (4.4).
 - When the annotated binding is the last statement of the block, its declared type is the type of the block, and so must conform to whatever the block's context requires.
 - This is how an expression that needs an expected type gets one inside a block. `cast` (15.8) is the case that motivates it: `cfg: Record<name: String> = cast(from_json(stdin))` concretizes the target from the annotation, where an unannotated binding would have nowhere to state it.
+Functions declared in a block:
+
+- A `FunctionStmt` declares a function in a block as a `FunctionDecl` does at the top level (5), without an access constraint: `g(x: Number): Number = x + 1` binds what `g = \(x: Number): Number -> x + 1` binds, a generic one included (6.1), and is a binding of the block in every respect, positional calls only among them (7.5).
+- No expression statement is followed by `=`, so a statement that begins as a call and reaches one after its parentheses and return type is a `FunctionStmt`: `g(x)` alone is a call, and `g(x) = e` a declaration.
+- Like every binding of a block, it is in scope after its statement and not in its own right-hand side (7.3), so it does not call itself: a reference to its name there is `E-NAME-UNDEFINED`, and a function that calls itself is declared at the top level.
+
+```lask
+twice_plus_one(n: Number): Number = do {
+  inc(x: Number): Number = x + 1
+  twice<T>(f: Function<T, T>, x: T): T = f(f(x))
+  twice(inc, n)
+}
+```
+
 The block forms of `if` / `case` / `for` are expressions (the `IfExpr` / `CaseExpr` / `ForExpr` of 6.4), so no dedicated statement forms exist. They appear as an `ExprStmt` or as the right-hand side of a `BindStmt`.
 
 Statement termination rules:
@@ -1626,7 +1666,7 @@ Statement termination rules:
 - `;` is an optional separator for writing multiple statements on one line, and is not required at the end of a line (writing it there is not an error).
 - A newline that falls under any of the following is not regarded as statement termination and is treated as continuation of the statement.
   - A newline at a position where a bracket opened inside the statement (`(`, `[`, `{`) has not yet been closed
-  - A newline at a position where the token at the end of the line is a continuation token. The continuation tokens are limited to the following: `=`, `,`, `:`, `?`, `->`, binary operators (`|>`, `+`, `==`, etc.; the `binary_op` of 6.2), `!`
+  - A newline at a position where the token at the end of the line is a continuation token. The continuation tokens are limited to the following: `=`, `,`, `:`, `?`, `->`, binary operators (`|>`, `+`, `==`, etc.; the `binary_op` of 6.2), `!`, and the `&` of an `AccessBound` (Chapter 5)
   - A newline where the leading token of the next line is a binary operator (`|>`, `+`, `==`, etc.), or the `?` or `:` of a conditional expression (6.2)
   - A newline where the leading token of the next line is `else` (continuation after the closing `}` of the then block of an `IfExpr`). Inside a `case` block the same rule is what lets an `else` arm begin a line (6.4)
   - A newline where the leading token of the next line is `catch` or `finally` (continuation after the closing `}` of a block of a `TryExpr`)
@@ -2174,7 +2214,7 @@ Resolution rules:
 Scope rules:
 
 - Lambda parameters are valid only within the lambda body.
-- A `BindStmt` in a `do` is valid within the same block for the statements that follow the declaring statement.
+- A `BindStmt` or a `FunctionStmt` in a `do` is valid within the same block for the statements that follow the declaring statement, and not in its own right-hand side.
 - Bindings inside `if` / `for` / `try` blocks, and inside the body of a `case` arm, do not leak outward.
 - The name that the normalization of a `case` scrutinee (6.4) binds is fresh: it is visible to no expression written in the source, and shadows nothing.
 - When a `case` narrows a scrutinee written as a plain local name (6.4), the narrowed name is a binding of the arm body. It shadows the outer binding of the same name within that body only, and the outer binding is unaffected in every other arm and after the expression. This is ordinary shadowing under the rules below, not a rebinding in the same scope.
@@ -2706,7 +2746,7 @@ Reading:
 - A run reads each secret at most once. Two references that name the same secret (the same path and version, differing in their field at most) are answered by the same read, also when they are read concurrently (6.3). For a store that issues a new credential on every read, this is what makes the fields of one credential agree.
 - A resolved value is kept in memory for the rest of the run only. Nothing is written to disk.
 - Resolution never changes the process environment. A command reads the variables of its execution environment (10.6), and a `local` command that reads the variable itself sees the reference, not the secret; a value reaches a command only as the program passes it on, for instance as `#alpine:3.20{ env: { "TOKEN": get_env("TOKEN") } }`.
-- Nothing that does not evaluate a program resolves a reference: `check`, `serve`, completion and help never reach a store. `cmd --help` (11.8) reports a command whose environment reads a reference without resolving it.
+- Nothing that does not evaluate a program resolves a reference: `check`, `lsp serve`, completion and help never reach a store. `cmd --help` (11.8) reports a command whose environment reads a reference without resolving it.
 
 The `vault` scheme (HashiCorp Vault, and stores serving the same HTTP API, such as OpenBao):
 
@@ -3055,7 +3095,7 @@ Engines:
 
 ### 10.11 Access Constraints
 
-An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a function or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected.
+An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a declaration, a function or a value, or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected.
 
 ```lask
 within { outbound: false, volumes: false }
@@ -3094,7 +3134,7 @@ Access sets:
 
 Constraints:
 
-- An access constraint is written as an `AccessSpec`, or by the name of an `AccessDecl` that gives one (Chapter 5). Its fields bound the components of the same name, and `runs` the kind of environment of each use:
+- An access constraint is written as an `AccessSpec`, or by the name of an `AccessDecl` that gives one, or as the conjunction of such terms joined by `&` (Chapter 5), each of which is a constraint of its own, checked as written. Its fields bound the components of the same name, and `runs` the kind of environment of each use:
   - `files`: `"rw"`, `"ro"`, `"none"`, or a table of them, as `base_access` takes them (10.2), with `"."` required.
   - `volumes`: `false`, admitting none; `true`, admitting any; or a table from host paths (absolute, normalized as for `base_mount`) and volume names to `"rw"` or `"ro"`. A host path relative to the base directory is a key of no table, and only `true` admits it.
   - `outbound`: `false`, admitting no network; `true`, admitting any network but the host's; or an array of egress entries, written as `egress` takes them (10.12), admitting a use whose `egress` only lists destinations they cover.
@@ -3111,7 +3151,7 @@ Constraints:
   - `secrets`: none when the constraint gives `false`; otherwise every secret is bound to one of the names the constraint gives (Secret flow, below), and reaches the use by the channel `env`. The channels `option`, `command` and `file` are within no constraint that gives `secrets`, and a secret bound to no name — one marked by a `mark_secret` that no binding takes — is within none either.
 - A use is within `runs` when its kind of environment is one the array gives. A constraint that gives `runs: false` is exceeded by every use, whatever its environment, whether it is resolved or not, and whether a parameter gives it or not.
 - The access set of `#local` is within no constraint that gives `files`, `volumes`, `outbound` or `inbound`, whatever their values: the host cannot be bounded by any of them. Its `secrets` are checked as any use's, and `runs` as above, so `runs: ["container"]` excludes the host without bounding anything else.
-- The constraint a declaration is checked against is the module constraint of its module together with its own, if it has one. An access set is within it when it is within both, so a function's constraint can narrow its module's and never widen it.
+- The constraint a declaration is checked against is the module constraint of its module together with its own, if it has one. An access set is within it when it is within both, so a function's constraint can narrow its module's and never widen it. Where either is a conjunction (Chapter 5), it is within each of its terms; a use that exceeds or cannot be shown to stay within a term is reported for that term, by its name where it is written by one (`within Offline`), and by its fields otherwise.
 
 Resolution:
 
@@ -3208,7 +3248,7 @@ pick(): String within { secrets: [token] } = $[#alpine:3.22.2{ env: { "T": token
 leak(--key!!: String = get_env("AWS_SECRET_ACCESS_KEY")): String within { secrets: [key] } =
   $[#alpine:3.22.2] echo #{key}
 ```
-- Checking is part of static verification (Chapter 7), and is made by `check`, `run`, `eval`, `repl`, `cmd` and `serve` before anything runs. The diagnostic is placed in what the broken constraint covers: for a parametric use, at the call that resolved it; for a use written in the covered declaration, or for a module constraint in the module, where the use is written; and for one reached through a call, at the call in the covered declaration, or the last call in the module, that leads out of it, since the declaration called keeps to its own constraints. Uses reached through one call are reported there once. It names the constraint, the declaration covered by it, the declarations through which the use is reached (`bad → release_of`), where the use is written, and the component that exceeds or cannot be determined, with its value as written.
+- Checking is part of static verification (Chapter 7), and is made by `check`, `run`, `eval`, `repl`, `cmd` and `lsp serve` before anything runs. The diagnostic is placed in what the broken constraint covers: for a parametric use, at the call that resolved it; for a use written in the covered declaration, or for a module constraint in the module, where the use is written; and for one reached through a call, at the call in the covered declaration, or the last call in the module, that leads out of it, since the declaration called keeps to its own constraints. Uses reached through one call are reported there once. It names the constraint, the declaration covered by it, the declarations through which the use is reached (`bad → release_of`), where the use is written, and the component that exceeds or cannot be determined, with its value as written.
 - `cmd` checks the environment of the command word it runs against the module constraint of the module that declares the word, before it runs; declaring the word is not a use, so `check` does not.
 - A constraint bounds the commands of a program. It does not bound `sync` (11.7), which runs no task: what a build of a recipe reaches is fixed by 10.3, and its probe runs only `command -v`.
 - What is not covered by a constraint is checked by nothing here, and any expression may give its options, as 10.2 allows.
@@ -3302,7 +3342,8 @@ Develop:
 
 - `check`: returns static validation results.
 - `fmt`: formats the project's `.lask` files in a single style, or checks that they are formatted (11.11).
-- `serve`: provides editor integration (Language Server Protocol) functionality. It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
+- `lsp serve`: provides editor integration (Language Server Protocol) functionality (11.13). It ends on the `exit` notification with the exit code the Language Server Protocol gives: `0` after a `shutdown` request, and `1` without one.
+- `otel serve` / `otel stop`: start and stop a local viewer to send the traces and the logs of runs to (11.13, 12.10, 12.11).
 - `completion`: prints the shell completion script.
 - `version`: prints the version.
 
@@ -3319,13 +3360,17 @@ Common options:
 - `--log-format <text|json>`: what is written to **stderr**: logs, the command execution log, diagnostics and execution events (Chapter 12). `json` is JSON Lines, one object per line (12.2). The default is `text`.
 - The two are independent, one per stream, so that a CI job can read the logs of a run as JSON Lines while what it prints stays text, or the other way round.
 - `--trace-id <id>`: specifies the execution trace identifier.
+- `--summary` (`run`, `eval` and `cmd`): ends the run with a summary of it on stderr: how it ended, how long it took, and one row per command execution (12.9).
+- `--otlp-endpoint <url>` (`run`, `eval` and `cmd`): sends the trace and the logs of the run to an OpenTelemetry collector over OTLP/HTTP (12.10, 12.11).
 - `--no-color`: disables decorative colors in the output.
 - `--help` / `-h`: displays usage. For `run` / `eval`, when a function name is given, the help of that function is displayed (11.6).
 
 Minimal syntax per subcommand:
 
 ```text
-lask serve [--stdio | --tcp --port <n>]
+lask lsp serve [--stdio | --tcp --port <n>]
+lask otel serve [--detach] [--ui-port <n>] [--otlp-port <n>]
+lask otel stop
 lask check [--module <path>]
 lask fmt [--module <path>] [--check] [<path> ...]
 lask fmt --stdin [--check]
@@ -3467,7 +3512,7 @@ Standard input contract:
 - Structuring such as line splitting or JSON interpretation is performed inside the function by applying `split` / `from_json` etc.
 - `run` / `eval` accept stdin.
 - `repl` uses stdin for interactive input, and therefore does not provide the `stdin` reference variable to what is typed at the prompt (9.2, 9.3, 11.9).
-- `check` / `serve` may accept stdin, but the meaning must be defined in the subcommand specification.
+- `check` / `lsp serve` may accept stdin, but the meaning must be defined in the subcommand specification.
 - `cmd` connects stdin to the invoked program rather than binding it as a value (11.8). It evaluates no function, so the `stdin` reference variable of 9.3 does not arise.
 
 Standard output contract:
@@ -3689,7 +3734,7 @@ Columns (`envs access`):
 
 - `FILES`: the `files` table of the row in one line (`. ro, dist rw, .env none`), followed by the number of volumes when there are any; `host (unbounded)` for `#local`.
 - `NETWORK`: as for `envs network`, followed by `+ inbound` when `publish` has an entry.
-- With `<function>`, the table is preceded by one line giving the constraint the function is checked against (10.11), as it is written, by its fields or `within Name`, or none.
+- With `<function>`, the table is preceded by one line giving the constraints the function is checked against (10.11), its module's and then its own, as they are written, each by its fields or its name, the terms of a conjunction joined by `&` (`within Offline & { files: "ro" }`), and the two joined by `and`; or `within: none`.
 
 Output and exit codes:
 
@@ -3724,7 +3769,7 @@ ENVIRONMENT                        NETWORK             EGRESS                  I
 6 rows (1 local, 4 registry, 1 dynamic): 1 ok, 1 exceeded, 4 unconstrained
 
 $ lask envs access build
-within { outbound: false, volumes: false, files: { ".": "ro", "dist": "rw" } }
+within { volumes: false, outbound: false } and within { files: { ".": "ro", "dist": "rw" } }
 ENVIRONMENT                                    FILES          NETWORK  CHECK  REQUIRED BY
 #node:24.21.0-alpine3.24{base_access,network}  . ro, dist rw  none     ok     main.lask: build
 
@@ -4091,7 +4136,7 @@ Execution example:
 ```text
 $ lask cmd --help
 Usage: lask cmd [--module PATH] [--output text|json|pretty-json] [--log-format text|json] [--trace-id ID] [--no-color]
-                [-h|--help] [COMMAND] [ARGS...]
+                [--summary] [--otlp-endpoint URL] [-h|--help] [COMMAND] [ARGS...]
 ...
 
 Commands in main.lask:
@@ -4276,6 +4321,31 @@ The reaper:
 
 - `cmd` (11.8) does not stop on a signal: SIGTERM is passed on to the program it runs, and SIGINT reaches it from the terminal. Its exit code is the program's.
 
+### 11.13 Servers (`lsp`, `otel`)
+
+`lsp` and `otel` each start a long-running server with `serve`:
+
+```text
+lask lsp serve
+lask otel serve [--detach] [--ui-port <n>] [--otlp-port <n>]
+lask otel stop
+```
+
+- `lsp serve` is the language server of editor integration (11.1), on stdin and stdout, which is how an editor starts it. `serve` alone, the name it had before, still starts it, so that an editor set up for that name keeps working; it is deprecated and not listed in help.
+- `otel serve` runs, on the container engine (10.2), a viewer the traces and the logs of runs can be sent to (12.10, 12.11): an OpenTelemetry collector, Tempo to keep the traces, Loki to keep the logs and Grafana to look at them, in one container (`grafana/otel-lgtm`, pinned to a version and digest). It is meant for looking at runs on a development machine or in a CI job, not for keeping them: nothing is kept once it stops.
+
+`otel serve`:
+
+- Pulls the image when the engine does not have it, reporting its progress on stderr. This is the one image lask pulls outside `sync` (11.7): it belongs to lask, not to a project, and needs no module.
+- Runs the container as `lask-otel`, labelled `io.lask.server=otel`, publishing Grafana on `--ui-port` (3000 by default) and the OTLP/HTTP endpoint on `--otlp-port` (4318 by default), on the loopback interface only, since its Grafana lets anyone who reaches it in without signing in.
+- Once every part of the container is up, writes to stdout where Grafana is, links to the traces and to the logs of lask runs in it, the endpoint, how to send a run's trace there (`--otlp-endpoint`, or `OTEL_EXPORTER_OTLP_ENDPOINT`), and how to stop it.
+- Without `--detach`, runs until SIGINT or SIGTERM, or until `otel stop` stops the container, then exits `0`; on a signal, it stops the container first. The container is removed as it stops.
+- With `--detach` (`-d`), returns once the container is up, exit code `0`, and leaves it running until `otel stop`. A signal before it is up stops the container.
+- When `lask-otel` is already running, starts no other and is `E-IO-ENV-RESOLVE` (exit code 3).
+- An engine that cannot be reached, an image that cannot be pulled, or a container that does not start — a port in use, say — or that stops on its own other than by being stopped, is `E-IO-ENV-RESOLVE` (exit code 3), with the last lines the container wrote. A container that does not come up is stopped.
+
+`otel stop` stops the running `lask-otel` — only a container of that name with that label — waiting up to 5 seconds before it is killed, and the container is removed as it stops. When none is running, it says so on stderr and exits `0`, so that it can end a CI job whatever happened before it. An engine that cannot be reached, or a container that cannot be stopped, is `E-IO-ENV-RESOLVE` (exit code 3).
+
 ## 12. Observability
 
 This chapter defines the means of observing execution.
@@ -4319,7 +4389,7 @@ Output rules:
 - `info` and below are classified as operational logs, and `warn` / `error` as diagnostic logs.
 - `error`-level logs must be cross-referenceable with the corresponding failure event (12.6).
 - The line format of the default text display is implementation-defined. However, each line contains `level` and `message`, and the command execution log (12.3) follows the text-format provisions.
-- When `--log-format json` is specified, logs, command execution logs, error diagnostics, and execution events output to stderr must be output as JSON Lines (one object per line) (canonical form). The line kind can be discriminated by the presence of fields (`kind` = execution event (13.3), `code` + `stage` = diagnostics (14.3), which are advisories when they also carry `severity: "warning"` (14.2) and errors otherwise, `stream` / `event` = command execution log (12.3)).
+- When `--log-format json` is specified, logs, command execution logs, error diagnostics, and execution events output to stderr must be output as JSON Lines (one object per line) (canonical form). The line kind can be discriminated by the presence of fields (`kind` = execution event (13.3), `code` + `stage` = diagnostics (14.3), which are advisories when they also carry `severity: "warning"` (14.2) and errors otherwise, `stream` / `event` = command execution log (12.3), `summary` = run summary (12.9)).
 
 ### 12.3 Command Execution Log
 
@@ -4361,7 +4431,7 @@ JSON format (with `--log-format json`):
 
 - Each line of the command execution log is output as one object of the JSON Lines of 12.2.
 - Required fields for all lines: `timestamp`, `level`, `traceId`, `exec` (execution number).
-- Start line: in addition to `event: "start"`, `command` (the executed command string) and `env` (the metadata representation of 13.1) are required.
+- Start line: in addition to `event: "start"`, `command` (the executed command string) and `env` (the metadata representation of 13.1) are required. `spanId` identifies the execution's span, and `parentSpanId`, when present, the span of the function call that ran it (12.10).
 - Relay lines: `stream` (`1` or `2`) and `message` (the line's content) are required. `command` and `env` may be omitted (correlated with the start line via `exec`).
 - Exit line: `event: "exit"` and `code` (exit code) are required.
 - Killed line: `event: "killed"` is required. It has no `code`: the command did not exit on its own.
@@ -4393,7 +4463,8 @@ The trace identifier `traceId` is an identifier for correlating observation info
 Generation and propagation rules:
 
 - When the CLI's `--trace-id` is specified, that value is adopted.
-- When unspecified, the implementation automatically generates an identifier unlikely to collide.
+- Otherwise, when the environment variable `TRACEPARENT` holds a W3C Trace Context `traceparent` value, its trace identifier is adopted, and the run continues the span it names (12.10). A job that is itself traced puts its steps in one trace this way.
+- When neither is given, the implementation automatically generates an identifier unlikely to collide.
 - Logs, events, and errors belonging to the same top-level execution share the same `traceId`.
 
 Consistency rule:
@@ -4423,7 +4494,7 @@ Implementations may provide progress diagnostics for long-running executions or 
 
 Targets:
 
-- `serve`: analysis start/completion, error counts, re-analysis triggers
+- `lsp serve`: analysis start/completion, error counts, re-analysis triggers
 - `repl`: evaluation start/end, summary of the most recent error
 - `run` / `eval`: execution stages (resolution, type validation, evaluation, external command execution)
 
@@ -4458,6 +4529,92 @@ Retention policy:
 - The implementation shall define default retention periods and size limits.
 - Rotation must not break event consistency (12.6).
 - Where audit requirements exist, a tamper-evident storage format may be adopted.
+
+### 12.9 Run Summary
+
+With `--summary`, `run`, `eval` and `cmd` (11.8) end with a summary of the run, the last thing written to stderr. A long log shows what is running; the summary shows, in a few lines at its end, what ran and how each part ended, which is what a CI job's log is read for afterwards.
+
+Rules:
+
+- The summary is written however the run ends: when it succeeds, when it fails, after the failure is reported (14.3), and when it is stopped by a signal (11.12). It does not change the exit code (11.3) or anything written to stdout. A run that ends before it starts, on a usage error or a module that does not compile, has no summary.
+- It covers the run from the start of evaluation: the function the command line called (or, for `cmd`, the command word), the module, how the run ended (`succeeded`, `failed` with its exit code, or `interrupted` with the exit code the signal gave), and how long it took.
+- It has one row per command execution, in execution-number order (12.3): the execution number, the environment summary, the command, how long it ran, and how it ended — `exit <code>`, `killed`, or `unfinished` for one the log has no end line for. The rows are read off the command execution log, so they hold what its start and end lines hold, masked as they are (12.8). The command in a row may be shortened to its first line and an implementation-defined width; the start line of the log has it in full.
+- A last line counts the executions by how they ended. A run that executed no command has the first line alone.
+
+Text format (default):
+
+```text
+summary: deploy (main.lask) failed with exit code 1 after 12.4s
+  #1  #local     make build  3.1s  exit 0
+  #2  #node:20   npm test    8.9s  exit 1
+  2 commands: 1 succeeded, 1 failed
+```
+
+JSON format (with `--log-format json`): one JSON Lines object (12.2) with `timestamp`, `level` (`info` when the run succeeded, `warn` otherwise), `traceId` and a `summary` object, which tells the line apart from the others. `summary` holds `module`, `function` (for `run` and `eval`) or `command` (for `cmd`), `outcome` (`succeeded` / `failed` / `interrupted`), `exitCode`, `durationMs`, and `commands`, an array with one object per execution: `exec`, `env` (the metadata representation of 13.1, as on the start line), `command`, `durationMs`, and `end` — `"exit"` with `code`, `"killed"`, or `null` for an unfinished one, which has no `durationMs`.
+
+```json
+{"timestamp":"2026-07-23T10:15:16.540Z","level":"warn","traceId":"...","summary":{"module":"main.lask","function":"deploy","outcome":"failed","exitCode":1,"durationMs":12401,"commands":[{"exec":1,"env":{"$type":"Environment","kind":"local","params":{}},"command":"make build","durationMs":3102,"end":"exit","code":0}]}}
+```
+
+### 12.10 Trace Export
+
+`run`, `eval` and `cmd` (11.8) can send the trace of a run to an OpenTelemetry collector, so that a run is seen as a timeline next to the other traces of a system: which functions and commands ran, which of them ran at the same time, and where the time went.
+
+Enabling:
+
+- The export is on when `--otlp-endpoint <url>` is given, or when the standard variable `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `--otlp-endpoint` and `OTEL_EXPORTER_OTLP_ENDPOINT` are base endpoints, to which `/v1/traces` is added unless they end with it; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is the traces URL itself.
+- `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` turns off an export the variables asked for; `--otlp-endpoint` is not turned off by them.
+- `OTEL_EXPORTER_OTLP_TRACES_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS` (`key=value` pairs separated by commas, values percent-decoded) are sent with every request, `OTEL_SERVICE_NAME` names the service (`lask` by default), and `OTEL_RESOURCE_ATTRIBUTES` adds resource attributes, which is how a CI job attaches its own identifiers to the trace.
+- The protocol is OTLP/HTTP with the JSON encoding. A protocol other than `http/json` in `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` or `OTEL_EXPORTER_OTLP_PROTOCOL` is reported as `W-OBS-EXPORT`, and the spans are sent as JSON.
+
+Spans:
+
+- The run is one trace, whose identifier is the `traceId` of 12.5 when it is 32 lowercase hexadecimal digits, and is otherwise derived from it (in this implementation, the first 16 bytes of its SHA-256), the `traceId` then being kept as the attribute `lask.trace_id`.
+- The run itself is the root span, named for the command line (`lask run deploy`, `lask cmd npm`), with `lask.module`, `lask.function` or `lask.command`, and `process.exit.code`. Its parent is the span `TRACEPARENT` names, if any (12.5).
+- Each call of a declared function is a span (12.6), named for the function, with `code.function.name`, `code.file.path`, and the argument and result summaries of its events (13.3). Its parent is the call it was made in, or the root span; a computation started by `async` has the call that started it as its parent. Functions the language makes rather than the user names (12.4) are not spans: what they run belongs to the function they are in.
+- Each command execution is a span (12.3), named for the first line of its command, with `process.command_line`, `lask.env`, `lask.exec` and `process.exit.code`. Its parent is the call that ran it.
+- A span ends in error when its call failed (with the failure's message, and an `exception` event), when its command exited with a non-zero code or was killed, and, for the root span, when the run failed or was interrupted. A failure caught by `try` still ends its call's span in error, as it emits a `FailEvent` (12.6).
+- The span identifiers are also on the execution events (13.3) and on the start lines of the command execution log (12.3) in the JSON Lines of 12.2, whether or not the trace is exported, so that one can be read against the other.
+
+Rules:
+
+- Spans are made from the execution events and the command execution log, after masking (12.8): what is exported is what stderr would show.
+- A span's end is rounded up to the millisecond. A viewer that finds the logs of a span or a trace by its time range (12.11) has the range in milliseconds, cut down, and would otherwise miss what was written in the last fraction of one: the exit line of a command, or the diagnostic a failed run ends with. Rounding up keeps every span within its parent; a span so appears up to a millisecond longer than it ran.
+- Spans are sent as they end, in batches every few seconds and at the end of the run, which waits at most a few seconds for them (5 in this implementation). A span still open when the run ends, such as the call a signal stopped, ends with the run, in error.
+- A failure to send is reported once, at the end of the run, as the advisory `W-OBS-EXPORT`, and changes nothing else: neither the exit code nor what is written to stdout. Spans that could not be sent are not sent again.
+- The logs of the run are exported alongside (12.11); the end of the run waits for both side by side, not one after the other.
+- When the run summary is also written (12.9), the export is finished first, so that the summary stays the last thing on stderr.
+
+### 12.11 Log Export
+
+Along with its trace (12.10), a run can send its logs to an OpenTelemetry collector, each record with the trace and the span it belongs to, so that a span's lines are found from the span and a line's span from the line.
+
+Enabling:
+
+- The export is on when `--otlp-endpoint <url>` is given, or when the standard variable `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `--otlp-endpoint` and `OTEL_EXPORTER_OTLP_ENDPOINT` are base endpoints, to which `/v1/logs` is added unless they end with it; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is the logs URL itself. A base endpoint so sends both the trace and the logs; `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` sends the trace alone, and `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` the logs alone.
+- `OTEL_SDK_DISABLED=true` or `OTEL_LOGS_EXPORTER=none` turns off an export the variables asked for, the second leaving the trace as it is; `--otlp-endpoint` is not turned off by them.
+- Headers are read from `OTEL_EXPORTER_OTLP_LOGS_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS`, and the protocol from `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` or `OTEL_EXPORTER_OTLP_PROTOCOL`, as for the trace; the service and the resource attributes are the trace's. A protocol warning both read is reported once.
+- The export is independent of `--log-format`: what is sent is structured whichever format stderr has.
+
+Records — a record is sent for each of these lines stderr has, with the line's time, its level of 12.2 as the severity (`info`, `warn`, `error`), the trace of 12.10, and a span:
+
+| Line | Body | Severity | Span | Attributes |
+|---|---|---|---|---|
+| Start line of a command (12.3) | `$ ` and the command | `info` | the command's | `lask.exec`, `lask.env`, `lask.event: "start"` |
+| Relayed output line (12.3) | the line | `info` | the command's | `lask.exec`, `log.iostream` (`stdout` or `stderr`) |
+| Exit or killed line (12.3) | `exit <code>` or `killed` | as 12.3 gives it | the command's | `lask.exec`, `lask.event`, `process.exit.code` |
+| Line of `log` (15.12) | the message | `info` | the call it was written in, or the run's | `lask.module`, and `lask.function` or `lask.command`, the context of 12.2 |
+| Diagnostic a failed run ends with (11.3) | the text-format diagnostic, with its stack trace | `error` | the run's | `lask.error.code`, `lask.stage` |
+| Advisory at run time, such as `W-ASYNC-UNAWAITED` (14.2) | the text-format advisory | `warn` | the run's | `lask.error.code`, `lask.stage` |
+
+- Execution events (12.6) are not records: they are the spans of 12.10. Neither the run summary (12.9) nor `W-OBS-EXPORT` itself is sent.
+- For `cmd` (11.8), the records are the command execution log `cmd` writes: its stdout is not among them, nor a stderr attached to a terminal.
+
+Rules:
+
+- Records are made after masking (12.8): what is exported is what stderr shows.
+- Records are sent in batches, when a batch is full (512 records in this implementation) and every few seconds, and at the end of the run, which waits for them at most as long as for the spans (12.10).
+- A failure to send is reported once, at the end of the run, as `W-OBS-EXPORT`, and changes nothing else; records that could not be sent are not sent again. A run whose output outpaces the collector holds a bounded number of records unsent (10,000 in this implementation); records beyond it are dropped, and how many is reported in the same advisory.
 
 ## 13. Serialization Conventions
 
@@ -4572,6 +4729,8 @@ Execution events follow the emission rules in 12.6 and must include the followin
 - `result`: return value summary (required for `return`)
 - `error`: error information (required for `fail`)
 - `env`: execution environment summary (environment kind `kind` and normalized parameter summary `params`. For a recipe-form environment (10.2), the Dockerfile path may be included as `dockerfile`)
+- `spanId`: the span of the call (12.10), the same on the `call` event and on the `return` or `fail` event that ends it
+- `parentSpanId`: the span of the call it was made in, or of the run itself for the call the command line made
 
 Minimum fields of `ErrorInfo`:
 
@@ -4583,7 +4742,7 @@ Causal consistency rules:
 
 - For the same function execution, exactly one `return` or `fail` must correspond after the `call`.
 - `timestamp` should maintain non-decreasing order within the same trace.
-- Child events of asynchronous execution share the same `traceId`, and parent-child relationship IDs may be attached as needed.
+- Child events of asynchronous execution share the same `traceId`. Their `parentSpanId` is the call that started the computation.
 
 Execution events retain at least the following.
 
@@ -4678,7 +4837,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-TYPE-COMMAND-SCHEMA` | static | `1` | the schemas of a command declaration are not static values, name a word the declaration does not have, or are invalid in a way their type cannot express (Chapter 5, Appendix A) |
 | `E-TYPE-COMMAND-OPTION` | static | `1` | a command string invokes a program in a way its command schema rules out (Chapter 5, Appendix A) |
 | `E-TYPE-ENV-CONSTRUCT` | static | `1` | invalid environment expression or run options (an argument list or run options on `#local`, a positional argument where a name is required, an unknown or duplicate option, a run option in a head's parentheses, an image option given as a run option or not given as a literal, a recipe path escaping the module tree, an `egress` entry that is not one or `egress` given with `network` or `publish`; 6.7, 10.2, 10.3, 10.12, 15.5) |
-| `E-TYPE-WITHIN-SPEC` | static | `1` | an invalid access constraint (an unknown or duplicate field, a value that is not a literal or is not one the field takes, a `files` table without `"."`, a path that is not relative to the base directory, a name in `secrets` that is not a secret binding of what the constraint covers, a name in the `secrets` of an access declaration, the name of a type where an access declaration is named, or a second module constraint; Chapter 5, 10.11) |
+| `E-TYPE-WITHIN-SPEC` | static | `1` | an invalid access constraint (an unknown or duplicate field, a value that is not a literal or is not one the field takes, a `files` table without `"."`, a path that is not relative to the base directory, a name in `secrets` that is not a secret binding of what the constraint covers, a name in the `secrets` of an access declaration, the name of a type where an access declaration is named, an access declaration that names itself, or a second module constraint; Chapter 5, 10.11) |
 | `E-TYPE-WITHIN-EXCEEDED` | static | `1` | what a declaration covered by an access constraint can reach is shown to exceed it (10.11) |
 | `E-TYPE-WITHIN-UNPROVEN` | static | `1` | what a declaration covered by an access constraint can reach cannot be determined statically, so it is not shown to stay within it (10.11) |
 | `E-TYPE-ACCESS` | static | `1` | invalid accessor (field access on a non-`Record`, unknown field, invalid index type) |
@@ -4729,12 +4888,13 @@ The table below is the complete list of codes. An implementation reports every o
 | `W-CLI-PARAM-SHADOWED` | advisory | — | a keyword parameter is named `help`, so it cannot be supplied as `--help` from the CLI (11.6). |
 | `W-EXPORT-INCONSISTENT` | advisory | — | one module writes `export` on some of its declarations and leaves it out on others, so an omitted marker may be misread as non-public (5) |
 | `W-BOUND-REDUNDANT` | advisory | — | a part of a bound joined with `+` is written twice, or is entailed by another part, so it adds nothing (4.4) |
+| `W-OBS-EXPORT` | advisory | — | the trace or the logs of the run could not be sent to the collector, in full or in part, or the export is configured in a way this implementation does not support (12.10, 12.11). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
 
 ¹ The default: a runtime or external I/O error carries the `code` of its `Error` value, which a command failure takes from the process (8.10, 14.8).
 
 Advisory codes:
 
-- Codes of the form `W-<CATEGORY>-<DETAIL>` are advisory diagnostics. They report a probable mistake that is not an error: analysis continues, evaluation is not prevented, and the exit code is unaffected.
+- Codes of the form `W-<CATEGORY>-<DETAIL>` are advisory diagnostics. They report a probable mistake that is not an error, or, for `W-OBS-EXPORT`, an observation that could not be delivered: analysis continues, evaluation is not prevented, and the exit code is unaffected.
 - Advisory diagnostics follow the output requirements of 14.3 and additionally carry `severity: "warning"`. A diagnostic without a `severity` field is an error.
 - The advisory codes are listed in the table above with the class `advisory`. Each is reported where the section that defines it says, as an error code is.
 
@@ -4746,7 +4906,7 @@ An implementation must include at least the following when reporting an error.
 - `message`: human-readable message
 - `stage`: `syntax` / `static` / `runtime` / `io` / `cli`
 - `traceId`: the identifier of 12.5, when available
-- `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
+- `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `lsp serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
 
 Additional requirements related to types and names:
 

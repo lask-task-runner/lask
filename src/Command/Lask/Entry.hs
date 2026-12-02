@@ -23,7 +23,7 @@ import Data.Functor.Const (Const (..))
 import Data.Monoid (First (..))
 import System.Directory (doesFileExist)
 import Control.Exception (IOException, SomeException, fromException, toException, try)
-import Control.Monad (forM, unless, when, (>=>))
+import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
 import qualified Data.ByteString as BS
@@ -50,7 +50,10 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (.
 import Language.Lask.ErrorCode
 import Language.Lask.Lexer (lexTokensWithComments)
 import Language.Lask.Obs.CommandLog
-import Language.Lask.Obs.Events (TraceId, encodeEvent, newTraceId, noSink)
+import Language.Lask.Obs.Summary (Subject (..))
+import Command.Lask.Observe (Observation (..), Severity (..), resolveTrace, withObservation)
+import Command.Lask.Otel (cmdOtelServe, cmdOtelStop)
+import Language.Lask.Obs.Events (TraceId, encodeEvent, noSink)
 import Language.Lask.Repl (runRepl)
 import Language.Lask.Runtime.Environment
 import Command.Lask.Images (commandImage, evalCommandEnv, loadPins, lockedImages, missingCommands)
@@ -113,7 +116,9 @@ requireEntry opts = do
 
 runResolved :: RootCommand -> IO ()
 runResolved cmd = case cmd of
-  CmdServe -> LSP.serve >> pure ()
+  CmdLspServe -> LSP.serve >> pure ()
+  CmdOtelServe o -> cmdOtelServe o
+  CmdOtelStop -> cmdOtelStop
   CmdCheck opts -> cmdCheck opts
   CmdFmt fmtOpts -> cmdFmt fmtOpts
   CmdRun runOpts -> cmdRunEval False runOpts
@@ -231,7 +236,7 @@ cmdRunEval printResult runOpts = do
   case missingNow of
     [] -> pure ()
     missing -> do
-      traceId <- maybe newTraceId pure (optTraceId opts)
+      traceId <- fst <$> resolveTrace opts
       failureExit opts traceId (ioFailure EIoCommandMissing (missingMessage missing))
   -- What the function leaves to its parameters is checked against the
   -- access constraints covering it with what the command line gives
@@ -252,81 +257,95 @@ cmdRunEval printResult runOpts = do
   -- script that starts lask with stdin open, as a CI step or a
   -- process manager does, would otherwise wait on it for nothing.
   stdinText <- if readsStdin core key then readStdinOrExit opts else pure ""
-  traceId <- maybe newTraceId pure (optTraceId opts)
+  trace@(traceId, _) <- resolveTrace opts
   -- One serialized stderr line writer shared by command logs and
   -- execution events, so concurrent emitters never interleave.
   writeErr <- newLineWriter stderr
-  let -- Command execution logs relay to stderr in real time
-      -- (spec 12.3); JSON Lines under --log-format json (12.2).
-      cmdLogSink
-        | optLogJson opts = jsonCommandLog traceId writeErr
-        | otherwise = textCommandLog writeErr
-  -- Images resolve through the lock, and are never pulled or built
-  -- here (spec 10.3, 10.4).
-  pins <- loadPins core
-  backend <- resolveBackend
-  runner <- mkCommandRunner backend pins baseDir cmdLogSink
-  fileRunner <- mkFileRunner backend pins baseDir
-  sessions <- mkSessionOpener backend pins baseDir
-  let -- `log` (spec 15.12) writes execution log lines to stderr,
-      -- through the same serialized writer as the command logs.
-      logSink
-        | optLogJson opts = jsonLogSink traceId (A.object [("module", A.String (T.pack (fst key))), ("function", A.String (snd key))]) writeErr
-        | otherwise = textLogSink writeErr
-  tracker <- newAsyncTracker
-  secrets <- newSecretResolver
-  ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions logSink tracker (readEnvVar secrets))
-  let sink
-        | optLogJson opts = writeErr . encodeEvent
-        | otherwise = noSink
-      ctx = ctx0 {rtTraceId = traceId, rtEmit = sink}
-  -- A signal abandons the evaluation as a timeout abandons its body:
-  -- its commands are stopped and its finally blocks run, and the
-  -- computations it started are cancelled with it (spec 11.12). They
-  -- all belong to one scope opened here, which is what is cancelled.
-  stopped <- withGracefulShutdown . withScope $ \root -> do
-    outcome <- try $ do
-      result <- try $ do
-        fv <- topValue ctx key
-        case fv of
-          VClosure _ -> applyValue ctx fv posVals kwVals
-          VBuiltin _ -> applyValue ctx fv posVals kwVals
-          v
-            | null posVals && null kwVals -> pure v
-            | otherwise -> applyValue ctx fv posVals kwVals
-      -- A computation nothing awaited is waited for rather than cut
-      -- short by the end of the process, and reported (spec 6.3). One
-      -- that failed fails the run, with the first such failure in the
-      -- order the computations were started, unless the run failed
-      -- already: a failure nobody awaited is not lost.
-      unawaited <- drainUnawaited tracker
-      mapM_ (fmap (unawaitedDiagnostic opts traceId) . maskOutcome >=> writeErr) unawaited
-      let failures = [unawaitedFailure ex | (_, Left ex) <- unawaited]
-      pure $ case (result, failures) of
-        (Right _, lf : _) -> Left lf
-        _ -> result
-    case outcome of
-      Right result -> pure (Right result)
-      Left (Interrupted sig) -> do
-        -- Cancelled, and so not reported as never awaited (6.3).
-        cancelScope root >>= mapM_ (trackAwaited tracker)
-        pure (Left sig)
-  result <- case stopped of
-    Right r -> pure r
-    Left sig ->
-      failureExit opts traceId $
-        LaskFailure
-          (Just ERuntimeInterrupted)
-          (errorValue (fromIntegral (128 + fromIntegral sig :: Int)) ("the run was stopped by " <> signalName sig))
-          []
-          Nothing
-  case result of
-    Left lf -> failureExit opts traceId lf
-    Right v -> do
-      when printResult $ case v of
-        VVoid -> pure ()
-        _ -> TIO.putStrLn (encodeResult (outputFormat OutputJson (runCommon runOpts)) v)
-      exitSuccess
+  -- The run is observed, by its summary and its trace, however it
+  -- ends (spec 12.9, 12.10).
+  withObservation (runObs runOpts) opts trace writeErr (if printResult then "eval" else "run") (SubjectFunction fnName) (fst key) $ \ob -> do
+    let -- Command execution logs relay to stderr in real time
+        -- (spec 12.3); JSON Lines under --log-format json (12.2).
+        -- The summary and the trace are read off the same log (12.9,
+        -- 12.10).
+        cmdLogSink =
+          obCommandLog ob $
+            if optLogJson opts then jsonCommandLog traceId writeErr else textCommandLog writeErr
+    -- Images resolve through the lock, and are never pulled or built
+    -- here (spec 10.3, 10.4).
+    pins <- loadPins core
+    backend <- resolveBackend
+    -- A command's span has the call that ran it as its parent (12.10).
+    runnerIn <- mkCommandRunnerIn backend pins baseDir cmdLogSink
+    let runner = runnerIn (Just (obRootSpan ob))
+    fileRunner <- mkFileRunner backend pins baseDir
+    sessions <- mkSessionOpener backend pins baseDir
+    let -- `log` (spec 15.12) writes execution log lines to stderr,
+        -- through the same serialized writer as the command logs.
+        logSink
+          | optLogJson opts = jsonLogSink traceId (A.object [("module", A.String (T.pack (fst key))), ("function", A.String (snd key))]) writeErr
+          | otherwise = textLogSink writeErr
+        -- And to the collector, with the call each line is written in
+        -- (12.11).
+        logIn = obExecLog ob logSink
+    tracker <- newAsyncTracker
+    secrets <- newSecretResolver
+    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar secrets))
+    let sink
+          | optLogJson opts = writeErr . encodeEvent
+          | otherwise = noSink
+        ctx = ctx0 {rtTraceId = traceId, rtEmit = obEvents ob sink, rtSpan = Just (obRootSpan ob), rtRunnerIn = Just runnerIn, rtLogIn = Just logIn}
+    -- A signal abandons the evaluation as a timeout abandons its body:
+    -- its commands are stopped and its finally blocks run, and the
+    -- computations it started are cancelled with it (spec 11.12). They
+    -- all belong to one scope opened here, which is what is cancelled.
+    stopped <- withGracefulShutdown . withScope $ \root -> do
+      outcome <- try $ do
+        result <- try $ do
+          fv <- topValue ctx key
+          case fv of
+            VClosure _ -> applyValue ctx fv posVals kwVals
+            VBuiltin _ -> applyValue ctx fv posVals kwVals
+            v
+              | null posVals && null kwVals -> pure v
+              | otherwise -> applyValue ctx fv posVals kwVals
+        -- A computation nothing awaited is waited for rather than cut
+        -- short by the end of the process, and reported (spec 6.3). One
+        -- that failed fails the run, with the first such failure in the
+        -- order the computations were started, unless the run failed
+        -- already: a failure nobody awaited is not lost.
+        unawaited <- drainUnawaited tracker
+        forM_ unawaited $ \u -> do
+          masked <- maskOutcome u
+          writeErr (unawaitedDiagnostic opts traceId masked)
+          obDiagnostic ob SevWarn (advisoryText WAsyncUnawaited) "runtime" (unawaitedDiagnostic opts {optLogJson = False} traceId masked)
+        let failures = [unawaitedFailure ex | (_, Left ex) <- unawaited]
+        pure $ case (result, failures) of
+          (Right _, lf : _) -> Left lf
+          _ -> result
+      case outcome of
+        Right result -> pure (Right result)
+        Left (Interrupted sig) -> do
+          -- Cancelled, and so not reported as never awaited (6.3).
+          cancelScope root >>= mapM_ (trackAwaited tracker)
+          pure (Left sig)
+    result <- case stopped of
+      Right r -> pure r
+      Left sig -> do
+        obInterrupted ob
+        failureExitReporting (obDiagnostic ob) opts traceId $
+          LaskFailure
+            (Just ERuntimeInterrupted)
+            (errorValue (fromIntegral (128 + fromIntegral sig :: Int)) ("the run was stopped by " <> signalName sig))
+            []
+            Nothing
+    case result of
+      Left lf -> failureExitReporting (obDiagnostic ob) opts traceId lf
+      Right v -> do
+        when printResult $ case v of
+          VVoid -> pure ()
+          _ -> TIO.putStrLn (encodeResult (outputFormat OutputJson (runCommon runOpts)) v)
+        exitSuccess
 
 -- | A value the command line gave, as the static reading of 10.11
 -- holds it.
@@ -556,7 +575,12 @@ encodeResult enc v = case enc of
 -- trace, spec 12.3) and exit with the error value's code, normalized
 -- to 1..255 (spec 8.10, 11.3).
 failureExit :: CommonOpts -> TraceId -> LaskFailure -> IO a
-failureExit opts traceId uncaught = do
+failureExit = failureExitReporting (\_ _ _ _ -> pure ())
+
+-- | 'failureExit', also reporting the diagnostic, as text, to an
+-- observation of the run (spec 12.11).
+failureExitReporting :: (Severity -> Text -> Text -> Text -> IO ()) -> CommonOpts -> TraceId -> LaskFailure -> IO a
+failureExitReporting report opts traceId uncaught = do
   -- The message of a failed command is its stderr, so a secret it
   -- printed is in the failure as much as in the relayed lines (12.8).
   lf <- maskFailure uncaught
@@ -569,6 +593,9 @@ failureExit opts traceId uncaught = do
               StageIo
         _ -> StageRuntime
       msg = failureMessage lf
+  report SevError codeLabel (stageText stage) . T.intercalate "\n" $
+    (codeLabel <> ": " <> msg)
+      : if null (lfFrames lf) then [] else "stack trace (innermost first):" : map ("  at " <>) (lfFrames lf)
   if optLogJson opts
     then
       hPutStrLn stderr . T.unpack . TE.decodeUtf8 . BL.toStrict . A.encode $
@@ -749,7 +776,7 @@ cmdCmd cmdOpts
               ds -> do
                 TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
                 exitWith (ExitFailure 1)
-            traceId <- maybe newTraceId pure (optTraceId opts)
+            trace@(traceId, _) <- resolveTrace opts
             images <- lockedImages core
             img <- commandImage core envCore
             case img of
@@ -760,19 +787,20 @@ cmdCmd cmdOpts
             secrets <- newSecretResolver
             envValue <- evalCommandEnv (readEnvVar secrets) core envCore >>= either (failureExit opts traceId) pure
             writeErr <- newLineWriter stderr
-            let sink
-                  | optLogJson opts = jsonCommandLog traceId writeErr
-                  | otherwise = textCommandLog writeErr
-            pins <- loadPins core
-            backend <- resolveBackend
-            r <- runDeclaredCommand backend pins (cpBaseDir core) sink (optLogJson opts) envValue name (cmdArgs cmdOpts)
-            case r of
-              -- Failures before the program starts keep the existing
-              -- classification (spec 11.8); the program's own exit code
-              -- passes through verbatim.
-              Left failure -> failureExit opts traceId failure
-              Right 0 -> exitSuccess
-              Right code -> exitWith (ExitFailure code)
+            withObservation (cmdObs cmdOpts) opts trace writeErr "cmd" (SubjectCommand name) (cpEntry core) $ \ob -> do
+              let sink =
+                    obCommandLog ob $
+                      if optLogJson opts then jsonCommandLog traceId writeErr else textCommandLog writeErr
+              pins <- loadPins core
+              backend <- resolveBackend
+              r <- runDeclaredCommand backend pins (cpBaseDir core) sink (optLogJson opts) envValue name (cmdArgs cmdOpts)
+              case r of
+                -- Failures before the program starts keep the existing
+                -- classification (spec 11.8); the program's own exit code
+                -- passes through verbatim.
+                Left failure -> failureExitReporting (obDiagnostic ob) opts traceId failure
+                Right 0 -> exitSuccess
+                Right code -> exitWith (ExitFailure code)
 
 -- | The diagnostic of declared programs their images lack (spec ch. 5).
 missingMessage :: [(Text, Text)] -> Text
