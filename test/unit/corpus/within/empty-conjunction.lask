@@ -1,0 +1,14 @@
+// Terms that admit no use together are reported, unless runs: false says so.
+access Offline = { outbound: false }
+
+// Only local, and a network bound that no local use fits.
+a(): String within Offline & { runs: ["local"] } = "a" // expect: W-WITHIN-EMPTY
+
+// Local and container, each admitted by one term only.
+b(): String within { runs: ["local"] } & { runs: ["container"] } = "b" // expect: W-WITHIN-EMPTY
+
+// Said outright: no warning.
+c(): Number within { runs: false } = 1
+
+// The host fits both: not empty.
+d(): String within { runs: ["local"] } & { runs: ["local", "container"] } = "d" // expect: W-WITHIN-REDUNDANT
