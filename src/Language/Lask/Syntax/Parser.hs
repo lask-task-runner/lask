@@ -507,7 +507,7 @@ pTypeAliasDecl = do
   Spanned _ name <- upperId
   tps <- pTypeParams
   _ <- sym TAssign
-  t <- pType
+  t <- pRefinedType
   pure (Decl (s <> stypeSpan t) (DTypeAlias name tps t))
 
 -- | The type parameters a declaration binds (spec 4.2). A @\<@ after
@@ -534,7 +534,7 @@ pValueOrFunction = do
         _ <- sym TLParen
         ps <- pParamList
         _ <- sym TRParen
-        rt <- optional (sym TColon *> pType)
+        rt <- optional (sym TColon *> pRefinedType)
         w <- optional pWithin
         _ <- sym TAssign
         e <- pExpr
@@ -543,14 +543,14 @@ pValueOrFunction = do
         _ <- sym TLParen
         ps <- pParamList
         _ <- sym TRParen
-        rt <- optional (sym TColon *> pType)
+        rt <- optional (sym TColon *> pRefinedType)
         w <- optional pWithin
         _ <- sym TAssign
         e <- pExpr
         pure (Decl (sp <> exprSpan e) (DFunction name [] ps rt w e)),
       do
         sec <- pSecrecy
-        t <- optional (sym TColon *> pType)
+        t <- optional (sym TColon *> pRefinedType)
         w <- optional pWithin
         _ <- sym TAssign
         e <- pExpr
@@ -652,7 +652,7 @@ pParam =
         s <- sym TDashDash
         Spanned sp n <- lowerId
         sec <- pSecrecy
-        t <- optional (sym TColon *> pType)
+        t <- optional (sym TColon *> pRefinedType)
         -- Without a default the parameter is required (spec 7.5).
         d <- optional (sym TAssign *> pExpr)
         let end = maybe (maybe sp stypeSpan t) exprSpan d
@@ -676,7 +676,7 @@ pParam =
       do
         Spanned sp n <- lowerId
         sec <- pSecrecy
-        t <- optional (sym TColon *> pType)
+        t <- optional (sym TColon *> pRefinedType)
         pure (Param (sp <> maybe sp stypeSpan t) (PPositional n sec t))
     ]
   where
@@ -711,6 +711,19 @@ pType = do
   pure $ case ts of
     [] -> t
     _ -> SType (stypeSpan t <> stypeSpan (last ts)) (SUnion (t : ts))
+
+-- | The outermost type of an annotation or of a type alias, which
+-- may carry a refinement, @T where e@ (spec 4.7). @where@ is a
+-- contextual keyword: no identifier can follow a type there. The
+-- predicate is an expression, which ends where an expression does: at
+-- a @)@, a @,@, a @=@, a @within@ or the end of the line.
+pRefinedType :: P SType
+pRefinedType = do
+  t <- pType
+  option t $ do
+    _ <- contextual "where"
+    e <- pExpr
+    pure (SType (stypeSpan t <> exprSpan e) (SRefined t e))
 
 pSingleType :: P SType
 pSingleType = choice [pQualifiedNamed, pUnqualified]
@@ -1164,7 +1177,7 @@ pFunctionStmt = do
   _ <- sym TLParen
   ps <- pParamList
   _ <- sym TRParen
-  rt <- optional (sym TColon *> pType)
+  rt <- optional (sym TColon *> pRefinedType)
   _ <- sym TAssign
   e <- pExpr
   pure (Stmt (sp <> exprSpan e) (SFunDecl n tps ps rt e))
@@ -1176,7 +1189,7 @@ pBindStmt :: P Stmt
 pBindStmt = do
   Spanned sp n <- lowerId
   sec <- pSecrecy
-  ann <- optional (sym TColon *> pType)
+  ann <- optional (sym TColon *> pRefinedType)
   _ <- sym TAssign
   e <- pExpr
   pure (Stmt (sp <> exprSpan e) (SBind n sec ann e))
