@@ -63,6 +63,8 @@ A new test goes in `lask-unit` unless it needs the binary. Two kinds of test are
 - **`test/unit/corpus`**: programs that state their own diagnostics. A line ending in `// expect: E-A, W-B` expects those codes there, and every code reported must be expected; a file with none must check cleanly. A case is a `.lask` file, or a directory whose `main.lask` imports the files beside it. Add a case for each way a rule can be broken.
 - **`test/e2e/golden`**: a directory per command line, with its `.lask` files, `args` (one per line) and `expected` (exit code, stdout, stderr, with the project's directory written `<dir>`). For output read whole: help, the `envs` tables, the text of diagnostics. `lask run goldentest --accept` rewrites `expected` from the binary; read the diff before committing it.
 
+**`LASK_TEST_SKIP_STATIC_WITHIN=1`** makes `run`, `eval` and `cmd` skip the static check of the access constraints (spec 10.11), leaving them to the run-time cross-check alone. It is for the tests of that check, which no program static verification accepts can break; nothing else sets it.
+
 **Pending** means one of two things, and its message says which:
 
 - A known bug, with its reproduction. A corpus case marks it with a first line `// pending: <reason>`, a spec with `knownBug`, which still runs it. It fails once it passes, so the mark goes with the fix.
