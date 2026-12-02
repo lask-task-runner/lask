@@ -63,6 +63,10 @@ module Language.Lask.Access
     Finding (..),
     findingField,
     checkAccess,
+    implies,
+    admitsHost,
+    admitsContainer,
+    admitsNothing,
 
     -- * Secrets
     Channel (..),
@@ -76,6 +80,7 @@ where
 import Data.Char (isAlphaNum, isDigit)
 import Language.Lask.Span (Span (..))
 import Data.List (nub, sortOn)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -842,13 +847,6 @@ checkAccess c a = case a of
             not (any (>= volMode v) [m | (k, m) <- listed, covers k (volSource v)])
           ]
 
-    covers k src = case (k, src) of
-      (VolumeHost kp, VolumeHost p) ->
-        let (k', p') = (normalizePath kp, normalizePath p)
-         in k' == p' || (k' <> "/") `T.isPrefixOf` p' || k' == "/"
-      (VolumeNamed kn, VolumeNamed n) -> kn == n
-      _ -> False
-
     networkWithin bound reach = case (bound, reach) of
       (BoundClass b, NetReach cls written)
         | cls > b -> [Exceeds "outbound" ("the network is " <> q (maybe (netClassText cls) id written))]
@@ -871,16 +869,132 @@ checkAccess c a = case a of
             not (any (\e -> ibAddr e == addr && portsCover (ibPorts e) (pbPorts p)) es)
           ]
 
-    portsCover bound ports = case (bound, ports) of
-      (Nothing, _) -> True
-      (Just (lo, hi), Just (a', b')) -> lo <= a' && b' <= hi
-      (Just _, Nothing) -> False
-
     opened addr ports = case ports of
       Nothing -> renderInboundEntry (InboundEntry addr Nothing) <> ", on a port the engine chooses"
       Just r -> renderInboundEntry (InboundEntry addr (Just r))
 
     q t = "\"" <> t <> "\""
+
+-- | Whether a key of a constraint's @volumes@ admits a source: the
+-- same host path or one under it, compared by components, or the same
+-- named volume (spec 10.11).
+covers :: VolumeSource -> VolumeSource -> Bool
+covers k src = case (k, src) of
+  (VolumeHost kp, VolumeHost p) ->
+    let (k', p') = (normalizePath kp, normalizePath p)
+     in k' == p' || (k' <> "/") `T.isPrefixOf` p' || k' == "/"
+  (VolumeNamed kn, VolumeNamed n) -> kn == n
+  _ -> False
+
+-- | Whether the port of an entry of @inbound@ holds the host ports a
+-- published port opens; one the engine chooses only by an entry with
+-- no port.
+portsCover :: Maybe (Int, Int) -> Maybe (Int, Int) -> Bool
+portsCover bound ports = case (bound, ports) of
+  (Nothing, _) -> True
+  (Just (lo, hi), Just (a', b')) -> lo <= a' && b' <= hi
+  (Just _, Nothing) -> False
+
+-- Implication -------------------------------------------------------------
+
+-- | Whether a constraint admits a use that reaches the host (spec
+-- 10.11): one in @#local@, or with a volume that gives what the host
+-- has. No constraint that gives @files@, @volumes@, @outbound@ or
+-- @inbound@ does, nor one whose @runs@ leaves out @local@.
+admitsHost :: Constraint -> Bool
+admitsHost c =
+  conFiles c == Nothing
+    && conVolumes c == Nothing
+    && conOutbound c == Nothing
+    && conInbound c == Nothing
+    && maybe True (ProfileLocal `elem`) (conRuns c)
+
+-- | Whether a constraint admits a use in a container: every one but one
+-- whose @runs@ leaves out @container@ admits a container that reaches
+-- nothing (no base directory, volume, network or published port).
+admitsContainer :: Constraint -> Bool
+admitsContainer c = maybe True (ProfileContainer `elem`) (conRuns c)
+
+-- | Whether the terms of a conjunction together admit no use at all
+-- (spec 10.11): no term admits what every other does. A term gives each
+-- component its least value only by admitting none of the host, so the
+-- terms admit a use exactly when they all admit the host, or all admit
+-- a container.
+admitsNothing :: [Constraint] -> Bool
+admitsNothing cs = not (all admitsHost cs) && not (all admitsContainer cs)
+
+-- | Whether every use within the first constraint is within the second
+-- (spec 10.11). It is decided component by component, each a small
+-- order or a list compared by coverage, so no solver is needed:
+--
+-- * @files@: no path's mode is wider than the second gives it, read at
+--   the keys of either table, where modes change.
+-- * @volumes@, @outbound@, @inbound@: each entry the first lists is
+--   covered by one of the second's, since the first admits a use that
+--   lists that entry alone.
+-- * @secrets@ and @runs@: by inclusion.
+--
+-- A use that reaches the host is admitted only by a constraint that
+-- bounds none of the four container components ('admitsHost'), so it is
+-- compared apart. Implication is exact: when it does not hold, the
+-- first admits a use the second does not.
+--
+-- >>> let offline = noConstraint {conOutbound = Just (BoundClass NetNone)}
+-- >>> implies offline {conInbound = Just (InboundListed [])} offline
+-- True
+-- >>> implies offline offline {conInbound = Just (InboundListed [])}
+-- False
+-- >>> implies noConstraint {conRuns = Just []} offline
+-- True
+implies :: Constraint -> Constraint -> Bool
+implies a b =
+  secrets (conSecrets a) (conSecrets b)
+    && (not (admitsHost a) || admitsHost b)
+    && (not (admitsContainer a) || (admitsContainer b && containers))
+    -- A constraint that admits no use implies every constraint.
+    || admitsNothing [a]
+  where
+    containers =
+      files (fromMaybe (accessScalar ModeRw) (conFiles a)) (conFiles b)
+        && volumes (conVolumes a) (conVolumes b)
+        && outbound (conOutbound a) (conOutbound b)
+        && inbound (conInbound a) (conInbound b)
+
+    files ta tb = case tb of
+      Nothing -> True
+      Just t -> and [modeAt ta p <= modeAt t p | p <- nub ("." : map fst ta <> map fst t)]
+
+    -- Left out, @volumes@ admits what @true@ does in a container.
+    volumes va vb = case (fromMaybe VolumesAny va, fromMaybe VolumesAny vb) of
+      (_, VolumesAny) -> True
+      (VolumesAny, _) -> False
+      (VolumesListed la, VolumesListed lb) ->
+        and [any (\(k', m') -> covers k' k && m <= m') lb | (k, m) <- la]
+
+    -- Left out, @outbound@ admits the host's network.
+    outbound oa ob = case (oa, ob) of
+      (_, Nothing) -> True
+      (Nothing, Just _) -> False
+      (Just x, Just y) -> case (x, y) of
+        (BoundClass NetNone, _) -> True
+        (BoundEgress [], _) -> True
+        (BoundClass ca, BoundClass cb) -> ca <= cb
+        (BoundEgress _, BoundClass cb) -> cb >= NetDefault
+        (BoundClass _, BoundEgress _) -> False
+        (BoundEgress ea, BoundEgress eb) -> and [any (`egressCovers` e) eb | e <- ea]
+
+    inbound ia ib = case (fromMaybe InboundAny ia, fromMaybe InboundAny ib) of
+      (_, InboundAny) -> True
+      (InboundAny, _) -> False
+      (InboundListed la, InboundListed lb) ->
+        and [any (\e' -> ibAddr e' == ibAddr e && portsCover (ibPorts e') (ibPorts e)) lb | e <- la]
+
+    secrets sa sb = case (sa, sb) of
+      (_, Nothing) -> True
+      (Just SecretsNone, _) -> True
+      (Nothing, Just _) -> False
+      (Just (SecretsNamed _), Just SecretsNone) -> False
+      (Just (SecretsNamed na), Just (SecretsNamed nb)) -> all (`elem` map fst nb) (map fst na)
 
 -- Secrets ---------------------------------------------------------------
 
