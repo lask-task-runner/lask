@@ -57,6 +57,7 @@ library
       Language.Lask.Core.Compare
       Language.Lask.Core.Lint
       Language.Lask.Core.Pretty
+      Language.Lask.Core.Refine
       Language.Lask.Deps.Cache
       Language.Lask.Deps.Fetch
       Language.Lask.Deps.File

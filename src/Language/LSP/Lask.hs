@@ -62,7 +62,8 @@ import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes, schemeType)
 import qualified Language.Lask.Diagnostic as D
 import Language.Lask.Doc (docBlockAbove)
 import Language.Lask.CommandSchema (Offer (..), OfferKind (..), Schema (..), Spec (..), Walk (..), describeRole, offersAfter, valuesOf, walkCommand)
-import Language.Lask.Elaborate (CommandUse (..), CoreDecl (..), CoreProgram (..), HoverInfo (..), SchemaUse (..), dockerRunOptions, imageOptionNames, readFieldType)
+import Language.Lask.Core.Refine (renderContracted)
+import Language.Lask.Elaborate (CommandUse (..), CoreDecl (..), CoreProgram (..), HoverInfo (..), SchemaUse (..), declContract, dockerRunOptions, imageOptionNames, readFieldType)
 import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleCommand (..), readShell)
 import Language.Lask.ErrorCode (advisoryText, codeText)
 import Language.Lask.Lexer (lexTokens, lexTokensWithComments)
@@ -756,7 +757,8 @@ hoverAtChar path src (Position pl pc) = do
             Nothing -> do
               docs <- withConfirmNote compiled (hiDecl hi) <$> declDocs compiled path src (hiDecl hi)
               let shown = hiName hi <> typeParamsOf compiled (hiDecl hi)
-              pure (Just (mkHover shown (renderType (hiType hi)) docs (hiSpan hi)))
+              -- A refined type with its predicates as written (spec 4.7).
+              pure (Just (mkHover shown (renderContracted (hiType hi) (hiContract hi)) docs (hiSpan hi)))
   where
     spanContains (S.Span (S.Position f l1 c1) (S.Position _ l2 c2)) line col =
       normalise f == normalise path
@@ -789,7 +791,7 @@ hoverAtChar path src (Position pl pc) = do
             ((sp, n) : _) -> case Map.lookup (entry, n) (cpDecls core) of
               Just cd -> do
                 docs <- withConfirmNote compiled (Just (entry, n)) <$> declDocs compiled docPath docSrc (Just (entry, n))
-                pure (Just (mkHover n (renderType (cdType cd)) docs sp))
+                pure (Just (mkHover n (renderContracted (cdType cd) (declContract cd)) docs sp))
               Nothing -> pure Nothing
             [] -> pure Nothing
 
