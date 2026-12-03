@@ -46,6 +46,20 @@ defaulted(): String = deploy()
 // A cast is checked when it runs, and is not put to the prover.
 casted(v: Any): Port = cast(v)
 
+// A branch that fails: what follows is reached only when it is not taken.
+failed(n: Number): String = do {
+  if (n < 1 || n > 100 || floor(n) != n) { fail(error(1, "bad")) }
+  serve(n)
+}
+// Elements of an array of ports, however they are taken out.
+each_port(ps: Array<Port>): Array<String> = map(ps, \(p) -> serve(p))
+for_port(ps: Array<Port>): Array<String> = for (p: ps) { serve(p) }
+first_port(ps: Array<Port>): String = size(ps) > 0 ? serve(ps[0]) : "none"
+first_top(): String = serve(ports[0])
+// A whole number's digits, against a pattern of the whole line.
+type Digits = String where regex_test(it, "^[0-9]+$")
+digits(d: Digits): String = d
+version(a: Number): String = a >= 0 && floor(a) == a ? digits("#{a}") : "?"
 // Not proven: nothing is known of n.
 unknown(n: Number): String = serve(n) // expect: W-REFINEMENT-UNPROVEN
 // Not proven: the guard leaves out fractions.
@@ -60,5 +74,9 @@ halved(x: Pos): Pos = x / 2 // expect: W-REFINEMENT-UNPROVEN
 long_joined(s: String): String = named("x#{s}") // expect: W-REFINEMENT-UNPROVEN
 // Not proven: the text of a fraction is not known.
 fraction_text(n: Number): String = n > 0 && n < 1 ? named("#{n}") : "?" // expect: W-REFINEMENT-UNPROVEN
+// Not proven: a negative number has a sign.
+signed(a: Number): String = floor(a) == a ? digits("#{a}") : "?" // expect: W-REFINEMENT-UNPROVEN
+// Not proven: the elements of an array of numbers are not ports.
+each_number(xs: Array<Number>): Array<String> = map(xs, \(p) -> serve(p)) // expect: W-REFINEMENT-UNPROVEN
 // Not proven: strings are not ordered.
 ordered(s: String): String = s > "" ? named(s) : "?" // expect: W-REFINEMENT-UNPROVEN

@@ -59,8 +59,11 @@ import Language.Lask.Types (Type (..))
 data Verdict
   = Proven
   | -- | Values of the locals under which the predicate fails, as they
-    -- are shown, when Z3 gives a model; Nothing when it could not tell.
+    -- are shown, when Z3 gives some that break it whatever is not
+    -- known; Nothing otherwise.
     Unproven (Maybe [(Text, Text)])
+  | -- | Z3 ran out of its bound of work before it could tell.
+    OutOfLimit
   | Refuted
   deriving (Show, Eq)
 
@@ -70,7 +73,7 @@ proveRefinements :: CoreProgram -> ([Diagnostic], [Advisory])
 proveRefinements core =
   let results = concat [proveDecl core cd | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
    in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results],
-        [Advisory WRefinementUnproven (obSpan ob) (unprovenMessage ob vs) | (ob, Unproven vs) <- results]
+        [Advisory WRefinementUnproven (obSpan ob) (unprovenMessage ob v) | (ob, v) <- results, v /= Proven, v /= Refuted]
       )
 
 -- | The crossings of one declaration, each with its verdict.
@@ -80,7 +83,7 @@ proveDecl core cd =
    in [(ob, decide st ob) | ob <- reverse obs]
   where
     topDecl = case coreF (cdCore cd) of
-      CLam lam -> lambda emptyEnv (cdParams cd) lam
+      CLam lam -> lambda emptyEnv (cdParams cd) [] lam
       _ -> () <$ tr emptyEnv (cdCore cd)
 
 -- Messages ----------------------------------------------------------------
@@ -89,15 +92,15 @@ refutedMessage :: Obligation -> Text
 refutedMessage ob =
   obWhat ob <> " can never satisfy " <> obPredicates ob <> ": the check at run time fails on every way it is reached"
 
-unprovenMessage :: Obligation -> Maybe [(Text, Text)] -> Text
-unprovenMessage ob vs =
+unprovenMessage :: Obligation -> Verdict -> Text
+unprovenMessage ob verdict =
   obWhat ob
     <> " is not shown to satisfy "
     <> obPredicates ob
-    <> case vs of
-      Nothing -> " within the limit of the prover"
-      Just [] -> ""
-      Just shown -> ": it does not when " <> T.intercalate " and " [n <> " is " <> v | (n, v) <- shown]
+    <> case verdict of
+      OutOfLimit -> " within the limit of the prover"
+      Unproven (Just shown@(_ : _)) -> ": it does not when " <> T.intercalate " and " [n <> " is " <> v | (n, v) <- shown]
+      _ -> ""
     <> ", so it is left to the check at run time"
 
 -- Obligations -------------------------------------------------------------
@@ -122,7 +125,9 @@ decide st ob = case obGoal ob of
   Just goal ->
     case solve (script [failing]) (map fst shown) of
       Unsat -> Proven
-      Unknown _ -> Unproven Nothing
+      Unknown why
+        | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
+        | otherwise -> Unproven Nothing
       Sat model ->
         case solve (script [goal]) [] of
           Unsat -> Refuted
@@ -525,8 +530,14 @@ tr env c = case coreF c of
     goal <- contractGoal env s k
     maybe ((,) d <$> fresh) (\g -> pure (d, SBool g)) goal
   CLam lam -> do
-    lambda env Nothing lam
+    lambda env Nothing [] lam
     (,) "true" <$> fresh
+  CIndex IdxArray xs i -> do
+    (dx, sx) <- tr env xs
+    (di, _) <- tr env i
+    v <- fresh
+    elementOf sx >>= maybe (pure ()) (assumeOf env v)
+    pure (conj [dx, di], v)
   CApp (Core _ (CVar (BuiltinRef b))) pos [] -> builtin env b pos
   CApp (Core _ (CVar (TopRef p n))) pos kws -> call env (coreSpan c) p n pos kws
   _ -> do
@@ -619,10 +630,31 @@ equal1 a b = case (a, b) of
 -- every other one a value about which nothing is known.
 builtin :: Env -> Text -> [Core] -> M (Term, Sym)
 builtin env b args = do
-  rs <- mapM (tr env) args
+  rs <- case args of
+    -- The function given an iteration over an array is called with its
+    -- elements: one whose elements satisfy a contract gives them it.
+    [xs, Core _ (CLam lam)]
+      | b `elem` ["map", "filter", "for_each", "sort_by", "find", "any", "flat_map"] -> do
+          (dx, sx) <- tr env xs
+          k <- elementOf sx
+          lambda env Nothing [k] lam
+          v <- fresh
+          pure [(dx, sx), ("true", v)]
+    [xs, z, Core _ (CLam lam)]
+      | b == "reduce" -> do
+          (dx, sx) <- tr env xs
+          rz <- tr env z
+          k <- elementOf sx
+          lambda env Nothing [Nothing, k] lam
+          v <- fresh
+          pure [(dx, sx), rz, ("true", v)]
+    _ -> mapM (tr env) args
   let d = conj (map fst rs)
       vs = map snd rs
   case (b, vs) of
+    -- It never returns: what comes after it is reached only when it is
+    -- not evaluated.
+    ("fail", _) -> pure ("false", SNull)
     ("add", [x, y]) -> withArgs d (binary PAdd x y)
     ("sub", [x, y]) -> withArgs d (binary PSub x y)
     ("mul", [x, y]) -> withArgs d (binary PMul x y)
@@ -724,7 +756,11 @@ interpolated env p = case p of
     wholeText n v =
       let magnitude = "(to_int (ite (< " <> n <> " 0.0) (- " <> n <> ") " <> n <> "))"
           digits = "(str.from_int " <> magnitude <> ")"
-       in "(=> (is_int " <> n <> ") (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")))"
+          -- Stated as well as a language: Z3 does not derive it from
+          -- str.from_int against a regular expression.
+          digitsRe = "(re.+ (re.range \"0\" \"9\"))"
+          shape = "(ite (< " <> n <> " 0.0) (str.in_re " <> v <> " (re.++ (str.to_re \"-\") " <> digitsRe <> ")) (str.in_re " <> v <> " " <> digitsRe <> "))"
+       in "(=> (is_int " <> n <> ") (and (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")) " <> shape <> "))"
 
 -- | A call of a declared function: each refined parameter is a
 -- crossing, and the result satisfies the function's refined result.
@@ -779,8 +815,11 @@ paramTypes sps lam = case sps of
     _ -> []
 
 -- | A lambda: its body, where its parameters satisfy their contracts.
-lambda :: Env -> Maybe StaticParams -> Lam -> M ()
-lambda env sps lam = do
+-- | A lambda, with what is known of its positional parameters by the
+-- call it is given to: an element of an array whose elements satisfy a
+-- contract satisfies it.
+lambda :: Env -> Maybe StaticParams -> [Maybe Contract] -> Lam -> M ()
+lambda env sps hints lam = do
   let types = paramTypes sps lam
   params <- forM (lamPositional lam <> map fst (lamKeywords lam)) $ \x -> do
     name <- freshName x
@@ -790,6 +829,7 @@ lambda env sps lam = do
     name <- freshName x
     s <- symOf name (TyArray TyAny)
     pure (x, s)
+  forM_ (zip (map snd params) hints) $ \(s, h) -> maybe (pure ()) (assumeOf env s) h
   let locals = Map.union (Map.fromList (params <> maybe [] pure variadic)) (eLocals env)
       env0 = env {eLocals = locals, eShown = reverse params <> eShown env}
   facts <- forM (lamChecks lam) $ \pc ->
@@ -847,6 +887,23 @@ topValue p n = do
     checkedContract c = case coreF c of
       CCheck _ k _ -> Just k
       _ -> Nothing
+
+-- | The contract every element of an array is known to satisfy.
+elementOf :: Sym -> M (Maybe Contract)
+elementOf s = case s of
+  SArr n _ -> do
+    ks <- gets (fromMaybe [] . Map.lookup n . sKnown)
+    pure (case [e | KArray e <- ks] of
+      e : _ -> Just e
+      [] -> Nothing)
+  _ -> pure Nothing
+
+-- | Take a contract as holding of a value.
+assumeOf :: Env -> Sym -> Contract -> M ()
+assumeOf env s k = do
+  g <- contractGoal env s k
+  know s k
+  maybe (pure ()) axiom g
 
 -- | Record that a value of unknown sort satisfies a contract.
 know :: Sym -> Contract -> M ()

@@ -12,6 +12,10 @@ fraction(n: Number): String = serve(floor(n) + 0.5) // expect: E-TYPE-REFINEMENT
 emptied(s: String): Pos = length(s) - length(s) // expect: E-TYPE-REFINEMENT
 prefixed(s: String): Short = "abc#{s}" // expect: E-TYPE-REFINEMENT
 // Unreachable: no way reaches it, so it is not refuted.
+failed(n: Number): String = do {
+  if (n == n) { fail(error(1, "always")) }
+  serve(n - n)
+}
 dead(n: Number): String = n > 1 && n < 0 ? serve(n) : "no"
 // Reachable only when the guard holds, and then it is proven.
 guarded(n: Pos): String = n <= 0 ? "no" : serve(clamp(floor(n), 1, 80))

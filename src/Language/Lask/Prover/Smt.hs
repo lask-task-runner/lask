@@ -19,7 +19,7 @@ import Data.Ratio (denominator, numerator)
 import Data.Scientific (Scientific, base10Exponent, coefficient, fromRationalRepetend, normalize, scientific)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Language.Lask.Runtime.Value (formatNumber)
+import Language.Lask.Runtime.Value (formatNumber, quoteString)
 import Numeric (readHex, showHex)
 
 -- | A decimal as a real.
@@ -96,15 +96,15 @@ sexps = fst . many'
 --
 -- >>> renderValue "(- (/ 1.0 2.0))"
 -- Just "-0.5"
--- >>> renderValue "\"a\"\"\\u{e9}\""
--- Just "\"a\\\"\\233\""
+-- >>> renderValue "\"a\"\"\\u{e9}\\u{0}\""
+-- Just "\"a\\\"\233\\u{0}\""
 -- >>> renderValue "(/ 1.0 3.0)"
 -- Just "0.3333333333333333"
 renderValue :: Text -> Maybe Text
 renderValue t = case T.unpack t of
   "true" -> Just "true"
   "false" -> Just "false"
-  '"' : _ -> T.pack . show <$> smtString (T.drop 1 (T.dropEnd 1 t))
+  '"' : _ -> quoteString . T.pack <$> smtString (T.drop 1 (T.dropEnd 1 t))
   _ -> number <$> rationalValue t
   where
     -- A number that does not end is cut to 16 significant digits.
