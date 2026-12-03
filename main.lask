@@ -2,7 +2,7 @@ home = get_env("HOME")
 
 install_path = path_join([home, ".local", "bin"])
 
-envs: Map<Environment> = { "local": #local, "docker": #haskell:9.10.3 }
+envs: Map<Environment> = { "local": #local, "docker": #./tools/dev-image/Dockerfile }
 
 // Where each shell looks for completion scripts, and what the file has
 // to be called there.

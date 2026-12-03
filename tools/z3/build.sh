@@ -6,10 +6,10 @@
 # already there at this version is kept.
 #
 # Z3 is built from its source release with CMake, Python 3, make and a
-# C++ compiler. Where there is no CMake, as in the haskell image the
-# tasks of main.lask build in, a pinned release of it is fetched for the
-# build alone; where there is no Python and apt-get can install it, as
-# root in that image, it is installed.
+# C++20 compiler with <format> (GCC 13, or a recent Clang). Where there
+# is no CMake, a pinned release of it is fetched for the build alone;
+# where there is no Python and apt-get can install it, as root, it is
+# installed.
 set -euo pipefail
 
 version=5.3.3
@@ -91,8 +91,10 @@ jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 "$cmake" --build "$work/build" --target libz3 -j "$jobs"
 
-rm -rf "$prefix"
+# The directories stay: in a container, .z3/<os> may be where a mount
+# is, which cannot be removed from inside.
 mkdir -p "$prefix/lib" "$prefix/include"
+rm -f "$stamp" "$prefix"/lib/* "$prefix"/include/*
 cp "$work/build/libz3.a" "$prefix/lib/"
 cp "$work"/src/src/api/z3*.h "$prefix/include/"
 echo "$version" >"$stamp"

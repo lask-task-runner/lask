@@ -12,7 +12,7 @@ lask links [Z3](https://github.com/Z3Prover/z3) statically: it proves refinement
 $ tools/z3/build.sh        # Z3's static library into .z3/<os>; needs CMake, Python 3 and a C++20 compiler
 ```
 
-The version is pinned because the prover's answers are part of what `lask check` reports, and the same program has to get the same answers on every machine (spec 4.7). The tasks of main.lask run the script first. The `docker` environment of those tasks (`#haskell:9.10.3`, Debian 11) cannot build Z3 5: its compiler has no `<format>`. Run them with `--env local` until the image moves to a newer Debian.
+The version is pinned because the prover's answers are part of what `lask check` reports, and the same program has to get the same answers on every machine (spec 4.7). The tasks of main.lask run the script first. Their `docker` environment is built from [tools/dev-image/Dockerfile](../tools/dev-image/Dockerfile): Debian 13 with Stack and GHC 9.10.3, since Z3 5 needs a C++20 compiler with `<format>` (GCC 13 or later), and no official haskell image is on a Debian that has one. `lask sync` builds it.
 
 To see what the prover asks Z3, set `LASK_PROVER_TRACE` to a directory: each query is written there as `query-N.smt2`, with Z3's answer at its end. The scripts run as they are in any Z3 of the pinned version.
 
