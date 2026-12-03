@@ -45,6 +45,10 @@ spec = describe "proveDecl" $ do
     verdictsOf (program "n > 0 ? n * 2 - 1 : 1" "it > 0")
       `shouldReturn` [Unproven (Just [("n", "0.5")])]
 
+  it "shows a very small number with an exponent" $
+    verdictsOf (program "n > 0 ? n * n : 1" "it > 0")
+      `shouldReturn` [Unproven (Just [("n", "2e-162")])]
+
   it "shows no values when what it does not know decides" $
     verdictsOf (program "n / 2" "it > 0")
       `shouldReturn` [Unproven Nothing]

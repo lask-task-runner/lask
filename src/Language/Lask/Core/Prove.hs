@@ -49,11 +49,11 @@ import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Regex (searchRegex)
-import Language.Lask.Prover.Smt (rationalValue, realLit, renderValue, simpler, strLit)
+import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), solve)
 import Language.Lask.Runtime.Value (formatNumber)
 import Language.Lask.Span (Span)
-import Language.Lask.Types (Type (..))
+import Language.Lask.Types (Field (..), Type (..))
 
 -- | What became of a crossing.
 data Verdict
@@ -132,11 +132,15 @@ decide st ob = case obGoal ob of
         case solve (script [goal]) [] of
           Unsat -> Refuted
           _ ->
-            let model' = case pinned model of
-                  [] -> model
-                  pins -> case solve (script (failing : pins)) (map fst shown) of
-                    Sat m -> m
-                    _ -> model
+            let numeric = [t | (t, _) <- shown, Just v <- [lookup t model], Just _ <- [rationalValue v]]
+                first = settle model numeric
+                -- Pinning one local can leave another only long values:
+                -- when it does, the other order, and none, are tried,
+                -- and the briefest kept.
+                model' =
+                  if any long (map snd first)
+                    then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle model (reverse numeric), model]])
+                    else first
                 given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
                 -- The values are shown only when they break the goal
                 -- whatever the prover leaves unknown (a quotient, the
@@ -145,16 +149,26 @@ decide st ob = case obGoal ob of
                 breaks = case solve (script ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
                   Unsat -> True
                   _ -> False
-             in Unproven (if breaks then Just (catMaybes [fmap ((,) n) (renderValue v) | (_, n, v) <- given]) else Nothing)
+             in Unproven (if breaks then Just (catMaybes [fmap ((,) n . brief) (renderValue v) | (_, n, v) <- given]) else Nothing)
     where
       failing = "(not " <> goal <> ")"
-      -- Each number of the model that is long to read is pinned, one
-      -- local after the other, to the first shorter one under which
-      -- the goal still fails, if any.
-      pinned model = foldl pin [] [(t, r) | (t, _) <- shown, Just v <- [lookup t model], Just r <- [rationalValue v]]
-      pin pins (t, r) = case [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat (script (failing : pins <> [p]))] of
-        p : _ -> pins <> [p]
-        [] -> pins
+      brief v = if "\"" `T.isPrefixOf` v then v else briefNumber v
+      shownLength v = maybe 0 T.length (renderValue v)
+      long v = shownLength v > 40
+      -- Each number that is long to read is pinned, one local after the
+      -- other, to the first shorter one under which the goal still
+      -- fails, if any; then the values the pins leave.
+      settle fallback order =
+        let pins = foldl pin [] order
+         in case solve (script (failing : pins)) (map fst shown) of
+              Sat m -> m
+              _ -> fallback
+      pin pins t = case solve (script (failing : pins)) [t] of
+        Sat [(_, v)]
+          | Just r <- rationalValue v,
+            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat (script (failing : pins <> [p]))] ->
+              pins <> [p]
+        _ -> pins
       isSat sc = case solve sc [] of
         Sat _ -> True
         _ -> False
@@ -327,6 +341,14 @@ symOf name t = case t of
   TyBool -> SBool <$> boolVar name
   TyArray _ -> (`SArr` Nothing) <$> sizeVar name
   TyNull -> pure SNull
+  -- A record's fields, each a value of its own; a field that may be
+  -- absent is one the prover knows nothing of.
+  TyRecord fs ->
+    SRec
+      <$> sequence
+        [ (,) f <$> if fieldOptional fd then pure (SVar (name <> "." <> f)) else symOf (name <> "." <> f) (fieldType fd)
+        | (f, fd) <- Map.toList fs
+        ]
   _ -> pure (SVar name)
 
 fresh :: M Sym
@@ -522,7 +544,12 @@ tr env c = case coreF c of
       -- A cast is the program's own word that the value is checked
       -- when it runs (15.8).
       CCast {} -> pure ()
-      _ -> obligation env (coreSpan v) what k (d : ePath env) goal
+      -- Each part of an array or a record literal is its own crossing,
+      -- named as the check at run time names it.
+      _ -> forM_ (partsOf [] s k) $ \(path, x, pk) -> do
+        g <- contractGoal env x pk
+        let at = if null path then "" else " at " <> T.dropWhile (== '.') (T.concat path)
+        obligation env (coreSpan v) (what <> at) pk (d : ePath env) g
     know s k
     pure (conj [d, fromMaybe "true" goal], s)
   CHolds v k -> do
@@ -532,6 +559,10 @@ tr env c = case coreF c of
   CLam lam -> do
     lambda env Nothing [] lam
     (,) "true" <$> fresh
+  -- A cast to a number, a string or a boolean gives the value as it is
+  -- when it does not fail (15.8): so does the narrowing of a case arm.
+  CCast v t
+    | t `elem` [TyNumber, TyString, TyBool] -> tr env v
   CIndex IdxArray xs i -> do
     (dx, sx) <- tr env xs
     (di, _) <- tr env i
@@ -582,6 +613,13 @@ binary1 op a b = case op of
       case (na, nb) of
         (Just x, Just y) -> do
           (d, v) <- arith ("(" <> f <> " " <> x <> " " <> y <> ")")
+          -- Whole numbers give a whole number, which Z3 does not find
+          -- through to_int by itself. Not said of a product of two
+          -- unknowns: it makes the non-linear question far harder.
+          let constant t = T.all (`elem` ("0123456789.()-/ " :: String)) t
+          if f /= "*" || constant x || constant y
+            then axiom ("(=> (and (is_int " <> x <> ") (is_int " <> y <> ")) (is_int " <> v <> "))")
+            else pure ()
           pure (d, SNum v)
         _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
     -- Only numbers are ordered here: the order of strings is left
@@ -888,6 +926,16 @@ topValue p n = do
       CCheck _ k _ -> Just k
       _ -> Nothing
 
+-- | The parts of a value a contract is checked on, each with where it
+-- is in the value: the elements of an array literal and the fields of
+-- a record literal, with their own contracts; the value itself for
+-- anything else.
+partsOf :: [Text] -> Sym -> Contract -> [([Text], Sym, Contract)]
+partsOf path s k = case (k, s) of
+  (KArray e, SArr _ (Just es)) -> concat [partsOf (path <> ["[" <> T.pack (show i) <> "]"]) x e | (i, x) <- zip [0 :: Int ..] es]
+  (KRecord fs, SRec vs) -> concat [partsOf (path <> ["." <> f]) v fk | (f, fk) <- fs, Just v <- [lookup f vs]]
+  _ -> [(path, s, k)]
+
 -- | The contract every element of an array is known to satisfy.
 elementOf :: Sym -> M (Maybe Contract)
 elementOf s = case s of
@@ -961,11 +1009,13 @@ contractGoal1 env s k = case k of
 -- | Record a crossing.
 obligation :: Env -> Span -> Text -> Contract -> [Term] -> Maybe Term -> M ()
 obligation env sp what k facts goal = do
-  shown <- fmap concat . forM (eShown env) $ \(x, s) -> case s of
-    SNum t -> pure [(t, x)]
-    SStr t -> pure [(t, x)]
-    SBool t -> pure [(t, x)]
-    _ -> pure []
+  let shownOf x s = case s of
+        SNum t -> [(t, x)]
+        SStr t -> [(t, x)]
+        SBool t -> [(t, x)]
+        SRec fs -> concat [shownOf (x <> "." <> f) v | (f, v) <- fs]
+        _ -> []
+      shown = concat [shownOf x s | (x, s) <- eShown env]
   let ob =
         Obligation
           { obSpan = sp,
