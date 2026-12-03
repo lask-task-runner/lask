@@ -23,6 +23,10 @@ RUN set -eu; \
     install /tmp/stack-$STACK_VERSION-linux-$arch/stack /usr/local/bin/stack; \
     rm -rf /tmp/stack*
 
+# UTF-8 for what GHC and GHCi read and write: without a locale they use
+# ASCII, and a doctest that prints a non-ASCII character stops GHCi.
+ENV LANG=C.UTF-8
+
 # The GHC of stack.yaml's snapshot, installed into the image rather than
 # downloaded by every run.
 ENV STACK_ROOT=/opt/stack

@@ -7,7 +7,7 @@
         },
         "#tools/dev-image/Dockerfile": {
             "kind": "recipe",
-            "tag": "lask/1978c13a44a1a87725691dd6ea4434088139039c6be9129eeaa3bef8f58d4b64"
+            "tag": "lask/7d3488e29ef613e7428a027b2a5647789486b090924da521e92b86900a9b5dc2"
         }
     },
     "lock_version": 1,
