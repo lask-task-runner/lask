@@ -31,6 +31,10 @@ in_block(n: Number): String = do {
 // Strings.
 short(s: String): String = length(s) > 0 && length(s) <= 8 ? named(s) : "?"
 prefixed(s: Name): String = named(s)
+// Interpolated strings: their parts joined, a whole number as its digits.
+joined(s: String): String = length(s) <= 7 ? named("x#{s}") : "?"
+digit(n: Number): String = n >= 0 && n < 10 && floor(n) == n ? named("v#{n}") : "?"
+flag(on: Bool): String = named("#{on}")
 // A literal array, and the same contract checked before.
 ports: Array<Port> = [80, 443]
 again(ps: Array<Port>): Array<Port> = ps
@@ -52,5 +56,9 @@ opaque(s: String): String = serve(to_number(s)) // expect: W-REFINEMENT-UNPROVEN
 twice(x: Pos): Pos = x * 2 - 1 // expect: W-REFINEMENT-UNPROVEN
 // Not proven: a quotient is known only not to divide by zero.
 halved(x: Pos): Pos = x / 2 // expect: W-REFINEMENT-UNPROVEN
+// Not proven: s can be too long.
+long_joined(s: String): String = named("x#{s}") // expect: W-REFINEMENT-UNPROVEN
+// Not proven: the text of a fraction is not known.
+fraction_text(n: Number): String = n > 0 && n < 1 ? named("#{n}") : "?" // expect: W-REFINEMENT-UNPROVEN
 // Not proven: strings are not ordered.
 ordered(s: String): String = s > "" ? named(s) : "?" // expect: W-REFINEMENT-UNPROVEN

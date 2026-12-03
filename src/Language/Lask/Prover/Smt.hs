@@ -10,6 +10,8 @@ module Language.Lask.Prover.Smt
     values,
     renderValue,
     shownNumber,
+    rationalValue,
+    simpler,
   )
 where
 
@@ -103,21 +105,8 @@ renderValue t = case T.unpack t of
   "true" -> Just "true"
   "false" -> Just "false"
   '"' : _ -> T.pack . show <$> smtString (T.drop 1 (T.dropEnd 1 t))
-  _ -> number <$> rational (T.words (T.filter (\ch -> ch /= '(' && ch /= ')') t))
+  _ -> number <$> rationalValue t
   where
-    rational ws = case ws of
-      ["-", rest] -> negate <$> rational [rest]
-      "-" : rest -> negate <$> rational rest
-      ["/", a, b] -> (/) <$> decimal a <*> decimal b
-      [a] -> decimal a
-      _ -> Nothing
-    decimal :: Text -> Maybe Rational
-    decimal a = case T.splitOn "." a of
-      [i] | T.all (`elem` ['0' .. '9']) i, not (T.null i) -> Just (fromInteger (read (T.unpack i)))
-      [i, f]
-        | T.all (`elem` ['0' .. '9']) (i <> f), not (T.null i) ->
-            Just (fromInteger (read (T.unpack (i <> f))) / fromInteger (10 ^ T.length f))
-      _ -> Nothing
     -- A number that does not end is cut to 16 significant digits.
     number :: Rational -> Text
     number r
@@ -134,6 +123,49 @@ renderValue t = case T.unpack t of
       | otherwise = n == 1
     digits :: Integer -> Int
     digits = length . show
+
+-- | A number of a model as a rational: Z3 writes reals as decimals,
+-- negations and quotients of them. Nothing for anything else.
+--
+-- >>> rationalValue "(- (/ 1.0 4.0))"
+-- Just ((-1) % 4)
+-- >>> rationalValue "true"
+-- Nothing
+rationalValue :: Text -> Maybe Rational
+rationalValue t = rational (T.words (T.filter (\ch -> ch /= '(' && ch /= ')') t))
+  where
+    rational ws = case ws of
+      ["-", rest] -> negate <$> rational [rest]
+      "-" : rest -> negate <$> rational rest
+      ["/", a, b] | Just d <- decimal b, d /= 0 -> (/ d) <$> decimal a
+      [a] -> decimal a
+      _ -> Nothing
+    decimal :: Text -> Maybe Rational
+    decimal a = case T.splitOn "." a of
+      [i] | T.all (`elem` ['0' .. '9']) i, not (T.null i) -> Just (fromInteger (read (T.unpack i)))
+      [i, f]
+        | T.all (`elem` ['0' .. '9']) (i <> f), not (T.null i) ->
+            Just (fromInteger (read (T.unpack (i <> f))) / fromInteger (10 ^ T.length f))
+      _ -> Nothing
+
+-- | Shorter numbers to show in place of one a model gives, simplest
+-- first: 0, then the number cut to no decimal place, then to one, and
+-- so on to six, each rounded and then towards either side. None when
+-- the number is short already: no more than two decimal places, and
+-- less than a million.
+--
+-- >>> map shownNumber (simpler (4999 / 10000 - 1 / 10 ^ 30))
+-- ["0","1","0.5","0.4","0.49","0.499","0.4999","0.4998","0.49989","0.499899"]
+-- >>> simpler 1.5
+-- []
+simpler :: Rational -> [Scientific]
+simpler r
+  | short = []
+  | otherwise = map fromRational (filter (/= r) (unique (0 : concat [[cut round k, cut floor k, cut ceiling k] | k <- [0 .. 6 :: Int]])))
+  where
+    short = abs r < 1000000 && denominator (r * 100) == 1
+    cut f k = fromInteger (f (r * 10 ^ k)) / 10 ^ k
+    unique = foldr (\x xs -> x : filter (/= x) xs) []
 
 -- | A number as a message shows it: as the program writes it, and with
 -- an exponent when it is very large or very small.

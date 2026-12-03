@@ -41,6 +41,14 @@ spec = describe "proveDecl" $ do
         r `shouldBe` Broken
       other -> expectationFailure (show other)
 
+  it "shows a number briefly when a brief one breaks it too" $
+    verdictsOf (program "n > 0 ? n * 2 - 1 : 1" "it > 0")
+      `shouldReturn` [Unproven (Just [("n", "0.5")])]
+
+  it "shows no values when what it does not know decides" $
+    verdictsOf (program "n / 2" "it > 0")
+      `shouldReturn` [Unproven Nothing]
+
 -- | What evaluating @f@ at a value gave: its result, its check failing,
 -- or a failure before the check, which never reached it.
 data Outcome = Holds | Broken | Unreached

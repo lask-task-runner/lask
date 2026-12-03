@@ -16,7 +16,7 @@ module Language.Lask.Prover.Z3
 where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (bracket)
+import Control.Exception (bracket, evaluate)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Text (Text)
@@ -97,7 +97,14 @@ solve script terms = unsafePerformIO (solveIO script terms)
 -- naming a directory, each script is also written there with its
 -- answer (doc/development.md).
 solveIO :: Text -> [Text] -> IO Answer
-solveIO script terms = withMVar z3Lock $ \_ -> do
+solveIO script terms = do
+  -- The script and terms are evaluated before the lock is taken: they
+  -- can be made of what another query answered, which takes it too.
+  _ <- evaluate (T.length script + sum (map T.length terms))
+  withMVar z3Lock $ \_ -> solveLocked script terms
+
+solveLocked :: Text -> [Text] -> IO Answer
+solveLocked script terms = do
   answer <- bracket open z3DelContext ask
   tracing <- lookupEnv "LASK_PROVER_TRACE"
   case tracing of

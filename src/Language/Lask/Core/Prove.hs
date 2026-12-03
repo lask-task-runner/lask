@@ -48,8 +48,10 @@ import Language.Lask.Core.AST
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
-import Language.Lask.Prover.Smt (realLit, renderValue, strLit)
+import Language.Lask.Prover.Regex (searchRegex)
+import Language.Lask.Prover.Smt (rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), solve)
+import Language.Lask.Runtime.Value (formatNumber)
 import Language.Lask.Span (Span)
 import Language.Lask.Types (Type (..))
 
@@ -118,13 +120,39 @@ decide :: St -> Obligation -> Verdict
 decide st ob = case obGoal ob of
   Nothing -> Unproven Nothing
   Just goal ->
-    case solve (script [("(not " <> goal <> ")")]) (map fst shown) of
+    case solve (script [failing]) (map fst shown) of
       Unsat -> Proven
       Unknown _ -> Unproven Nothing
       Sat model ->
         case solve (script [goal]) [] of
           Unsat -> Refuted
-          _ -> Unproven (Just (catMaybes [fmap ((,) n) (renderValue v) | (t, n) <- shown, Just v <- [lookup t model]]))
+          _ ->
+            let model' = case pinned model of
+                  [] -> model
+                  pins -> case solve (script (failing : pins)) (map fst shown) of
+                    Sat m -> m
+                    _ -> model
+                given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
+                -- The values are shown only when they break the goal
+                -- whatever the prover leaves unknown (a quotient, the
+                -- text of a number): otherwise the check may hold at
+                -- them after all.
+                breaks = case solve (script ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
+                  Unsat -> True
+                  _ -> False
+             in Unproven (if breaks then Just (catMaybes [fmap ((,) n) (renderValue v) | (_, n, v) <- given]) else Nothing)
+    where
+      failing = "(not " <> goal <> ")"
+      -- Each number of the model that is long to read is pinned, one
+      -- local after the other, to the first shorter one under which
+      -- the goal still fails, if any.
+      pinned model = foldl pin [] [(t, r) | (t, _) <- shown, Just v <- [lookup t model], Just r <- [rationalValue v]]
+      pin pins (t, r) = case [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat (script (failing : pins <> [p]))] of
+        p : _ -> pins <> [p]
+        [] -> pins
+      isSat sc = case solve sc [] of
+        Sat _ -> True
+        _ -> False
   where
     script extra =
       T.unlines $
@@ -428,6 +456,15 @@ tr env c = case coreF c of
   CStrLit s
     | T.all (<= maxChar) s -> pure ("true", SStr (strLit s))
     | otherwise -> (,) "true" . SStr <$> (strVar =<< freshName "_")
+  CStr ps -> do
+    rs <- mapM (interpolated env) ps
+    pure
+      ( conj (map fst rs),
+        SStr $ case map snd rs of
+          [] -> "\"\""
+          [t] -> t
+          ts -> "(str.++ " <> T.unwords ts <> ")"
+      )
   CVar (LocalRef x) -> case Map.lookup x (eLocals env) of
     Just s -> pure ("true", s)
     Nothing -> (,) "true" <$> fresh
@@ -639,8 +676,12 @@ builtin env b args = do
       [] -> "false"
       [t] -> t
       _ -> "(or " <> T.unwords ts <> ")"
-    -- A pattern is a predicate about which nothing is known but that
-    -- the same pattern gives the same answer of the same string.
+    -- A pattern is the language of the strings it matches in, when it
+    -- is read exactly ("Language.Lask.Prover.Regex"); otherwise a
+    -- predicate about which nothing is known but that the same pattern
+    -- gives the same answer of the same string.
+    regex s pat
+      | Just re <- searchRegex pat = asStr s >>= maybe fresh (\t -> pure (SBool ("(str.in_re " <> t <> " " <> re <> ")")))
     regex s pat = do
       known <- gets (Map.lookup pat . sRegex)
       f <- case known of
@@ -652,6 +693,38 @@ builtin env b args = do
           declare f ("(declare-fun " <> f <> " (String) Bool)")
           pure f
       asStr s >>= maybe fresh (\t -> pure (SBool ("(" <> f <> " " <> t <> ")")))
+
+-- | A part of an interpolated string as the string it puts there
+-- (spec 6.6): a string itself, a boolean or null as it is written, a
+-- number as a text that is not empty, and anything else as a string
+-- of which nothing is known.
+interpolated :: Env -> CorePart -> M (Term, Term)
+interpolated env p = case p of
+  CPText t
+    | T.all (<= maxChar) t -> pure ("true", strLit t)
+    | otherwise -> (,) "true" <$> unknownStr
+  CPExpr (Core _ (CNumber n)) -> pure ("true", strLit (formatNumber n))
+  CPExpr e -> do
+    (d, s) <- tr env e
+    (,) d <$> case s of
+      SStr t -> pure t
+      SBool b -> pure ("(ite " <> b <> " \"true\" \"false\")")
+      SNull -> pure "\"null\""
+      SNum n -> do
+        v <- unknownStr
+        axiom ("(>= (str.len " <> v <> ") 1)")
+        axiom (wholeText n v)
+        pure v
+      SCases _ -> asStr s >>= maybe unknownStr pure
+      _ -> unknownStr
+  where
+    unknownStr = strVar =<< freshName "_"
+    -- A whole number is written with its digits alone, and a minus sign
+    -- when it is negative (spec 6.6).
+    wholeText n v =
+      let magnitude = "(to_int (ite (< " <> n <> " 0.0) (- " <> n <> ") " <> n <> "))"
+          digits = "(str.from_int " <> magnitude <> ")"
+       in "(=> (is_int " <> n <> ") (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")))"
 
 -- | A call of a declared function: each refined parameter is a
 -- crossing, and the result satisfies the function's refined result.
