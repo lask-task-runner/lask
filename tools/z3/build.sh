@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build the static library of Z3 that lask links (doc/development.md),
-# at the version lask pins, into .z3/<os> at the root of the repository
-# (.z3/darwin or .z3/linux), where stack.yaml gives it to the linker:
-# one checkout serves the host and a Linux container both. A build
-# already there at this version is kept.
+# at the version lask pins, as .z3/lib/libz3-<os>.a at the root of the
+# repository (libz3-darwin.a or libz3-linux.a), which package.yaml links
+# by that name: one checkout serves the host and a Linux container both,
+# and neither linker sees the other's library. A build already there at
+# this version is kept.
 #
 # Z3 is built from its source release with CMake, Python 3, make and a
 # C++20 compiler with <format> (GCC 13, or a recent Clang). Where there
@@ -21,15 +22,12 @@ cmake_sha256_aarch64=301d5063ab259577c1b57ce5490b1aab9ea5c56dc4c822f73499553dab9
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
-prefix="$root/.z3/$os"
-stamp="$prefix/version"
+prefix="$root/.z3"
+lib="$prefix/lib/libz3-$os.a"
+stamp="$prefix/version-$os"
 
-# Both directories stack.yaml names, so that the linker does not warn of
-# the one this OS does not use.
-mkdir -p "$root/.z3/darwin/lib" "$root/.z3/linux/lib"
-
-if [[ -f "$stamp" && "$(cat "$stamp")" == "$version" && -f "$prefix/lib/libz3.a" ]]; then
-  echo "Z3 $version is already built in $prefix"
+if [[ -f "$stamp" && "$(cat "$stamp")" == "$version" && -f "$lib" ]]; then
+  echo "Z3 $version is already built in $lib"
   exit 0
 fi
 
@@ -91,11 +89,9 @@ jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 "$cmake" --build "$work/build" --target libz3 -j "$jobs"
 
-# The directories stay: in a container, .z3/<os> may be where a mount
-# is, which cannot be removed from inside.
 mkdir -p "$prefix/lib" "$prefix/include"
-rm -f "$stamp" "$prefix"/lib/* "$prefix"/include/*
-cp "$work/build/libz3.a" "$prefix/lib/"
+rm -f "$stamp"
+cp "$work/build/libz3.a" "$lib"
 cp "$work"/src/src/api/z3*.h "$prefix/include/"
 echo "$version" >"$stamp"
-echo "Built Z3 $version into $prefix"
+echo "Built Z3 $version into $lib"

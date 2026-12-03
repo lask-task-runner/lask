@@ -124,8 +124,6 @@ library
   hs-source-dirs:
       src
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
-  extra-libraries:
-      z3
   build-depends:
       aeson >=2.0 && <3
     , aeson-pretty >=0.8 && <1
@@ -175,9 +173,11 @@ library
     buildable: False
   if os(darwin)
     extra-libraries:
+        z3-darwin
         c++
   if !os(darwin)
     extra-libraries:
+        z3-linux
         stdc++
 
 executable lask
