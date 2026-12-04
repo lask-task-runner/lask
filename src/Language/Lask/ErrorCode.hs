@@ -91,6 +91,7 @@ data AdvisoryCode
   | WCliParamShadowed
   | WExportInconsistent
   | WBoundRedundant
+  | WRefinementUnproven
   | WWithinEmpty
   | WWithinRedundant
   | WObsExport
@@ -108,6 +109,7 @@ advisoryText c = case c of
   WCliParamShadowed -> "W-CLI-PARAM-SHADOWED"
   WExportInconsistent -> "W-EXPORT-INCONSISTENT"
   WBoundRedundant -> "W-BOUND-REDUNDANT"
+  WRefinementUnproven -> "W-REFINEMENT-UNPROVEN"
   WWithinEmpty -> "W-WITHIN-EMPTY"
   WWithinRedundant -> "W-WITHIN-REDUNDANT"
 

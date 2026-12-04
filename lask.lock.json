@@ -5,10 +5,9 @@
             "kind": "registry",
             "ref": "golang:1.26.2-alpine3.23"
         },
-        "#haskell:9.10.3": {
-            "digest": "sha256:365e1baa8ddcde41b5187c3b9b4254c876fe397330b494b71cec48922ce99310",
-            "kind": "registry",
-            "ref": "haskell:9.10.3"
+        "#tools/dev-image/Dockerfile": {
+            "kind": "recipe",
+            "tag": "lask/7d3488e29ef613e7428a027b2a5647789486b090924da521e92b86900a9b5dc2"
         }
     },
     "lock_version": 1,

@@ -12,3 +12,4 @@ doc/assets/pv/out/
 
 # Written to the working directory by a binary built with --coverage
 *.tix
+/.z3/

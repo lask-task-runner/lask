@@ -271,6 +271,7 @@ advises c lask = withProject [("main.lask", src)] $ \dir -> do
       WCliParamShadowed -> ("show(--help: Bool = false): Bool = help\n", ["check"])
       WExportInconsistent -> ("export a() = 1\nb() = 2\n", ["check"])
       WBoundRedundant -> ("f<T: orderable + orderable>(x: T): T = x\n", ["check"])
+      WRefinementUnproven -> ("type Pos = Number where it > 0\nhalf(n: Pos): Pos = n - 1\n", ["check"])
       WWithinEmpty -> ("f(): String within { runs: [\"local\"] } & { outbound: false } = \"x\"\n", ["check"])
       WWithinRedundant -> ("f(): String within { outbound: false, inbound: false } & { outbound: false } = \"x\"\n", ["check"])
       -- Nothing listens on the discard port.

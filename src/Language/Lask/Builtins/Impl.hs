@@ -130,8 +130,10 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     | b == 0 -> throwIO (runtimeFailure ERuntimeDivByZero "modulo by zero")
     | otherwise -> num (modS a b)
   ("abs", [VNumber a]) -> num (abs a)
-  ("floor", [VNumber a]) -> num (fromInteger (floor (toRealTo a)))
-  ("ceil", [VNumber a]) -> num (fromInteger (ceiling (toRealTo a)))
+  -- Of the decimal itself, which is exact (spec 15.2): through a double,
+  -- the floor of 2.0000000000000001 would be 2's.
+  ("floor", [VNumber a]) -> num (fromInteger (floor a))
+  ("ceil", [VNumber a]) -> num (fromInteger (ceiling a))
   ("round", [VNumber a]) -> num (fromInteger (round (toRealTo a)))
   ("min", [VNumber a, VNumber b]) -> num (min a b)
   ("max", [VNumber a, VNumber b]) -> num (max a b)

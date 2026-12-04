@@ -393,14 +393,15 @@ checkContractShown secret ctx scope what k v = do
           <> ", which does not satisfy "
           <> (if T.null p then "any member of its type" else "'" <> p <> "'")
 
--- | A value in a refinement failure: its JSON form, cut short.
+-- | A value in a refinement failure: a string as a literal writes it,
+-- anything else as interpolation does, cut short.
 renderRefuted :: Value -> Text
 renderRefuted v
   | T.length t > 60 = T.take 57 t <> "..."
   | otherwise = t
   where
     t = case v of
-      VString s -> T.pack (show (T.unpack s))
+      VString s -> quoteString s
       _ -> stringify v
 
 -- | The first part of a value that breaks a contract: where it is in

@@ -1,0 +1,145 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The prover of refinements (spec 4.7) against evaluation: what it
+-- proves holds of every value tried, and what it refutes of none. The
+-- programs are random functions of one number whose result is refined
+-- by a random predicate.
+module Language.Lask.Core.ProveSpec (spec) where
+
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as T
+import Language.Lask.Core.Prove (Verdict (..), proveDecl)
+import Language.Lask.Elaborate (CoreProgram (..), elaborateProgram)
+import Language.Lask.ErrorCode (ErrorCode (..))
+import Language.Lask.Module.Loader (loadProgramWith)
+import Language.Lask.Module.Resolve (validateProgram)
+import Support.Eval (evalWith)
+import Test.Hspec
+import Test.QuickCheck
+import Test.QuickCheck.Monadic (assert, monadicIO, monitor, run)
+
+spec :: Spec
+spec = describe "proveDecl" $ do
+  it "proves only what holds of every value, and refutes only what holds of none" $
+    withMaxSuccess 150 . property $ \(Program body predicate) -> monadicIO $ do
+      let src = program body predicate
+      verdicts <- run (verdictsOf src)
+      outcomes <- run (mapM (outcome src) samples)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip samples outcomes)))
+      monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
+      assert $ case verdicts of
+        [Proven] -> Broken `notElem` outcomes
+        [Refuted] -> Holds `notElem` outcomes
+        _ -> True
+
+  it "gives values under which an unproven result breaks" $ do
+    verdicts <- verdictsOf (program "n * 2 - 1" "it > 0")
+    case verdicts of
+      [Unproven (Just [("n", v)])] -> do
+        r <- outcome (program "n * 2 - 1" "it > 0") v
+        r `shouldBe` Broken
+      other -> expectationFailure (show other)
+
+  it "shows a number briefly when a brief one breaks it too" $
+    verdictsOf (program "n > 0 ? n * 2 - 1 : 1" "it > 0")
+      `shouldReturn` [Unproven (Just [("n", "0.5")])]
+
+  it "shows no values when what it does not know decides" $
+    verdictsOf (program "n / 2" "it > 0")
+      `shouldReturn` [Unproven Nothing]
+
+-- | What evaluating @f@ at a value gave: its result, its check failing,
+-- or a failure before the check, which never reached it.
+data Outcome = Holds | Broken | Unreached
+  deriving (Show, Eq)
+
+program :: Text -> Text -> Text
+program body predicate =
+  T.unlines
+    [ "type T = Number where " <> predicate,
+      "f(n: Number): T = " <> body
+    ]
+
+verdictsOf :: Text -> IO [Verdict]
+verdictsOf src = do
+  r <- loadProgramWith (\p -> pure (if p == "main.lask" then Right src else Left "not found")) "main.lask"
+  case r of
+    Left ds -> fail (show ds)
+    Right prog -> case validateProgram prog >>= elaborateProgram prog of
+      Left ds -> fail (show ds)
+      Right core -> case Map.lookup ("main.lask", "f") (cpDecls core) of
+        Just cd -> pure (map snd (proveDecl core cd))
+        Nothing -> fail ("f did not elaborate:\n" <> T.unpack src)
+
+outcome :: Text -> Text -> IO Outcome
+outcome src v = do
+  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Number = f(" <> v <> ")\n") "probe"
+  pure $ case r of
+    Right _ -> Holds
+    Left (Just ERuntimeRefinement, _) -> Broken
+    Left _ -> Unreached
+
+-- | The values tried: whole and fractional, around the bounds the
+-- generated literals name, and the least magnitude of a Number, where
+-- arithmetic rounds to zero (spec 4.1).
+samples :: [Text]
+samples =
+  ["0", "1", "2", "3", "7", "100", "65535", "65536", "0.5", "2.5", "1000000"]
+    <> map ("0 - " <>) ["1", "2", "0.5", "7", "100"]
+    <> [tiny, "0 - " <> tiny]
+  where
+    tiny = "0." <> T.replicate 323 "0" <> "5"
+
+-- Generators --------------------------------------------------------------
+
+data Program = Program Text Text
+  deriving (Show)
+
+instance Arbitrary Program where
+  arbitrary = Program <$> sized (expr . min 3) <*> sized (predicateOf . min 2)
+
+literal :: Gen Text
+literal = elements ["0", "1", "2", "3", "0.5", "100", "65535"]
+
+expr :: Int -> Gen Text
+expr 0 = frequency [(3, pure "n"), (1, literal)]
+expr d =
+  frequency
+    [ (2, expr 0),
+      (3, binary <$> elements ["+", "-", "*"] <*> expr (d - 1) <*> expr (d - 1)),
+      (1, binary "/" <$> expr (d - 1) <*> expr (d - 1)),
+      (1, call "floor" <$> sequence [expr (d - 1)]),
+      (1, call "ceil" <$> sequence [expr (d - 1)]),
+      (1, call "abs" <$> sequence [expr (d - 1)]),
+      (1, call <$> elements ["min", "max"] <*> sequence [expr (d - 1), expr (d - 1)]),
+      (1, (\x -> call "clamp" [x, "1", "100"]) <$> expr (d - 1)),
+      (2, conditional <$> comparison (d - 1) <*> expr (d - 1) <*> expr (d - 1))
+    ]
+  where
+    conditional c a b = "(" <> c <> " ? " <> a <> " : " <> b <> ")"
+
+-- | A predicate on @it@: no division, so that a failure of the check
+-- is only ever the predicate not holding.
+predicateOf :: Int -> Gen Text
+predicateOf 0 =
+  oneof
+    [ (\op l -> "it " <> op <> " " <> l) <$> elements [">", ">=", "<", "<=", "==", "!="] <*> literal,
+      pure "floor(it) == it"
+    ]
+predicateOf d =
+  frequency
+    [ (2, predicateOf 0),
+      (1, (\a b -> "(" <> a <> " && " <> b <> ")") <$> predicateOf (d - 1) <*> predicateOf (d - 1)),
+      (1, (\a b -> "(" <> a <> " || " <> b <> ")") <$> predicateOf (d - 1) <*> predicateOf (d - 1)),
+      (1, (\a -> "!(" <> a <> ")") <$> predicateOf (d - 1))
+    ]
+
+comparison :: Int -> Gen Text
+comparison d = (\a op b -> a <> " " <> op <> " " <> b) <$> expr d <*> elements [">", ">=", "<", "<=", "==", "!="] <*> expr d
+
+binary :: Text -> Text -> Text -> Text
+binary op a b = "(" <> a <> " " <> op <> " " <> b <> ")"
+
+call :: Text -> [Text] -> Text
+call f as = f <> "(" <> T.intercalate ", " as <> ")"

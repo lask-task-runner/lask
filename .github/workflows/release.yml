@@ -85,10 +85,31 @@ jobs:
           stack-no-global: true
           stack-version: "latest"
 
+      # Z3, which lask links statically (doc/development.md), built once
+      # per version of the script that pins it.
+      - name: Cache Z3
+        uses: actions/cache@v4
+        with:
+          path: .z3
+          key: ${{ runner.os }}-${{ runner.arch }}-z3-${{ hashFiles('tools/z3/build.sh') }}
+
+      - name: Build Z3
+        shell: bash
+        run: tools/z3/build.sh
+
       - name: Build binary
         shell: bash
         run: |
           stack build --copy-bins --local-bin-path dist/bin
+
+      # Z3 is in the binary, not beside it: a release is one file.
+      - name: Check that Z3 is linked statically
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then deps=$(otool -L dist/bin/lask); else deps=$(ldd dist/bin/lask); fi
+          echo "$deps"
+          if grep -qi z3 <<<"$deps"; then echo "lask links Z3 dynamically" >&2; exit 1; fi
+          ls -l dist/bin/lask
 
       # The packaging is main.lask's `release-package` task, run by the
       # binary just built. It also checks package.yaml's version, which
