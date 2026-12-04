@@ -1,0 +1,1069 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Refinements proven (spec 4.7): where a value crosses into a refined
+-- type — the value of an annotated declaration or binding, the result
+-- of a function, an argument of a call of a declared function — what
+-- the program knows of the value there is put to Z3, with the
+-- predicate, in SMT-LIB 2.
+--
+-- What is known is what holds whenever the crossing is reached: the
+-- branch conditions that lead to it, that what was evaluated before it
+-- did not fail, the predicates of the parameters in scope and of the
+-- results of the functions called, and what arithmetic and the
+-- built-ins of the predicate fragment compute. Anything else is a
+-- value about which nothing is known. Numbers are exact decimals
+-- (4.1), so they are reals, and @/@, which rounds through doubles, is
+-- a function about which nothing is known but that it does not divide
+-- by zero.
+--
+-- A crossing is then one of three:
+--
+-- * proven: the predicate holds whenever it is reached, and nothing is
+--   said;
+-- * refuted: the predicate holds on no way it is reached, which is a
+--   static error, @E-TYPE-REFINEMENT@;
+-- * neither: an advisory, @W-REFINEMENT-UNPROVEN@, with values under
+--   which the predicate fails when Z3 gives some.
+--
+-- The check at run time stays in every case: a proof is what the
+-- checker says, not what the program relies on.
+module Language.Lask.Core.Prove
+  ( proveRefinements,
+    Verdict (..),
+    proveDecl,
+  )
+where
+
+import Control.Monad (forM, forM_)
+import Control.Monad.State.Strict (State, evalState, gets, modify)
+import Data.List (nub)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Maybe (catMaybes, fromMaybe)
+import Data.Scientific (scientific)
+import Data.Text (Text)
+import qualified Data.Text as T
+import Language.Lask.Core.AST
+import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
+import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate)
+import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
+import Language.Lask.Prover.Regex (searchRegex)
+import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
+import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
+import Language.Lask.Runtime.Value (formatNumber)
+import Language.Lask.Span (Span)
+import Language.Lask.Types (Field (..), Type (..))
+
+-- | What became of a crossing.
+data Verdict
+  = Proven
+  | -- | Values of the locals under which the predicate fails, as they
+    -- are shown, when Z3 gives some that break it whatever is not
+    -- known; Nothing otherwise.
+    Unproven (Maybe [(Text, Text)])
+  | -- | Z3 ran out of its bound of work before it could tell.
+    OutOfLimit
+  | Refuted
+  deriving (Show, Eq)
+
+-- | The errors and advisories of every crossing into a refined type in
+-- the program.
+proveRefinements :: CoreProgram -> ([Diagnostic], [Advisory])
+proveRefinements core =
+  let results = concat [proveDecl core cd | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
+   in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results],
+        [Advisory WRefinementUnproven (obSpan ob) (unprovenMessage ob v) | (ob, v) <- results, v /= Proven, v /= Refuted]
+      )
+
+-- | The crossings of one declaration, each with its verdict.
+proveDecl :: CoreProgram -> CoreDecl -> [(Obligation, Verdict)]
+proveDecl core cd =
+  let (obs, st) = evalState ((,) <$> (topDecl >> gets sObligations) <*> gets id) (initial core)
+   in [(ob, decide st ob) | ob <- reverse obs]
+  where
+    topDecl = case coreF (cdCore cd) of
+      CLam lam -> lambda emptyEnv (cdParams cd) [] lam
+      _ -> () <$ tr emptyEnv (cdCore cd)
+
+-- Messages ----------------------------------------------------------------
+
+refutedMessage :: Obligation -> Text
+refutedMessage ob =
+  obWhat ob <> " can never satisfy " <> obPredicates ob <> ": the check at run time fails on every way it is reached"
+
+unprovenMessage :: Obligation -> Verdict -> Text
+unprovenMessage ob verdict =
+  obWhat ob
+    <> " is not shown to satisfy "
+    <> obPredicates ob
+    <> case verdict of
+      OutOfLimit -> " within the limit of the prover"
+      Unproven (Just shown@(_ : _)) -> ": it does not when " <> T.intercalate " and " [n <> " is " <> v | (n, v) <- shown]
+      _ -> ""
+    <> ", so it is left to the check at run time"
+
+-- Obligations -------------------------------------------------------------
+
+-- | A crossing into a refined type: where and what it is, what is
+-- known there, and the check, as a term; Nothing when the check is not
+-- one the prover can state, as that of every element of an array it
+-- knows nothing of.
+data Obligation = Obligation
+  { obSpan :: Span,
+    obWhat :: Text,
+    obPredicates :: Text,
+    obFacts :: [Term],
+    obGoal :: Maybe Term,
+    -- | The locals in scope, as terms and as they are shown.
+    obShown :: [(Term, Text)]
+  }
+
+decide :: St -> Obligation -> Verdict
+decide st ob = case obGoal ob of
+  Nothing -> Unproven Nothing
+  Just goal ->
+    case solve (script Loose [failing]) (map fst shown) of
+      Unsat -> Proven
+      Unknown why
+        | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
+        | otherwise -> Unproven Nothing
+      Sat model ->
+        case solve (script Loose [goal]) [] of
+          Unsat -> Refuted
+          _ ->
+            -- Values found loosely may break the goal only in a range
+            -- of numbers other than the true one, as a product that is
+            -- zero there: then they are looked for exactly, within a
+            -- smaller limit (the comment of 'Bounds').
+            Unproven $ case shownValues Loose solve model of
+              Just vs -> Just vs
+              Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
+                Sat model' -> shownValues Exact solveExactly model'
+                _ -> Nothing
+    where
+      failing = "(not " <> goal <> ")"
+      solveExactly = solveLimited exactLimit
+      -- The values of a model, made brief, when they break the goal
+      -- exactly.
+      shownValues bounds ask model =
+        let numeric = [t | (t, _) <- shown, Just v <- [lookup t model], Just _ <- [rationalValue v]]
+            first = settle bounds ask model numeric
+            -- Pinning one local can leave another only long values:
+            -- when it does, the other order, and none, are tried,
+            -- and the briefest kept.
+            model' =
+              if any long (map snd first)
+                then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle bounds ask model (reverse numeric), model]])
+                else first
+            given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
+            -- The values are shown only when they break the goal
+            -- whatever the prover leaves unknown (a quotient, the
+            -- text of a number): otherwise the check may hold at
+            -- them after all.
+            breaks = case solveExactly (script Exact ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
+              Unsat -> True
+              _ -> False
+         in if breaks then Just (catMaybes [fmap ((,) n . brief) (renderValue v) | (_, n, v) <- given]) else Nothing
+      brief v = if "\"" `T.isPrefixOf` v then v else briefNumber v
+      shownLength v = maybe 0 T.length (renderValue v)
+      long v = shownLength v > 40
+      -- Each number that is long to read is pinned, one local after the
+      -- other, to the first shorter one under which the goal still
+      -- fails, if any; then the values the pins leave.
+      settle bounds ask fallback order =
+        let pins = foldl (pin bounds ask) [] order
+         in case ask (script bounds (failing : pins)) (map fst shown) of
+              Sat m -> m
+              _ -> fallback
+      pin bounds ask pins t = case ask (script bounds (failing : pins)) [t] of
+        Sat [(_, v)]
+          | Just r <- rationalValue v,
+            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat ask (script bounds (failing : pins <> [p]))] ->
+              pins <> [p]
+        _ -> pins
+      isSat ask sc = case ask sc [] of
+        Sat _ -> True
+        _ -> False
+  where
+    script bounds extra =
+      T.unlines $
+        boundsOf bounds
+          <> Map.elems (sDecls st)
+          <> ["(assert " <> a <> ")" | a <- sAxioms st <> obFacts ob <> extra]
+    -- Only the locals the question is about: those its facts and its
+    -- goal name, and those the axioms tie to them.
+    asked = reach (symbols (T.concat (obFacts ob <> maybe [] pure (obGoal ob))))
+    reach known =
+      let more = Set.unions [ss | a <- sAxioms st, let ss = symbols a, not (Set.disjoint ss known)]
+          known' = Set.union known more
+       in if known' == known then known else reach known'
+    shown = [(t, n) | (t, n) <- nub (obShown ob), t `Set.member` asked]
+
+-- | The resource limit of a query with the exact range of a Number,
+-- which looks only for values to show: a tenth of the limit of the
+-- others, since its steps can be far slower (the comment of 'Bounds').
+exactLimit :: Int
+exactLimit = resourceLimit `div` 10
+
+-- | The quoted symbols of a term.
+symbols :: Term -> Set.Set Text
+symbols t = Set.fromList ["|" <> x <> "|" | (i, x) <- zip [0 :: Int ..] (T.splitOn "|" t), odd i]
+
+-- Symbolic values ---------------------------------------------------------
+
+type Term = Text
+
+-- | What the prover knows of a value: a term of its sort, or, for a
+-- value whose sort is not yet known, a name its terms are made from
+-- once it is used at one.
+data Sym
+  = SNum Term
+  | SStr Term
+  | SBool Term
+  | -- | An array: its size, an @Int@, and its elements when it is
+    -- written out.
+    SArr Term (Maybe [Sym])
+  | SRec [(Text, Sym)]
+  | SNull
+  | SVar Text
+  | -- | A value that is one of several, each under its guard: the
+    -- branches of a conditional. The guards exclude each other and
+    -- cover every case. What is computed of such a value is computed
+    -- of each, so that Z3 sees no conditional inside arithmetic, which
+    -- it decides far worse (@floor@ of one, above all).
+    SCases [(Term, Sym)]
+
+-- | The alternatives of a value, each under its guard.
+alternatives :: Sym -> [(Term, Sym)]
+alternatives s = case s of
+  SCases cs -> cs
+  _ -> [("true", s)]
+
+-- | A value of alternatives, nested ones flattened.
+cases :: [(Term, Sym)] -> Sym
+cases cs = case [(conj [g, g'], s') | (g, s) <- cs, (g', s') <- alternatives s] of
+  [("true", s)] -> s
+  flat -> SCases flat
+
+-- | Compute of each alternative of a value. The result of each is
+-- under its guard, and so is the condition under which it does not
+-- fail.
+each :: Sym -> (Sym -> M (Term, Sym)) -> M (Term, Sym)
+each s f = case s of
+  SCases cs -> do
+    rs <- forM cs $ \(g, x) -> (,) g <$> f x
+    pure (conj [implies g d | (g, (d, _)) <- rs], cases [(g, v) | (g, (_, v)) <- rs])
+  _ -> f s
+
+-- | Compute of each pair of alternatives of two values, while there are
+-- few enough of them.
+each2 :: Sym -> Sym -> (Sym -> Sym -> M (Term, Sym)) -> M (Term, Sym)
+each2 a b f
+  | length (alternatives a) * length (alternatives b) > 16 = f a b
+  | otherwise = each a (\x -> each b (f x))
+
+data Env = Env
+  { eLocals :: Map Text Sym,
+    -- | What holds wherever the expression is evaluated.
+    ePath :: [Term],
+    -- | The locals as they are shown, innermost first.
+    eShown :: [(Text, Sym)]
+  }
+
+emptyEnv :: Env
+emptyEnv = Env Map.empty [] []
+
+data St = St
+  { sCore :: CoreProgram,
+    sDecls :: Map Text Text,
+    sAxioms :: [Term],
+    sNext :: Int,
+    sObligations :: [Obligation],
+    sRegex :: Map Text Text,
+    -- | The contracts each value of unknown sort is known to satisfy.
+    sKnown :: Map Text [Contract],
+    -- | The top-level values met, and those being met.
+    sTops :: Map (FilePath, Text) Sym,
+    -- | Each arithmetic result: when it is below the least magnitude,
+    -- and the exact result it is otherwise.
+    sFlushed :: Map Term (Term, Term)
+  }
+
+initial :: CoreProgram -> St
+initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty
+
+type M = State St
+
+declare :: Text -> Text -> M ()
+declare name line = modify (\s -> s {sDecls = Map.insert name line (sDecls s)})
+
+axiom :: Term -> M ()
+axiom t = modify (\s -> s {sAxioms = sAxioms s <> [t]})
+
+freshName :: Text -> M Text
+freshName hint = do
+  n <- gets sNext
+  modify (\s -> s {sNext = n + 1})
+  pure (hint <> "#" <> T.pack (show n))
+
+-- | A symbol, quoted, of a name and a sort's suffix.
+sym :: Text -> Text -> Term
+sym name suffix = "|" <> T.filter (/= '|') name <> "!" <> suffix <> "|"
+
+-- | The number a name stands for: a real within the range of Number
+-- (4.1), and either zero or not below the least magnitude.
+numVar :: Text -> M Term
+numVar name = do
+  let v = sym name "n"
+  known <- gets (Map.member v . sDecls)
+  if known
+    then pure v
+    else do
+      declare v ("(declare-fun " <> v <> " () Real)")
+      axiom (inDomain v)
+      pure v
+
+strVar :: Text -> M Term
+strVar name = do
+  let v = sym name "s"
+  declare v ("(declare-fun " <> v <> " () String)")
+  pure v
+
+boolVar :: Text -> M Term
+boolVar name = do
+  let v = sym name "b"
+  declare v ("(declare-fun " <> v <> " () Bool)")
+  pure v
+
+sizeVar :: Text -> M Term
+sizeVar name = do
+  let v = sym name "len"
+  known <- gets (Map.member v . sDecls)
+  if known
+    then pure v
+    else do
+      declare v ("(declare-fun " <> v <> " () Int)")
+      axiom ("(>= " <> v <> " 0)")
+      pure v
+
+-- | A value about which nothing is known but its type.
+freshOf :: Text -> Type -> M Sym
+freshOf hint t = do
+  name <- freshName hint
+  symOf name t
+
+-- | The symbolic value a name stands for, by its type.
+symOf :: Text -> Type -> M Sym
+symOf name t = case t of
+  TyNumber -> SNum <$> numVar name
+  TyString -> SStr <$> strVar name
+  TyBool -> SBool <$> boolVar name
+  TyArray _ -> (`SArr` Nothing) <$> sizeVar name
+  TyNull -> pure SNull
+  -- A record's fields, each a value of its own; a field that may be
+  -- absent is one the prover knows nothing of.
+  TyRecord fs ->
+    SRec
+      <$> sequence
+        [ (,) f <$> if fieldOptional fd then pure (SVar (name <> "." <> f)) else symOf (name <> "." <> f) (fieldType fd)
+        | (f, fd) <- Map.toList fs
+        ]
+  _ -> pure (SVar name)
+
+fresh :: M Sym
+fresh = SVar <$> freshName "_"
+
+asNum :: Sym -> M (Maybe Term)
+asNum s = case s of
+  SNum t -> pure (Just t)
+  SCases cs -> collapse asNum cs
+  SVar k -> Just <$> numVar k
+  _ -> pure Nothing
+
+asStr :: Sym -> M (Maybe Term)
+asStr s = case s of
+  SStr t -> pure (Just t)
+  SCases cs -> collapse asStr cs
+  SVar k -> Just <$> strVar k
+  _ -> pure Nothing
+
+asBool :: Sym -> M (Maybe Term)
+asBool s = case s of
+  SBool t -> pure (Just t)
+  SCases cs -> collapse asBool cs
+  SVar k -> Just <$> boolVar k
+  _ -> pure Nothing
+
+asSize :: Sym -> M (Maybe Term)
+asSize s = case s of
+  SArr n _ -> pure (Just n)
+  SCases cs -> collapse asSize cs
+  SVar k -> Just <$> sizeVar ("size of " <> k)
+  _ -> pure Nothing
+
+-- | The term of a value of alternatives: a conditional, when each is of
+-- the sort.
+collapse :: (Sym -> M (Maybe Term)) -> [(Term, Sym)] -> M (Maybe Term)
+collapse as' cs = do
+  ts <- mapM (as' . snd) cs
+  pure $ case reverse (zip (map fst cs) ts) of
+    (_, Just lastT) : rest -> foldl (\acc (g, t) -> ite g <$> t <*> acc) (Just lastT) rest
+    _ -> Nothing
+
+-- | A boolean, made up when the value is not one the prover knows.
+boolOf :: Sym -> M Term
+boolOf s = asBool s >>= maybe (boolVar =<< freshName "_") pure
+
+-- Terms -------------------------------------------------------------------
+
+conj :: [Term] -> Term
+conj ts = case filter (/= "true") ts of
+  [] -> "true"
+  [t] -> t
+  ts' -> "(and " <> T.unwords ts' <> ")"
+
+implies :: Term -> Term -> Term
+implies a b
+  | b == "true" = "true"
+  | a == "true" = b
+  | otherwise = "(=> " <> a <> " " <> b <> ")"
+
+notT :: Term -> Term
+notT t = "(not " <> t <> ")"
+
+ite :: Term -> Term -> Term -> Term
+ite c a b = "(ite " <> c <> " " <> a <> " " <> b <> ")"
+
+-- | The largest magnitude of a Number, and the least nonzero one (4.1),
+-- as constants that a script states ('Bounds').
+maxNum, minNum :: Term
+maxNum = "num.max"
+minNum = "num.tiny"
+
+-- | How a script states the range of a Number. Exactly, Z3 works with
+-- numbers of hundreds of digits, and one step of its work, which the
+-- resource limit counts, can take a thousand times as long as another:
+-- a query of a floor of a product took minutes within the limit. Loose,
+-- it is known only that the largest magnitude is above @1e15@ and the
+-- least below @1e-15@, which the true ones are: what holds of every
+-- range of those holds of the true one, so that a proof or a refutation
+-- made loosely stands, and values that break a goal loosely are shown
+-- only when they break it exactly.
+data Bounds = Loose | Exact
+
+boundsOf :: Bounds -> [Term]
+boundsOf b =
+  ["(declare-fun " <> maxNum <> " () Real)", "(declare-fun " <> minNum <> " () Real)"]
+    <> case b of
+      Exact ->
+        [ "(assert (= " <> maxNum <> " " <> realLit 1.7976931348623157e308 <> "))",
+          "(assert (= " <> minNum <> " " <> realLit (scientific 5 (-324)) <> "))"
+        ]
+      Loose ->
+        [ "(assert (> " <> maxNum <> " " <> realLit 1e15 <> "))",
+          "(assert (and (> " <> minNum <> " 0.0) (< " <> minNum <> " " <> realLit 1e-15 <> ")))"
+        ]
+
+inDomain :: Term -> Term
+inDomain v =
+  conj
+    [ "(<= " <> v <> " " <> maxNum <> ")",
+      "(>= " <> v <> " (- " <> maxNum <> "))",
+      "(or (= " <> v <> " 0.0) (>= " <> v <> " " <> minNum <> ") (<= " <> v <> " (- " <> minNum <> ")))"
+    ]
+
+inRange :: Term -> Term
+inRange v = conj ["(<= " <> v <> " " <> maxNum <> ")", "(>= " <> v <> " (- " <> maxNum <> "))"]
+
+-- | An arithmetic result: a number beyond the range fails, and one below
+-- the least magnitude is zero (4.1). Names stand for the exact result
+-- and the number, so that terms do not grow with each operation.
+arith :: Term -> M (Term, Term)
+arith exact = do
+  name <- freshName "_"
+  let raw = sym name "raw"
+      v = sym name "n"
+  declare raw ("(declare-fun " <> raw <> " () Real)")
+  declare v ("(declare-fun " <> v <> " () Real)")
+  axiom ("(= " <> raw <> " " <> exact <> ")")
+  let tiny = "(and (< " <> raw <> " " <> minNum <> ") (> " <> raw <> " (- " <> minNum <> ")))"
+  axiom ("(= " <> v <> " (ite " <> tiny <> " 0.0 " <> raw <> "))")
+  modify (\s -> s {sFlushed = Map.insert v (tiny, raw) (sFlushed s)})
+  pure (inRange raw, v)
+
+-- | The floor of a number. Of an arithmetic result, it is taken of the
+-- exact result, under the condition that it is not zeroed, since Z3
+-- decides a floor of a conditional far worse than a conditional of
+-- floors.
+floorOf :: Term -> M Term
+floorOf t = do
+  flushed <- gets (Map.lookup t . sFlushed)
+  named $ case flushed of
+    Just (tiny, raw) -> "(ite " <> tiny <> " 0.0 (to_real (to_int " <> raw <> ")))"
+    Nothing -> "(to_real (to_int " <> t <> "))"
+
+-- | A number a term computes that does not fail, named.
+named :: Term -> M Term
+named t = do
+  name <- freshName "_"
+  let v = sym name "n"
+  declare v ("(declare-fun " <> v <> " () Real)")
+  axiom ("(= " <> v <> " " <> t <> ")")
+  pure v
+
+-- | The largest character Z3's strings hold.
+maxChar :: Char
+maxChar = toEnum 0x2FFFF
+
+-- Translation -------------------------------------------------------------
+
+-- | What evaluating an expression gives where an environment holds:
+-- the condition under which it does not fail, and its value.
+tr :: Env -> Core -> M (Term, Sym)
+tr env c = case coreF c of
+  CNull -> pure ("true", SNull)
+  CBool b -> pure ("true", SBool (if b then "true" else "false"))
+  CNumber n -> pure ("true", SNum (realLit n))
+  CStrLit s
+    | T.all (<= maxChar) s -> pure ("true", SStr (strLit s))
+    | otherwise -> (,) "true" . SStr <$> (strVar =<< freshName "_")
+  CStr ps -> do
+    rs <- mapM (interpolated env) ps
+    pure
+      ( conj (map fst rs),
+        SStr $ case map snd rs of
+          [] -> "\"\""
+          [t] -> t
+          ts -> "(str.++ " <> T.unwords ts <> ")"
+      )
+  CVar (LocalRef x) -> case Map.lookup x (eLocals env) of
+    Just s -> pure ("true", s)
+    Nothing -> (,) "true" <$> fresh
+  CVar (TopRef p n) -> (,) "true" <$> topValue p n
+  CArray es -> do
+    rs <- mapM (tr env) es
+    pure (conj (map fst rs), SArr (T.pack (show (length es))) (Just (map snd rs)))
+  CRecordLit fs -> do
+    rs <- mapM (tr env . snd) fs
+    pure (conj (map fst rs), SRec (zip (map fst fs) (map snd rs)))
+  CDot r f -> do
+    (d, s) <- tr env r
+    case s of
+      SRec fs | Just v <- lookup f fs -> pure (d, v)
+      SVar k -> pure (d, SVar (k <> "." <> f))
+      _ -> (,) d <$> fresh
+  CIf cond t e -> do
+    (dc, sc) <- tr env cond
+    b <- boolOf sc
+    (dt, st) <- tr (assume [dc, b] env) t
+    (de, se) <- tr (assume [dc, notT b] env) e
+    v <- merge b st se
+    pure (conj [dc, ite b dt de], v)
+  CAnd a b -> do
+    (da, sa) <- tr env a
+    ba <- boolOf sa
+    (db, sb) <- tr (assume [da, ba] env) b
+    bb <- boolOf sb
+    pure (conj [da, implies ba db], SBool ("(and " <> ba <> " " <> bb <> ")"))
+  COr a b -> do
+    (da, sa) <- tr env a
+    ba <- boolOf sa
+    (db, sb) <- tr (assume [da, notT ba] env) b
+    bb <- boolOf sb
+    pure (conj [da, implies (notT ba) db], SBool ("(or " <> ba <> " " <> bb <> ")"))
+  CNot a -> do
+    (d, s) <- tr env a
+    b <- boolOf s
+    pure (d, SBool (notT b))
+  CBin op a b -> do
+    (da, sa) <- tr env a
+    (db, sb) <- tr env b
+    (d, v) <- binary op sa sb
+    pure (conj [da, db, d], v)
+  CDo stmts -> block env stmts
+  CCheck v k what -> do
+    (d, s) <- tr env v
+    goal <- contractGoal env s k
+    case coreF v of
+      -- A cast is the program's own word that the value is checked
+      -- when it runs (15.8).
+      CCast {} -> pure ()
+      -- Each part of an array or a record literal is its own crossing,
+      -- named as the check at run time names it.
+      _ -> forM_ (partsOf [] s k) $ \(path, x, pk) -> do
+        g <- contractGoal env x pk
+        let at = if null path then "" else " at " <> T.dropWhile (== '.') (T.concat path)
+        obligation env (coreSpan v) (what <> at) pk (d : ePath env) g
+    know s k
+    pure (conj [d, fromMaybe "true" goal], s)
+  CHolds v k -> do
+    (d, s) <- tr env v
+    goal <- contractGoal env s k
+    maybe ((,) d <$> fresh) (\g -> pure (d, SBool g)) goal
+  CLam lam -> do
+    lambda env Nothing [] lam
+    (,) "true" <$> fresh
+  -- A cast to a number, a string or a boolean gives the value as it is
+  -- when it does not fail (15.8): so does the narrowing of a case arm.
+  CCast v t
+    | t `elem` [TyNumber, TyString, TyBool] -> tr env v
+  CIndex IdxArray xs i -> do
+    (dx, sx) <- tr env xs
+    (di, _) <- tr env i
+    v <- fresh
+    elementOf sx >>= maybe (pure ()) (assumeOf env v)
+    pure (conj [dx, di], v)
+  CApp (Core _ (CVar (BuiltinRef b))) pos [] -> builtin env b pos
+  CApp (Core _ (CVar (TopRef p n))) pos kws -> call env (coreSpan c) p n pos kws
+  _ -> do
+    mapM_ (tr env) (coreChildren c)
+    (,) "true" <$> fresh
+
+assume :: [Term] -> Env -> Env
+assume ts env = env {ePath = ePath env <> filter (/= "true") ts}
+
+-- | The value of a branch: one term when both branches are of the
+-- same sort.
+merge :: Term -> Sym -> Sym -> M Sym
+merge b x y = pure (cases [(b, x), (notT b, y)])
+
+binary :: PrimOp -> Sym -> Sym -> M (Term, Sym)
+binary op a0 b0 = each2 a0 b0 (binary1 op)
+
+binary1 :: PrimOp -> Sym -> Sym -> M (Term, Sym)
+binary1 op a b = case op of
+  PAdd -> numeric "+"
+  PSub -> numeric "-"
+  PMul -> numeric "*"
+  PDiv -> do
+    na <- asNum a
+    nb <- asNum b
+    case (na, nb) of
+      (Just x, Just y) -> do
+        declare "ldiv" "(declare-fun ldiv (Real Real) Real)"
+        v <- named ("(ldiv " <> x <> " " <> y <> ")")
+        pure ("(not (= " <> y <> " 0.0))", SNum v)
+      _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
+  PEq -> (,) "true" <$> (SBool <$> equal a b)
+  PNe -> (,) "true" <$> (SBool . notT <$> equal a b)
+  PLt -> order "<"
+  PLe -> order "<="
+  PGt -> order ">"
+  PGe -> order ">="
+  where
+    numeric f = do
+      na <- asNum a
+      nb <- asNum b
+      case (na, nb) of
+        (Just x, Just y) -> do
+          (d, v) <- arith ("(" <> f <> " " <> x <> " " <> y <> ")")
+          -- Whole numbers give a whole number, which Z3 does not find
+          -- through to_int by itself.
+          axiom ("(=> (and (is_int " <> x <> ") (is_int " <> y <> ")) (is_int " <> v <> "))")
+          pure (d, SNum v)
+        _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
+    -- Only numbers are ordered here: the order of strings is left
+    -- unknown.
+    order f = case (a, b) of
+      (SStr _, _) -> unknownBool
+      (_, SStr _) -> unknownBool
+      _ -> do
+        na <- asNum a
+        nb <- asNum b
+        case (na, nb) of
+          (Just x, Just y) -> pure ("true", SBool ("(" <> f <> " " <> x <> " " <> y <> ")"))
+          _ -> unknownBool
+    unknownBool = (,) "true" . SBool <$> (boolVar =<< freshName "_")
+
+-- | Whether two values are equal, as @==@ compares them.
+equal :: Sym -> Sym -> M Term
+equal a0 b0 = case (a0, b0) of
+  (SCases _, _) -> split
+  (_, SCases _) -> split
+  _ -> equal1 a0 b0
+  where
+    split = do
+      (_, v) <- each2 a0 b0 (\x y -> (,) "true" . SBool <$> equal1 x y)
+      boolOf v
+
+equal1 :: Sym -> Sym -> M Term
+equal1 a b = case (a, b) of
+  (SNum x, _) -> with asNum x b
+  (_, SNum y) -> with asNum y a
+  (SStr x, _) -> with asStr x b
+  (_, SStr y) -> with asStr y a
+  (SBool x, _) -> with asBool x b
+  (_, SBool y) -> with asBool y a
+  (SNull, SNull) -> pure "true"
+  _ -> boolVar =<< freshName "_"
+  where
+    with as' x other = do
+      o <- as' other
+      case (o, other) of
+        (Just y, _) -> pure ("(= " <> x <> " " <> y <> ")")
+        (Nothing, SNull) -> pure "false"
+        _ -> boolVar =<< freshName "_"
+
+-- | A call of a built-in: those of the predicate fragment computed, and
+-- every other one a value about which nothing is known.
+builtin :: Env -> Text -> [Core] -> M (Term, Sym)
+builtin env b args = do
+  rs <- case args of
+    -- The function given an iteration over an array is called with its
+    -- elements: one whose elements satisfy a contract gives them it.
+    [xs, Core _ (CLam lam)]
+      | b `elem` ["map", "filter", "for_each", "sort_by", "find", "any", "flat_map"] -> do
+          (dx, sx) <- tr env xs
+          k <- elementOf sx
+          lambda env Nothing [k] lam
+          v <- fresh
+          pure [(dx, sx), ("true", v)]
+    [xs, z, Core _ (CLam lam)]
+      | b == "reduce" -> do
+          (dx, sx) <- tr env xs
+          rz <- tr env z
+          k <- elementOf sx
+          lambda env Nothing [Nothing, k] lam
+          v <- fresh
+          pure [(dx, sx), rz, ("true", v)]
+    _ -> mapM (tr env) args
+  let d = conj (map fst rs)
+      vs = map snd rs
+  case (b, vs) of
+    -- It never returns: what comes after it is reached only when it is
+    -- not evaluated.
+    ("fail", _) -> pure ("false", SNull)
+    ("add", [x, y]) -> withArgs d (binary PAdd x y)
+    ("sub", [x, y]) -> withArgs d (binary PSub x y)
+    ("mul", [x, y]) -> withArgs d (binary PMul x y)
+    ("div", [x, y]) -> withArgs d (binary PDiv x y)
+    ("abs", [x]) -> withArgs d $ each x $ \y -> numeric1 y $ \t -> pure ("true", cases [("(< " <> t <> " 0.0)", SNum ("(- " <> t <> ")")), ("(>= " <> t <> " 0.0)", SNum t)])
+    ("ceil", [x]) -> withArgs d $ each x $ \y -> numeric1 y $ \t -> (,) "true" . SNum <$> named ("(- (to_real (to_int (- " <> t <> "))))")
+    ("min", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> pure ("true", cases [("(<= " <> t <> " " <> u <> ")", SNum t), ("(> " <> t <> " " <> u <> ")", SNum u)])
+    ("max", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> pure ("true", cases [("(>= " <> t <> " " <> u <> ")", SNum t), ("(< " <> t <> " " <> u <> ")", SNum u)])
+    ("clamp", [x, lo, hi]) -> do
+      ns <- mapM asNum [x, lo, hi]
+      case ns of
+        [Just t, Just l, Just h] ->
+          withArgs d . pure $
+            ( "(<= " <> l <> " " <> h <> ")",
+              cases
+                [ ("(< " <> t <> " " <> l <> ")", SNum l),
+                  ("(and (>= " <> t <> " " <> l <> ") (> " <> t <> " " <> h <> "))", SNum h),
+                  ("(and (>= " <> t <> " " <> l <> ") (<= " <> t <> " " <> h <> "))", SNum t)
+                ]
+            )
+        _ -> (,) d <$> fresh
+    _ -> (,) d <$> fragment vs
+  where
+    withArgs d act = do
+      (d', v) <- act
+      pure (conj [d, d'], v)
+    numeric1 x f = asNum x >>= maybe ((,) "true" <$> fresh) f
+    numeric2 x y f = do
+      mx <- asNum x
+      my <- asNum y
+      case (mx, my) of
+        (Just t, Just u) -> f t u
+        _ -> (,) "true" <$> fresh
+    fragment vs = case (b, vs, args) of
+      ("length", [s], _) -> one s $ \x -> asStr x >>= maybe fresh (\t -> SNum <$> named ("(to_real (str.len " <> t <> "))"))
+      ("size", [xs], _) -> one xs $ \x -> asSize x >>= maybe fresh (\n -> SNum <$> named ("(to_real " <> n <> ")"))
+      ("is_empty", [xs], _) -> one xs $ \x -> asSize x >>= maybe fresh (\n -> pure (SBool ("(= " <> n <> " 0)")))
+      ("floor", [x], _) -> one x $ \y -> asNum y >>= maybe fresh (fmap SNum . floorOf)
+      ("contains", [s, t], _) -> do
+        ms <- asStr s
+        mt <- asStr t
+        case (ms, mt) of
+          (Just x, Just y) -> pure (SBool ("(str.contains " <> x <> " " <> y <> ")"))
+          _ -> fresh
+      ("contains_array", [SArr _ (Just es), x], _) -> SBool . disj <$> mapM (equal x) es
+      ("regex_test", [s], _ : Core _ (CStrLit pat) : _) -> regex s pat
+      ("regex_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex s pat
+      _ -> fresh
+    one x f = snd <$> each x (fmap ((,) "true") . f)
+    disj ts = case ts of
+      [] -> "false"
+      [t] -> t
+      _ -> "(or " <> T.unwords ts <> ")"
+    -- A pattern is the language of the strings it matches in, when it
+    -- is read exactly ("Language.Lask.Prover.Regex"); otherwise a
+    -- predicate about which nothing is known but that the same pattern
+    -- gives the same answer of the same string.
+    regex s pat
+      | Just re <- searchRegex pat = asStr s >>= maybe fresh (\t -> pure (SBool ("(str.in_re " <> t <> " " <> re <> ")")))
+    regex s pat = do
+      known <- gets (Map.lookup pat . sRegex)
+      f <- case known of
+        Just f -> pure f
+        Nothing -> do
+          n <- gets (Map.size . sRegex)
+          let f = "|regex " <> T.pack (show n) <> "|"
+          modify (\st -> st {sRegex = Map.insert pat f (sRegex st)})
+          declare f ("(declare-fun " <> f <> " (String) Bool)")
+          pure f
+      asStr s >>= maybe fresh (\t -> pure (SBool ("(" <> f <> " " <> t <> ")")))
+
+-- | A part of an interpolated string as the string it puts there
+-- (spec 6.6): a string itself, a boolean or null as it is written, a
+-- number as a text that is not empty, and anything else as a string
+-- of which nothing is known.
+interpolated :: Env -> CorePart -> M (Term, Term)
+interpolated env p = case p of
+  CPText t
+    | T.all (<= maxChar) t -> pure ("true", strLit t)
+    | otherwise -> (,) "true" <$> unknownStr
+  CPExpr (Core _ (CNumber n)) -> pure ("true", strLit (formatNumber n))
+  CPExpr e -> do
+    (d, s) <- tr env e
+    (,) d <$> case s of
+      SStr t -> pure t
+      SBool b -> pure ("(ite " <> b <> " \"true\" \"false\")")
+      SNull -> pure "\"null\""
+      SNum n -> do
+        v <- unknownStr
+        axiom ("(>= (str.len " <> v <> ") 1)")
+        axiom (wholeText n v)
+        pure v
+      SCases _ -> asStr s >>= maybe unknownStr pure
+      _ -> unknownStr
+  where
+    unknownStr = strVar =<< freshName "_"
+    -- A whole number is written with its digits alone, and a minus sign
+    -- when it is negative (spec 6.6).
+    wholeText n v =
+      let magnitude = "(to_int (ite (< " <> n <> " 0.0) (- " <> n <> ") " <> n <> "))"
+          digits = "(str.from_int " <> magnitude <> ")"
+          -- Stated as well as a language: Z3 does not derive it from
+          -- str.from_int against a regular expression.
+          digitsRe = "(re.+ (re.range \"0\" \"9\"))"
+          shape = "(ite (< " <> n <> " 0.0) (str.in_re " <> v <> " (re.++ (str.to_re \"-\") " <> digitsRe <> ")) (str.in_re " <> v <> " " <> digitsRe <> "))"
+       in "(=> (is_int " <> n <> ") (and (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")) " <> shape <> "))"
+
+-- | A call of a declared function: each refined parameter is a
+-- crossing, and the result satisfies the function's refined result.
+call :: Env -> Span -> FilePath -> Text -> [Core] -> [(Text, Core)] -> M (Term, Sym)
+call env callSpan p n pos kws = do
+  rp <- mapM (tr env) pos
+  rk <- mapM (\(k, a) -> (,) k <$> tr env a) kws
+  let d = conj (map fst rp <> map (fst . snd) rk)
+  callee <- gets (Map.lookup (p, n) . cpDecls . sCore)
+  case callee of
+    Just cd
+      | CLam lam <- coreF (cdCore cd) -> do
+          let given = zip (lamPositional lam) (map snd rp) <> [(k, s) | (k, (_, s)) <- rk]
+              typeOf x = lookup x (paramTypes (cdParams cd) lam)
+          -- What a parameter left to its default is given.
+          defaults <- forM [(x, dc) | (x, Just dc) <- lamKeywords lam, x `notElem` map fst given] $ \(x, dc) -> do
+            (_, s) <- tr env {eLocals = Map.fromList given} dc
+            pure (x, s)
+          others <- forM [x | x <- lamPositional lam <> map fst (lamKeywords lam), x `notElem` map fst (given <> defaults)] $ \x ->
+            (,) x <$> freshOf x (fromMaybe TyAny (typeOf x))
+          let params = given <> defaults <> others
+              penv = env {eLocals = Map.fromList params}
+          forM_ (lamChecks lam) $ \pc ->
+            case lookup (pcName pc) params of
+              Just s -> do
+                goal <- contractGoal penv s (pcContract pc)
+                let sp = maybe callSpan coreSpan (argOf lam pc)
+                obligation env sp ("parameter '" <> pcName pc <> "' of " <> lamName lam) (pcContract pc) (d : ePath env) goal
+              Nothing -> pure ()
+          r <- case cdType cd of
+            TyFun _ rt -> freshOf ("result of " <> n) rt
+            _ -> fresh
+          held <- case coreF (lamBody lam) of
+            CCheck _ k _ -> do
+              g <- contractGoal penv r k
+              know r k
+              pure (fromMaybe "true" g)
+            _ -> pure "true"
+          pure (conj [d, held], r)
+    _ -> (,) d <$> fresh
+  where
+    argOf lam pc = case lookup (pcName pc) (zip (lamPositional lam) pos) of
+      Just a -> Just a
+      Nothing -> lookup (pcName pc) kws
+
+-- | The types of a function's parameters.
+paramTypes :: Maybe StaticParams -> Lam -> [(Text, Type)]
+paramTypes sps lam = case sps of
+  Just s -> spPositional s <> spKeywords s
+  Nothing -> case lamType lam of
+    TyFun ts _ -> zip (lamPositional lam) ts
+    _ -> []
+
+-- | A lambda: its body, where its parameters satisfy their contracts.
+-- | A lambda, with what is known of its positional parameters by the
+-- call it is given to: an element of an array whose elements satisfy a
+-- contract satisfies it.
+lambda :: Env -> Maybe StaticParams -> [Maybe Contract] -> Lam -> M ()
+lambda env sps hints lam = do
+  let types = paramTypes sps lam
+  params <- forM (lamPositional lam <> map fst (lamKeywords lam)) $ \x -> do
+    name <- freshName x
+    s <- symOf name (fromMaybe TyAny (lookup x types))
+    pure (x, s)
+  variadic <- forM (lamVariadic lam) $ \x -> do
+    name <- freshName x
+    s <- symOf name (TyArray TyAny)
+    pure (x, s)
+  forM_ (zip (map snd params) hints) $ \(s, h) -> maybe (pure ()) (assumeOf env s) h
+  let locals = Map.union (Map.fromList (params <> maybe [] pure variadic)) (eLocals env)
+      env0 = env {eLocals = locals, eShown = reverse params <> eShown env}
+  facts <- forM (lamChecks lam) $ \pc ->
+    case lookup (pcName pc) params of
+      Just s -> do
+        know s (pcContract pc)
+        contractGoal env0 s (pcContract pc)
+      Nothing -> pure Nothing
+  let env' = assume (catMaybes facts) env0
+  forM_ [dc | (_, Just dc) <- lamKeywords lam] (tr env')
+  () <$ tr env' (lamBody lam)
+
+-- | A block: each statement evaluated where the ones before it did not
+-- fail.
+block :: Env -> [CoreStmt] -> M (Term, Sym)
+block env stmts = case stmts of
+  [] -> pure ("true", SNull)
+  [CSExpr e] -> tr env e
+  CSExpr e : rest -> do
+    (d, _) <- tr env e
+    (d', v) <- block (assume [d] env) rest
+    pure (conj [d, implies d d'], v)
+  CSBind x e : rest -> do
+    (d, s) <- tr env e
+    let env' = (assume [d] env) {eLocals = Map.insert x s (eLocals env), eShown = (x, s) : eShown env}
+    (d', v) <- block env' rest
+    pure (conj [d, implies d d'], v)
+
+-- | A top-level value: what is known of it where it is declared, once.
+topValue :: FilePath -> Text -> M Sym
+topValue p n = do
+  met <- gets (Map.lookup (p, n) . sTops)
+  case met of
+    Just s -> pure s
+    Nothing -> do
+      cd <- gets (Map.lookup (p, n) . cpDecls . sCore)
+      case cd of
+        Just d
+          | Just k <- checkedContract (cdCore d) -> do
+              s <- freshOf n (cdType d)
+              modify (\st -> st {sTops = Map.insert (p, n) s (sTops st)})
+              g <- contractGoal emptyEnv s k
+              know s k
+              maybe (pure ()) axiom g
+              pure s
+          | CNumber x <- coreF (cdCore d) -> pure (SNum (realLit x))
+          | CStrLit x <- coreF (cdCore d), T.all (<= maxChar) x -> pure (SStr (strLit x))
+          | CBool b <- coreF (cdCore d) -> pure (SBool (if b then "true" else "false"))
+          | otherwise -> do
+              s <- freshOf n (cdType d)
+              modify (\st -> st {sTops = Map.insert (p, n) s (sTops st)})
+              pure s
+        Nothing -> fresh
+  where
+    checkedContract c = case coreF c of
+      CCheck _ k _ -> Just k
+      _ -> Nothing
+
+-- | The parts of a value a contract is checked on, each with where it
+-- is in the value: the elements of an array literal and the fields of
+-- a record literal, with their own contracts; the value itself for
+-- anything else.
+partsOf :: [Text] -> Sym -> Contract -> [([Text], Sym, Contract)]
+partsOf path s k = case (k, s) of
+  (KArray e, SArr _ (Just es)) -> concat [partsOf (path <> ["[" <> T.pack (show i) <> "]"]) x e | (i, x) <- zip [0 :: Int ..] es]
+  (KRecord fs, SRec vs) -> concat [partsOf (path <> ["." <> f]) v fk | (f, fk) <- fs, Just v <- [lookup f vs]]
+  _ -> [(path, s, k)]
+
+-- | The contract every element of an array is known to satisfy.
+elementOf :: Sym -> M (Maybe Contract)
+elementOf s = case s of
+  SArr n _ -> do
+    ks <- gets (fromMaybe [] . Map.lookup n . sKnown)
+    pure (case [e | KArray e <- ks] of
+      e : _ -> Just e
+      [] -> Nothing)
+  _ -> pure Nothing
+
+-- | Take a contract as holding of a value.
+assumeOf :: Env -> Sym -> Contract -> M ()
+assumeOf env s k = do
+  g <- contractGoal env s k
+  know s k
+  maybe (pure ()) axiom g
+
+-- | Record that a value of unknown sort satisfies a contract.
+know :: Sym -> Contract -> M ()
+know s k = case s of
+  SVar v -> modify (\st -> st {sKnown = Map.insertWith (<>) v [k] (sKnown st)})
+  SArr n _ | "|" `T.isPrefixOf` n -> modify (\st -> st {sKnown = Map.insertWith (<>) n [k] (sKnown st)})
+  _ -> pure ()
+
+-- | That a value satisfies a contract: that each predicate is evaluated
+-- without failing, and holds. Nothing when it is not one the prover
+-- can state.
+contractGoal :: Env -> Sym -> Contract -> M (Maybe Term)
+contractGoal env s k = do
+  knownK <- case s of
+    SVar v -> gets (fromMaybe [] . Map.lookup v . sKnown)
+    SArr n _ -> gets (fromMaybe [] . Map.lookup n . sKnown)
+    _ -> pure []
+  if k `elem` knownK
+    then pure (Just "true")
+    else case s of
+      SCases cs -> do
+        gs <- forM cs $ \(g, x) -> fmap (implies g) <$> contractGoal env x k
+        pure (conj <$> sequence gs)
+      _ -> contractGoal1 env s k
+
+-- | 'contractGoal' of a value that is not one of alternatives.
+contractGoal1 :: Env -> Sym -> Contract -> M (Maybe Term)
+contractGoal1 env s k = case k of
+  KWhere _ predicate inner -> do
+    (d, v) <- tr env {eLocals = Map.insert "it" s (eLocals env)} predicate
+    b <- asBool v
+    rest <- maybe (pure (Just "true")) (contractGoal env s) inner
+    pure $ case b of
+      Just bt -> (\r -> conj [d, bt, r]) <$> rest
+      Nothing -> Nothing
+  KArray e -> case s of
+    SArr _ (Just es) -> fmap conj . sequence <$> mapM (\x -> contractGoal env x e) es
+    _ -> pure Nothing
+  KRecord fs -> case s of
+    SRec vs -> fmap conj . sequence <$> sequence [contractGoal env v fk | (f, fk) <- fs, Just v <- [lookup f vs]]
+    _ -> pure Nothing
+  KUnion ms -> case [mk | (t, mk) <- ms, memberOf t] of
+    [mk] -> maybe (pure (Just "true")) (contractGoal env s) mk
+    _ -> pure Nothing
+  KMap _ -> pure Nothing
+  where
+    memberOf t = case (t, s) of
+      (TyNumber, SNum _) -> True
+      (TyString, SStr _) -> True
+      (TyBool, SBool _) -> True
+      (TyNull, SNull) -> True
+      (TyArray _, SArr _ _) -> True
+      _ -> False
+
+-- | Record a crossing.
+obligation :: Env -> Span -> Text -> Contract -> [Term] -> Maybe Term -> M ()
+obligation env sp what k facts goal = do
+  let shownOf x s = case s of
+        SNum t -> [(t, x)]
+        SStr t -> [(t, x)]
+        SBool t -> [(t, x)]
+        SRec fs -> concat [shownOf (x <> "." <> f) v | (f, v) <- fs]
+        _ -> []
+      shown = concat [shownOf x s | (x, s) <- eShown env]
+  let ob =
+        Obligation
+          { obSpan = sp,
+            obWhat = what,
+            obPredicates = T.intercalate " and " ["'" <> p <> "'" | p <- nub (contractPredicates k)],
+            obFacts = filter (/= "true") facts,
+            obGoal = goal,
+            obShown = shown
+          }
+  modify (\st -> st {sObligations = ob : sObligations st})

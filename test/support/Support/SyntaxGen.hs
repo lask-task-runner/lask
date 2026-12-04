@@ -120,9 +120,9 @@ genTopDecl :: Int -> Gen (Decl, Bool)
 genTopDecl d = do
   f <-
     frequency
-      [ (4, DValueW <$> elements lowerNames <*> genSecrecy <*> maybeOf (genType d) <*> frequency [(4, pure Nothing), (1, Just <$> genAccess d)] <*> genExpr d),
+      [ (4, DValueW <$> elements lowerNames <*> genSecrecy <*> maybeOf (genAnnotType d) <*> frequency [(4, pure Nothing), (1, Just <$> genAccess d)] <*> genExpr d),
         (4, genFunction),
-        (2, DTypeAlias <$> elements upperNames <*> genTypeParams d <*> genType d),
+        (2, DTypeAlias <$> elements upperNames <*> genTypeParams d <*> genAnnotType d),
         (1, DImportNamed <$> listOf1' genImportSpec <*> elements paths),
         (1, DImportNamespace <$> elements namespaces <*> elements paths),
         (1, DExportFrom <$> listOf1' genImportSpec <*> elements paths),
@@ -142,7 +142,7 @@ genTopDecl d = do
         <$> elements lowerNames
         <*> genTypeParams d
         <*> genParams d
-        <*> maybeOf (genType d)
+        <*> maybeOf (genAnnotType d)
         <*> maybeOf (genAccess d)
         <*> genExpr d
     genWords = map sp <$> listOf1' (elements commandWords)
@@ -185,6 +185,30 @@ genAccessBraces d = AccessSpec NoSpan <$> listOf' ((,) <$> (sp <$> elements lowe
 genType :: Int -> Gen SType
 genType d = frequency [(5, genSingleType d), (1, ty . SUnion <$> vectorOf' 2 3 (genSingleType (d - 1)))]
 
+-- | The outermost type of an annotation or of a type alias, which may
+-- carry a refinement (spec 4.7).
+genAnnotType :: Int -> Gen SType
+genAnnotType d = frequency [(4, genType d), (1, ty <$> (SRefined <$> genType d <*> genPredicate d))]
+
+-- | A predicate: an expression of the kind a refinement is written
+-- with, which ends where the type it refines does.
+genPredicate :: Int -> Gen Expr
+genPredicate d
+  | d <= 0 = leaf
+  | otherwise =
+      frequency
+        [ (3, leaf),
+          (3, ex <$> (EBin <$> elements binaryOps <*> sub <*> sub)),
+          (1, ex . ENot <$> sub),
+          (1, ex . ENeg <$> sub),
+          (1, ex <$> (ECall <$> (ex . EVar <$> elements lowerNames) <*> listOf' (Arg NoSpan . APos <$> sub))),
+          (1, ex . EArray <$> listOf' sub),
+          (1, ex <$> (ECond <$> sub <*> sub <*> sub))
+        ]
+  where
+    sub = genPredicate (d - 1)
+    leaf = frequency [(3, pure (ex (EVar "it"))), (1, ex . ENumber <$> genNumber), (2, genLeaf)]
+
 genSingleType :: Int -> Gen SType
 genSingleType d = frequency [(3, genHeadType d), (1, genQualified)]
   where
@@ -224,9 +248,9 @@ genTypeParams d = frequency [(3, pure []), (1, listOf1' param)]
 -- parameters (spec 6.1).
 genParams :: Int -> Gen [Param]
 genParams d = do
-  pos <- listOf' (PPositional <$> elements lowerNames <*> genSecrecy <*> maybeOf (genType (d - 1)))
+  pos <- listOf' (PPositional <$> elements lowerNames <*> genSecrecy <*> maybeOf (genAnnotType (d - 1)))
   var <- maybeOf (PVariadic <$> elements lowerNames <*> maybeOf (ty . SArray <$> genType (d - 1)))
-  kws <- listOf' (PKeyword <$> elements lowerNames <*> genSecrecy <*> maybeOf (genType (d - 1)) <*> maybeOf (genExpr (d - 1)))
+  kws <- listOf' (PKeyword <$> elements lowerNames <*> genSecrecy <*> maybeOf (genAnnotType (d - 1)) <*> maybeOf (genExpr (d - 1)))
   pure (map (Param NoSpan) (pos <> maybe [] pure var <> kws))
 
 -- Expressions ------------------------------------------------------------------
@@ -335,8 +359,8 @@ genBlock d = Block NoSpan <$> listOf' (Stmt NoSpan <$> one)
   where
     one =
       oneof
-        [ SBind <$> elements lowerNames <*> genSecrecy <*> maybeOf (genType d) <*> genExpr d,
-          SFunDecl <$> elements lowerNames <*> genTypeParams d <*> genParams d <*> maybeOf (genType d) <*> genExpr d,
+        [ SBind <$> elements lowerNames <*> genSecrecy <*> maybeOf (genAnnotType d) <*> genExpr d,
+          SFunDecl <$> elements lowerNames <*> genTypeParams d <*> genParams d <*> maybeOf (genAnnotType d) <*> genExpr d,
           SExpr <$> genExpr d
         ]
 
@@ -452,6 +476,7 @@ shrinkType (SType _ f) = ty <$> ([SAny | f /= SAny] <> structural)
       SNamed q n as -> [SNamed Nothing n as | isJust q] <> [SNamed q n as' | as' <- shrinkList shrinkType as]
       -- A union of one member is that member, and no member is a union.
       SUnion ts -> map stypeF ts <> [SUnion ts' | ts' <- shrinkList shrinkSingle ts, length ts' >= 2]
+      SRefined t e -> stypeF t : ([SRefined t' e | t' <- shrinkType t] <> [SRefined t e' | e' <- shrinkExpr e])
       _ -> []
 
 shrinkSingle :: SType -> [SType]
@@ -650,6 +675,7 @@ typ (SType _ f) = case f of
   SFunction ps r -> "Function<" <> commas (map typ (ps <> [r])) <> ">"
   SNamed q n as -> maybe "" (<> ".") q <> n <> (if null as then "" else "<" <> commas (map typ as) <> ">")
   SUnion ts -> T.intercalate " | " (map typ ts)
+  SRefined t e -> typ t <> " where " <> expr Inline 0 False e
 
 -- | A key as an identifier where it is one, quoted otherwise.
 key :: Text -> Text

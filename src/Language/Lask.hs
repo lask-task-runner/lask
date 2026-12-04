@@ -25,6 +25,8 @@ import Language.Lask.Deps.File (defaultDepsFileName)
 import Language.Lask.Deps.Lock (defaultLockFileName)
 import Language.Lask.Confirm (validateConfirm)
 import Language.Lask.Core.Access (checkWithin, secretAdvisories, withinAdvisories, withinConstraints)
+import Language.Lask.Core.Prove (proveRefinements)
+import Language.Lask.Core.Refine (refinementDiagnostics)
 import Data.List (isPrefixOf, sortOn)
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, diagSpan, settleDiagnostics)
 import Language.Lask.Elaborate (CoreProgram (..), Elaborated, elaborateModules, elaborateRecovering, elaborateRecoveringFrom)
@@ -123,12 +125,24 @@ checkResolved constrained elaborate prog nameDs scopes =
       withinDs
         | constrained && null (nameDs <> typeDs <> specDs) = checkWithin cons core
         | otherwise = []
+      -- A constant that breaks the refinement it is held to (spec 4.7)
+      -- is found in the declarations that elaborated, as an error
+      -- independent of those of the others (14.3).
+      refineDs = refinementDiagnostics core
+      -- Every crossing into a refined type is put to the prover (spec
+      -- 4.7) once the program elaborated: one it refutes is an error,
+      -- unless a constant already broke it there, and one it does not
+      -- prove is advised on.
+      (refutedDs, unproven)
+        | null (nameDs <> typeDs <> specDs) = proveRefinements core
+        | otherwise = ([], [])
+      proveDs = [d | d <- refutedDs, diagSpan d `notElem` map diagSpan refineDs]
       -- Where secrets are given is advised on whether or not a
       -- constraint covers them (spec 10.11).
       advised
-        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisories core <> withinAdvisories cons <> declarationAdvisories prog)}
+        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisories core <> withinAdvisories cons <> declarationAdvisories prog <> unproven)}
         | otherwise = core
-   in (settleDiagnostics (nameDs <> typeDs <> specDs <> withinDs), scopes, advised)
+   in (settleDiagnostics (nameDs <> typeDs <> specDs <> refineDs <> proveDs <> withinDs), scopes, advised)
 
 -- | What the declarations of the program say that no check of their
 -- types sees (spec 14.2): an @\@param@ of a documentation comment that

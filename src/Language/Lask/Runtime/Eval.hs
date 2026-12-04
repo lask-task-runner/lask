@@ -22,6 +22,7 @@ import Control.Monad (foldM, when)
 import Data.Time.Clock (getCurrentTime)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
+import Data.Maybe (isNothing)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -35,7 +36,7 @@ import Language.Lask.Core.AST
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.Events
-import Language.Lask.Runtime.Secrets (maskSecretsJson)
+import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (functionRefJson)
 import Language.Lask.Span (Position (..), Span (..))
@@ -291,6 +292,13 @@ evalNode ctx scope (Core sp f) = case f of
   CIsType c ty -> do
     v <- evalCore ctx scope c
     pure (VBool (matchesType ty v))
+  CCheck c k what -> at $ do
+    v <- evalCore ctx scope c
+    checkContract ctx scope what k v
+    pure v
+  CHolds c k -> do
+    v <- evalCore ctx scope c
+    VBool . isNothing <$> violation ctx scope k v
   where
     evalKv (n, c) = (,) n <$> evalCore ctx scope c
     -- A failure out of this expression is at it, unless it is at an
@@ -332,6 +340,14 @@ applyValue ctx fv pos kw = case fv of
         )
         scope2
         (lamKeywords lam)
+    -- Every parameter is bound, defaults included, before a refined
+    -- one is checked, so a predicate may read those declared before
+    -- it (spec 4.7, 8.3).
+    sequence_
+      [ checkContractShown (pcSecret pc) inner scope3 ("parameter '" <> pcName pc <> "' of " <> shownName lam) (pcContract pc) v
+      | pc <- lamChecks lam,
+        Just v <- [Map.lookup (pcName pc) scope3]
+      ]
     evalCore inner scope3 (lamBody lam)
   VBuiltin name -> do
     case rtSteps ctx of
@@ -345,6 +361,83 @@ applyValue ctx fv pos kw = case fv of
   other ->
     throwIO . runtimeFailure ERuntimeAccess $
       "cannot call a value of type " <> typeNameOf other
+
+-- | A function as a message names it: an anonymous one by what made
+-- it.
+shownName :: Lam -> Text
+shownName lam = case T.stripPrefix "<" (lamName lam) of
+  Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
+  Nothing -> lamName lam
+
+-- | Check a value against a contract (spec 4.7): nothing when it
+-- satisfies it, and otherwise the failure @E-RUNTIME-REFINEMENT@,
+-- naming the predicate, the value, masked (12.8), and what was checked.
+checkContract :: RtCtx -> Scope -> Text -> Contract -> Value -> IO ()
+checkContract = checkContractShown False
+
+-- | 'checkContract', for a value that is a secret (6.10) when the flag
+-- is set: a parameter marked @!!@ is registered only by its body, so
+-- its value is not shown at all.
+checkContractShown :: Bool -> RtCtx -> Scope -> Text -> Contract -> Value -> IO ()
+checkContractShown secret ctx scope what k v = do
+  r <- violation ctx scope k v
+  case r of
+    Nothing -> pure ()
+    Just (path, p, bad) -> do
+      shown <- if secret then pure "<secret>" else maskSecrets (renderRefuted bad)
+      throwIO . runtimeFailure ERuntimeRefinement $
+        what
+          <> (if null path then "" else " at " <> T.dropWhile (== '.') (T.concat [if "[" `T.isPrefixOf` c then c else "." <> c | c <- path]))
+          <> " is "
+          <> shown
+          <> ", which does not satisfy "
+          <> (if T.null p then "any member of its type" else "'" <> p <> "'")
+
+-- | A value in a refinement failure: a string as a literal writes it,
+-- anything else as interpolation does, cut short.
+renderRefuted :: Value -> Text
+renderRefuted v
+  | T.length t > 60 = T.take 57 t <> "..."
+  | otherwise = t
+  where
+    t = case v of
+      VString s -> quoteString s
+      _ -> stringify v
+
+-- | The first part of a value that breaks a contract: where it is in
+-- the value, the predicate it breaks, and the part itself. A
+-- predicate is evaluated in the scope it was written in, with @it@
+-- the value (spec 4.7). A part of a shape the contract does not
+-- describe, which only a value of another type can be, is not checked
+-- here: what checks the type says so.
+violation :: RtCtx -> Scope -> Contract -> Value -> IO (Maybe ([Text], Text, Value))
+violation ctx scope = go []
+  where
+    go path k v = case (k, v) of
+      (KWhere p c inner, _) -> do
+        r <- maybe (pure Nothing) (\i -> go path i v) inner
+        case r of
+          Just bad -> pure (Just bad)
+          Nothing -> do
+            b <- evalCore ctx (Map.insert "it" v scope) c
+            pure $ case b of
+              VBool True -> Nothing
+              _ -> Just (path, p, v)
+      (KArray e, VArray xs) -> firstOf [(path <> [T.pack ("[" <> show i <> "]")], e, x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
+      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KMap e, VRecord m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KRecord fs, VRecord m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KUnion ms, _) -> do
+        let candidates = [c | (t, c) <- ms, matchesType t v]
+        rs <- mapM (maybe (pure Nothing) (\c -> go path c v)) candidates
+        pure $ case (candidates, rs) of
+          (_, _) | any isNothing rs && not (null rs) -> Nothing
+          (_, Just bad : _) -> Just bad
+          _ -> Just (path, "", v)
+      _ -> pure Nothing
+    firstOf [] = pure Nothing
+    firstOf ((p, e, x) : rest) = go p e x >>= maybe (firstOf rest) (pure . Just)
 
 -- | Call-boundary instrumentation (spec 12.3, 12.5): emit
 -- CallEvent\/ReturnEvent\/FailEvent for declared functions and push a

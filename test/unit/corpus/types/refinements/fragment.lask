@@ -1,0 +1,21 @@
+// A predicate is written in a fragment (4.7): literals, it, the
+// parameters declared before it, arithmetic, comparison, logic, ? :,
+// and a few built-ins.
+limit = 10
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Name = String where length(it) > 0 && !contains(it, " ")
+type Env = String where contains_array(["dev", "prod"], it)
+type Slug = String where regex_test(it, "^[a-z-]+$")
+type Small = Array<Number> where size(it) < 3 ? true : false
+
+within_range(lo: Number, hi: Number where it >= lo, --step: Number where it > 0 && it <= hi - lo = 1): Number = step
+
+top(x: Number where it > limit): Number = x // expect: E-TYPE-REFINEMENT
+later(x: Number where it > y, y: Number): Number = x // expect: E-TYPE-REFINEMENT
+called(x: Number where abs(it) > 0): Number = x // expect: E-TYPE-REFINEMENT
+piped(x: Number where (it |> floor) == it): Number = x // expect: E-TYPE-REFINEMENT
+interpolated(x: String where it != "#{1}"): String = x // expect: E-TYPE-REFINEMENT
+pattern(p: String, x: String where regex_test(it, p)): String = x // expect: E-TYPE-REFINEMENT
+listed(xs: Array<String>, x: String where contains_array(xs, it)): String = x // expect: E-TYPE-REFINEMENT
+lambda(x: Number where (\(y) -> y)(it) > 0): Number = x // expect: E-TYPE-REFINEMENT
+type Alias = Number where it > limit // expect: E-TYPE-REFINEMENT

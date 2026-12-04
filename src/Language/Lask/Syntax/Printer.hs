@@ -575,6 +575,12 @@ typeParams tps = do
 -- | A type on one line, or as written when the source spreads it over
 -- several or puts a comment in it.
 ty :: SType -> P Doc
+-- A refinement (spec 4.7): its type, and its predicate as an
+-- expression is printed.
+ty (SType _ (SRefined t e)) = do
+  dt <- ty t
+  de <- expr e
+  pure (dt <> " where " <> de)
 ty t = do
   let a = startOf (stypeSpan t)
       b = endOf (stypeSpan t)
@@ -606,6 +612,9 @@ tyText (SType _ f) = case f of
       pure (k <> (if opt then "?" else "") <> ": " <> tt)
     pure ("Record<" <> T.intercalate ", " xs <> ">")
   SUnion ts -> T.intercalate " | " <$> mapM tyText ts
+  -- Only the outermost type of an annotation is refined, which 'ty'
+  -- prints; anywhere else it is kept as written.
+  SRefined t e -> srcText (startOf (stypeSpan t)) (endOf (exprSpan e))
   where
     generic n ts = (\xs -> n <> "<" <> T.intercalate ", " xs <> ">") <$> mapM tyText ts
 

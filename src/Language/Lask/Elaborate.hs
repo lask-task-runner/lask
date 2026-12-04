@@ -25,6 +25,7 @@ module Language.Lask.Elaborate
     elaborateModules,
     elaborateRecoveringFrom,
     specName,
+    declContract,
     isTemplate,
   )
 where
@@ -53,7 +54,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Lexer.Token (CmdStream (..), Op (..), Spanned (..))
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..), collapseDots)
 import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), ValueTarget (..), namespaceMember)
-import Language.Lask.Span (Position (..), Span (..))
+import Language.Lask.Span (Position (..), Span (..), spanText)
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.CommandWords (Analysis (..), CommandWord (..), commandWords, validCommandName)
 import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleCommand (..), readShell)
@@ -172,7 +173,10 @@ data HoverInfo = HoverInfo
     hiDecl :: Maybe Key,
     -- | The builtin it refers to, when it refers to one: builtins
     -- have no declaration to take documentation from.
-    hiBuiltin :: Maybe Text
+    hiBuiltin :: Maybe Text,
+    -- | What the refinement of its type asks of it (spec 4.7), when
+    -- it is refined.
+    hiContract :: Maybe Contract
   }
   deriving (Show, Eq)
 
@@ -359,6 +363,11 @@ data St = St
     -- | Elaborated alias bodies, with the type parameters the alias
     -- binds (spec 4.2); a reference substitutes its arguments in.
     stAliases :: Map Key ([(Text, Maybe Bound)], Type),
+    -- | The contract of each type alias that elaborated (spec 4.7),
+    -- with its parameters standing for themselves.
+    stAliasContracts :: Map Key (Maybe Contract),
+    -- | The contracts of the refined locals in scope, for hover.
+    stLocalContracts :: Map Text Contract,
     stActive :: Set Key,
     stHover :: [HoverInfo],
     stCommandUses :: [CommandUse],
@@ -476,12 +485,24 @@ renderEnvCore c = case coreF c of
 -- | Record a resolved name occurrence for hover (editor tooling).
 recordVar :: Span -> Text -> Type -> Maybe Key -> TC ()
 recordVar sp n t d =
-  unlessQuiet $ modify (\s -> s {stHover = HoverInfo sp n t d Nothing : stHover s})
+  unlessQuiet $ do
+    -- What a refined binding's contract says of it (spec 4.7).
+    k <- case d of
+      Nothing -> gets (Map.lookup n . stLocalContracts)
+      Just key -> gets (maybe Nothing declContract . Map.lookup key . stDecls)
+    modify (\s -> s {stHover = HoverInfo sp n t d Nothing k : stHover s})
 
 -- | Record a reference to the builtin @bn@ for hover.
 recordBuiltin :: Span -> Text -> Type -> Text -> TC ()
 recordBuiltin sp n t bn =
-  unlessQuiet $ modify (\s -> s {stHover = HoverInfo sp n t Nothing (Just bn) : stHover s})
+  unlessQuiet $ modify (\s -> s {stHover = HoverInfo sp n t Nothing (Just bn) Nothing : stHover s})
+
+-- | The contract of a value declaration whose type is refined (spec
+-- 4.7): what its value is checked against.
+declContract :: CoreDecl -> Maybe Contract
+declContract cd = case coreF (cdCore cd) of
+  CCheck _ k _ -> Just k
+  _ -> Nothing
 
 -- | Local value bindings with their types.
 type Locals = Map Text Type
@@ -664,6 +685,8 @@ initialSt (failedDecls, failedAliases, failedWords) =
   St
     { stDecls = Map.empty,
       stAliases = Map.empty,
+      stAliasContracts = Map.empty,
+      stLocalContracts = Map.empty,
       stActive = Set.empty,
       stHover = [],
       stCommandUses = [],
@@ -893,6 +916,7 @@ sTypeNames (SType _ f) = case f of
   SNamed Nothing n as -> n : concatMap sTypeNames as
   SNamed (Just _) _ as -> concatMap sTypeNames as
   SUnion ts -> concatMap sTypeNames ts
+  SRefined t _ -> sTypeNames t
   _ -> []
 
 -- | Header type from annotations only (recursion support).
@@ -1101,6 +1125,10 @@ elabDecl ctx0 path (Decl sp f) = case f of
       -- info (callable with keyword arguments, spec 7.5), and its type
       -- parameters, as a function declaration does (6.1).
       ELambda tps ps rt body -> do
+        case ann of
+          Just (SType tsp (SRefined _ _)) ->
+            () <$ abort (diag ETypeRefinement tsp "a function value is not refined: refine its parameters and its result")
+          _ -> pure ()
         vs <- typeVarsOf ctx path tps
         -- The annotation's result type is the body's expected type.
         let expectedRet = case annTy of
@@ -1121,7 +1149,10 @@ elabDecl ctx0 path (Decl sp f) = case f of
         when (ty == TyVoid) $
           abort (diag ETypeIllformed sp "a Void value cannot be bound at top level")
         core' <- applySecrecy sp name sec ty core
-        pure (CoreDecl path name [] ty core' Nothing Map.empty)
+        -- Checked once it has its value, which a secret has registered
+        -- already, so that a failure masks it (spec 4.7, 12.8).
+        k <- maybe (pure Nothing) (contractOf ctx path Map.empty) ann
+        pure (CoreDecl path name [] ty (checked k ("the value of '" <> name <> "'") core') Nothing Map.empty)
   _ -> abort (diag ENameUndefined sp "internal: not a value declaration")
 
 -- Secret bindings (spec 6.10) ---------------------------------------------------
@@ -1225,6 +1256,9 @@ typeFromS ctx path st = do
         aliasType ctx path sp q n argTys
       SUnion (u : us) -> mkUnion <$> go u <*> mapM go us
       SUnion [] -> pure TyAny -- unreachable: the parser builds at least two
+      -- A refinement is the type it refines (spec 4.7); its predicate
+      -- is the contract 'contractOf' reads.
+      SRefined t _ -> go t
 
 aliasType :: Ctx -> FilePath -> Span -> Maybe Text -> Text -> [Type] -> TC Type
 aliasType ctx path sp qualifier n args = do
@@ -1311,10 +1345,15 @@ tryAliasBody ctx key@(defPath, defName) = do
           (tps, rhs) <- aliasRhs
           r <- recoverTC $ do
             vs <- typeVarsOf ctx defPath tps
-            (,) vs <$> typeFromS (withTypeVars vs ctx) defPath rhs
+            let ctx' = withTypeVars vs ctx
+            t <- typeFromS ctx' defPath rhs
+            -- Its predicates are checked once, where it is declared,
+            -- whether or not a type refers to it (spec 4.7).
+            k <- loud (contractIn ctx' defPath Map.empty (Map.fromList [(v, (TyVar v, Nothing)) | (v, _) <- vs]) rhs)
+            pure ((vs, t), k)
           case r of
-            Right pb -> do
-              modify (\s -> s {stAliases = Map.insert key pb (stAliases s)})
+            Right (pb, k) -> do
+              modify (\s -> s {stAliases = Map.insert key pb (stAliases s), stAliasContracts = Map.insert key k (stAliasContracts s)})
               pure (Just pb)
             Left f -> do
               recordFailure f
@@ -1327,6 +1366,199 @@ tryAliasBody ctx key@(defPath, defName) = do
           | (r : _) <- [(tps, t) | Decl _ (DTypeAlias a tps t) <- moduleDecls (lmModule lm), a == defName] ->
               pure r
         _ -> missingDecl ctx ("type alias " <> defName)
+
+-- Refinement types (spec 4.7) ----------------------------------------------------
+
+-- | The contract of the outermost type of an annotation: the predicate
+-- written on it, if any, and the predicates its parts take from the
+-- refined aliases they name. @scope@ is what a predicate written here
+-- reads besides @it@: the parameters declared before it.
+contractOf :: Ctx -> FilePath -> Locals -> SType -> TC (Maybe Contract)
+contractOf ctx path scope = contractIn ctx path scope Map.empty
+
+-- | 'contractOf' of the body of an alias, where each of its parameters
+-- stands for the type its reference gives it, with that type's
+-- contract.
+contractIn :: Ctx -> FilePath -> Locals -> Map Text (Type, Maybe Contract) -> SType -> TC (Maybe Contract)
+contractIn ctx path scope params = go
+  where
+    go (SType _ f) = case f of
+      SRefined t e -> do
+        inner <- go t
+        base <- typeOfS t
+        c <- elabPredicate ctx path scope base e
+        pure (Just (KWhere (predicateText ctx path e) c inner))
+      SArray t -> fmap KArray <$> go t
+      SMap t -> fmap KMap <$> go t
+      SRecord fs -> do
+        ks <- sequence [fmap ((,) k) <$> go t | (Spanned _ k, _, t) <- fs]
+        pure $ case catMaybes ks of
+          [] -> Nothing
+          kts -> Just (KRecord kts)
+      SUnion ts -> do
+        ms <- forM ts $ \t -> do
+          k <- go t
+          case k of
+            -- A union is never a member of a union (4.2).
+            Just (KUnion inner) -> pure inner
+            _ -> (\ty -> [(m, k) | m <- unionMembers ty]) <$> typeOfS t
+        let members = concat ms
+        pure (if all (isNothing . snd) members then Nothing else Just (KUnion members))
+      SNamed Nothing n []
+        | Just (_, k) <- Map.lookup n params -> pure k
+        | n `Set.member` ctxTypeVars ctx || isInferVar n -> pure Nothing
+      SNamed q n args -> do
+        tys <- mapM typeOfS args
+        ks <- mapM go args
+        aliasContract ctx path q n (zip tys ks)
+      -- What a function or an async computation gives is not checked by
+      -- the type that names it (spec 4.7): a function checks its own.
+      _ -> pure Nothing
+    typeOfS t = applySubst (Map.map fst params) <$> typeFromS ctx path t
+
+-- | The contract of a reference to a type alias, given its arguments'
+-- types and contracts. The alias the reference names has been checked
+-- already, by 'typeFromS'.
+aliasContract :: Ctx -> FilePath -> Maybe Text -> Text -> [(Type, Maybe Contract)] -> TC (Maybe Contract)
+aliasContract ctx path qualifier n args =
+  case target of
+    Just (TAlias defPath defName) | Just (tps, rhs) <- aliasDecl defPath defName -> do
+      let key = (defPath, defName)
+          names = typeParamNames tps
+      _ <- aliasBody ctx key
+      cached <- gets (Map.lookup key . stAliasContracts)
+      if all (isNothing . snd) args
+        then pure (substContract (Map.fromList (zip names (map fst args))) <$> fromMaybe Nothing cached)
+        else -- An argument with a contract of its own puts it where
+        -- the parameter stands. The predicates were checked, and
+        -- recorded for tooling, where the alias is declared.
+          quietly (contractIn (withTypeVars [(v, Nothing) | v <- names] ctx) defPath Map.empty (Map.fromList (zip names args)) rhs)
+    _ -> pure Nothing
+  where
+    searchPath = case qualifier of
+      Nothing -> Just path
+      Just ns -> Map.lookup path (ctxScopes ctx) >>= Map.lookup ns . gsNamespaces
+    target = searchPath >>= \p -> Map.lookup p (ctxScopes ctx) >>= Map.lookup n . gsTypes
+    aliasDecl defPath defName = do
+      lm <- Map.lookup defPath (progModules (ctxProg ctx))
+      listToMaybe [(tps, t) | Decl _ (DTypeAlias a tps t) <- moduleDecls (lmModule lm), a == defName]
+
+-- | Elaborate @act@ recording nothing for tooling ('stQuiet').
+quietly :: TC a -> TC a
+quietly act = do
+  q <- gets stQuiet
+  modify (\s -> s {stQuiet = True})
+  r <- act
+  modify (\s -> s {stQuiet = q})
+  pure r
+
+-- | A predicate as written, on one line, for messages, help and hover.
+predicateText :: Ctx -> FilePath -> Expr -> Text
+predicateText ctx path e = case Map.lookup path (progModules (ctxProg ctx)) of
+  Just lm
+    | ws@(_ : _) <- T.words (spanText (lmSource lm) (exprSpan e)) -> T.unwords ws
+  _ -> renderPredicate e
+
+-- | A value checked against a contract, if there is one (spec 4.7).
+checked :: Maybe Contract -> Text -> Core -> Core
+checked Nothing _ c = c
+checked (Just k) what c = Core (coreSpan c) (CCheck c k what)
+
+-- | Elaborate with the locals' contracts as @f@ makes them, and
+-- restore them after: what a binding hides is visible again after its
+-- scope.
+withLocalContracts :: (Map Text Contract -> Map Text Contract) -> TC a -> TC a
+withLocalContracts f act = do
+  saved <- gets stLocalContracts
+  modify (\s -> s {stLocalContracts = f saved})
+  r <- act
+  modify (\s -> s {stLocalContracts = saved})
+  pure r
+
+-- | A predicate (spec 4.7): within its fragment, of type @Bool@ with
+-- @it@ of the type it refines, and reading nothing but @it@, the
+-- locals of @scope@ and the built-ins the fragment names.
+elabPredicate :: Ctx -> FilePath -> Locals -> Type -> Expr -> TC Core
+elabPredicate ctx path scope base e = do
+  predicateFragment (Map.keysSet scope) e
+  c <- withLocalContracts (const Map.empty) (check ctx path (Map.insert "it" base scope) e TyBool)
+  -- A name of the fragment that a declaration of the program takes
+  -- (15.1) is no longer the built-in the fragment means.
+  case [(coreSpan x, n) | x <- universeCore c, CVar r <- [coreF x], n <- declared r] of
+    (sp, n) : _ ->
+      abort . diag ETypeRefinement sp $
+        "'" <> n <> "' in a predicate is a declaration of the program, not the built-in: a predicate calls only " <> predicateBuiltinList
+    [] -> pure c
+  where
+    declared r = case r of
+      TopRef _ n -> [n]
+      InstRef _ n _ -> [n]
+      _ -> []
+
+-- | The built-ins a predicate may call (spec 4.7).
+predicateBuiltins :: [Text]
+predicateBuiltins = ["length", "size", "floor", "contains", "contains_array", "regex_test"]
+
+predicateBuiltinList :: Text
+predicateBuiltinList = "length, size, floor, contains, contains_array of a literal array and regex_test of a literal pattern"
+
+-- | The fragment a predicate is written in (spec 4.7): literals, @it@,
+-- the parameters @names@ holds, arithmetic, comparison, logic, the
+-- conditional, and calls of a few built-ins whose arguments are in it
+-- too. Anything else is @E-TYPE-REFINEMENT@.
+predicateFragment :: Set Text -> Expr -> TC ()
+predicateFragment names = go
+  where
+    go (Expr sp f) = case f of
+      ENull -> pure ()
+      EBool _ -> pure ()
+      ENumber _ -> pure ()
+      EString ps
+        | all isChunk ps -> pure ()
+        | otherwise -> outside sp "an interpolated string"
+      EVar v
+        | v == "it" || v `Set.member` names -> pure ()
+        | otherwise ->
+            abort . diag ETypeRefinement sp $
+              "a predicate reads only it and the parameters declared before it, and '" <> v <> "' is neither"
+      EBin o a b
+        | o `elem` [OpAdd, OpSub, OpMul, OpDiv, OpEq, OpNe, OpLt, OpLe, OpGt, OpGe, OpAnd, OpOr] -> go a >> go b
+        | otherwise -> outside sp "this operator"
+      ENot a -> go a
+      ENeg a -> go a
+      ECond c a b -> go c >> go a >> go b
+      ECall (Expr _ (EVar fn)) args
+        | fn `elem` predicateBuiltins,
+          Just pos <- mapM positional args ->
+            case (fn, pos) of
+              ("contains_array", xs : rest) -> literalArray xs >> mapM_ go rest
+              ("regex_test", [x, pat]) -> go x >> literalString pat
+              _ -> mapM_ go pos
+      ECall {} -> outside sp "this call"
+      _ -> outside sp "this expression"
+    isChunk p = case p of
+      TPChunk _ _ -> True
+      _ -> False
+    positional (Arg _ a) = case a of
+      APos x -> Just x
+      AKw _ _ -> Nothing
+    literal (Expr _ f) = case f of
+      ENull -> True
+      EBool _ -> True
+      ENumber _ -> True
+      ENeg x -> literal x
+      EString ps -> all isChunk ps
+      _ -> False
+    literalArray (Expr sp f) = case f of
+      EArray es | all literal es -> pure ()
+      _ -> outside sp "an array of contains_array that is not a literal"
+    literalString (Expr sp f) = case f of
+      EString ps | all isChunk ps -> pure ()
+      _ -> outside sp "a pattern of regex_test that is not a literal"
+    outside :: Span -> Text -> TC ()
+    outside sp what =
+      abort . withNote ("a predicate is written with literals, it, the parameters declared before it, + - * /, comparisons, && || !, ? :, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $
+        what <> " cannot be written in a predicate"
 
 -- Lambdas and parameters ----------------------------------------------------------
 
@@ -1366,12 +1598,22 @@ elabLambdaExpecting ctx path locals sp mName expectedRet ps0 retAnn body = do
   -- already, with them ('inferParams').
   (ps, _) <- inferParams ctx path locals False ps0 retAnn body
   (params, kwDefaults, bodyLocals, secretParams) <- elabParams ctx path locals ps
+  checks <- paramChecks ctx path params ps
   retTy <- maybe (pure expectedRet) (fmap Just . typeFromS ctx path) retAnn
   let body' = wrapSecretParams secretParams body
-  (bodyCore, bodyTy) <- case retTy of
+      -- Inside the body a parameter is what its contract says of it,
+      -- for hover; a parameter that is not refined hides an outer
+      -- binding that was.
+      refined = Map.fromList [(pcName pc, pcContract pc) | pc <- checks]
+      shadowed m = Map.union refined (foldr Map.delete m (map paramNameOf ps))
+  (bodyCore0, bodyTy) <- withLocalContracts shadowed $ case retTy of
     Just t -> (,) <$> check ctx path bodyLocals body' t <*> pure t
     Nothing -> infer ctx path bodyLocals body'
-  let posTys = map snd (spPositional params) <> variadicTys
+  -- A refined result is checked once the body has its value, with the
+  -- parameters in scope (spec 4.7).
+  retK <- maybe (pure Nothing) (contractOf ctx path (paramScope params)) retAnn
+  let bodyCore = checked retK ("the result of " <> maybe "the lambda" id mName) bodyCore0
+      posTys = map snd (spPositional params) <> variadicTys
       variadicTys = case spVariadic params of
         Just (_, elemTy) -> [TyArray elemTy]
         Nothing -> []
@@ -1385,9 +1627,41 @@ elabLambdaExpecting ctx path locals sp mName expectedRet ps0 retAnn body = do
             lamVariadic = fmap fst (spVariadic params),
             lamKeywords = kwDefaults,
             lamBody = bodyCore,
-            lamType = funTy
+            lamType = funTy,
+            lamChecks = checks
           }
   pure (Core sp (CLam lam), funTy, params)
+
+-- | The name a parameter binds.
+paramNameOf :: Param -> Text
+paramNameOf (Param _ f) = case f of
+  PPositional n _ _ -> n
+  PVariadic n _ -> n
+  PKeyword n _ _ _ -> n
+
+-- | Every parameter with its type: what the predicate of a refined
+-- result may read (spec 4.7).
+paramScope :: StaticParams -> Locals
+paramScope params =
+  Map.fromList (spPositional params <> [(n, TyArray e) | Just (n, e) <- [spVariadic params]] <> spKeywords params)
+
+-- | The parameters whose types are refined, with their contracts, in
+-- the order they are declared. The predicate of each may read the
+-- parameters declared before it (spec 4.7).
+paramChecks :: Ctx -> FilePath -> StaticParams -> [Param] -> TC [ParamCheck]
+paramChecks ctx path params = go Map.empty
+  where
+    types = paramScope params
+    go _ [] = pure []
+    go scope (p@(Param _ f) : rest) = do
+      let n = paramNameOf p
+          (secret, ann) = case f of
+            PPositional _ sec a -> (sec == Secret, a)
+            PVariadic _ a -> (False, a)
+            PKeyword _ sec a _ -> (sec == Secret, a)
+      k <- maybe (pure Nothing) (contractOf ctx path scope) ann
+      more <- go (maybe scope (\t -> Map.insert n t scope) (Map.lookup n types)) rest
+      pure ([ParamCheck n secret c | Just c <- [k]] <> more)
 
 lambdaName :: Span -> Text
 lambdaName = generatedName "lambda"
@@ -2021,7 +2295,7 @@ infer ctx path locals (Expr sp f) = case f of
     elemTy <- case xsTy of
       TyArray t -> pure t
       other -> mismatch (exprSpan xs) (TyArray TyAny) other
-    (bodyStmts, bodyTy) <- elabBlock ctx path (Map.insert x elemTy locals) body Nothing
+    (bodyStmts, bodyTy) <- withLocalContracts (Map.delete x) (elabBlock ctx path (Map.insert x elemTy locals) body Nothing)
     let bodyLam =
           Core (blockSpan body) . CLam $
             Lam
@@ -2031,7 +2305,8 @@ infer ctx path locals (Expr sp f) = case f of
                 lamVariadic = Nothing,
                 lamKeywords = [],
                 lamBody = Core (blockSpan body) (CDo bodyStmts),
-                lamType = TyFun [elemTy] bodyTy
+                lamType = TyFun [elemTy] bodyTy,
+                lamChecks = []
               }
         (fnName, resTy) =
           if bodyTy == TyVoid
@@ -2072,7 +2347,8 @@ mkThunk what path sp body ty =
         lamVariadic = Nothing,
         lamKeywords = [],
         lamBody = body,
-        lamType = TyFun [] ty
+        lamType = TyFun [] ty,
+        lamChecks = []
       }
 
 -- | @if (c) { t }@ without @else@ (spec 6.4). When the condition is
@@ -2796,7 +3072,8 @@ elabBin ctx path locals sp op a b mExpected = case op of
                     lamVariadic = Nothing,
                     lamKeywords = [],
                     lamBody = bodyCore,
-                    lamType = TyFun [ta] tc
+                    lamType = TyFun [ta] tc,
+                    lamChecks = []
                   }
           pure (Core sp (CLam lam), TyFun [ta] tc)
         _ ->
@@ -2811,7 +3088,7 @@ elabBin ctx path locals sp op a b mExpected = case op of
 -- | Elaborate a do\/control block. The expected type (if any) applies
 -- to the last statement. Bindings are visible after their statement.
 elabBlock :: Ctx -> FilePath -> Locals -> Block -> Maybe Type -> TC ([CoreStmt], Type)
-elabBlock ctx path locals0 (Block bsp stmts0) mExpected = go locals0 (map stmtBinding stmts0)
+elabBlock ctx path locals0 (Block bsp stmts0) mExpected = withLocalContracts id (go locals0 (map stmtBinding stmts0))
   where
     go _ []
       | Just t <- mExpected, t /= TyVoid && t /= TyAny =
@@ -2901,7 +3178,7 @@ elabBlock ctx path locals0 (Block bsp stmts0) mExpected = go locals0 (map stmtBi
                 Position _ l c -> "@" <> T.pack (show l) <> ":" <> T.pack (show c)
               ren = Map.fromList [(v, TyVar (v <> tag)) | (v, _) <- vs]
               ty' = applySubst ren ty
-          modify (\st -> st {stLocalBounds = stLocalBounds st <> Map.fromList [(v <> tag, b) | (v, Just b) <- vs]})
+          modify (\st -> st {stLocalBounds = stLocalBounds st <> Map.fromList [(v <> tag, b) | (v, Just b) <- vs], stLocalContracts = Map.delete n (stLocalContracts st)})
           c' <- applySecrecy ssp n sec ty' lam
           pure (c', ty')
       | otherwise = do
@@ -2915,7 +3192,9 @@ elabBlock ctx path locals0 (Block bsp stmts0) mExpected = go locals0 (map stmtBi
           pure (c, t)
         Nothing -> unannotated
       c' <- applySecrecy ssp n sec t c
-      pure (c', t)
+      k <- maybe (pure Nothing) (contractOf ctx path Map.empty) ann
+      modify (\st -> st {stLocalContracts = maybe (Map.delete n) (Map.insert n) k (stLocalContracts st)})
+      pure (checked k ("the value of '" <> n <> "'") c', t)
 
     inferOrCheck locals e = case mExpected of
       Just t -> do
@@ -3081,8 +3360,16 @@ elabCaseIn ctx path locals sp mScrut arms mExpected discarded = do
         pure (anyOf conds, narrowTo scrutTy members, takenHere, written)
       TypeHeads sts -> do
         ms <- mapM (typeHead scrutTy) sts
-        let conds = [Core (stypeSpan st) (CIsType scrutVar m) | (st, m) <- zip sts ms]
-        pure (anyOf conds, narrowTo scrutTy ms, ms, zip ms (map stypeSpan sts))
+        -- A refined head matches only what satisfies its predicate
+        -- (spec 4.7), so it takes no member out of the union: the
+        -- rest of its values reach the arms after it.
+        ks <- mapM (contractOf ctx path Map.empty) sts
+        let cond st m k =
+              let isT = Core (stypeSpan st) (CIsType scrutVar m)
+               in maybe isT (\c -> Core (stypeSpan st) (CAnd isT (Core (stypeSpan st) (CHolds scrutVar c)))) k
+            conds = [cond st m k | (st, m, k) <- zip3 sts ms ks]
+            plainHeads = [(m, stypeSpan st) | (st, m, Nothing) <- zip3 sts ms ks]
+        pure (anyOf conds, narrowTo scrutTy ms, map fst plainHeads, plainHeads)
 
     -- A type head is admissible for the two types whose runtime kind
     -- is not settled statically (spec 6.4).
@@ -3304,7 +3591,8 @@ elabTry ctx path locals sp body mCatch mFin mExpected discarded = do
                   lamVariadic = Nothing,
                   lamKeywords = [],
                   lamBody = handlerCore,
-                  lamType = TyFun [errorType] ty
+                  lamType = TyFun [errorType] ty,
+                  lamChecks = []
                 }
        in Core sp (CApp (builtin "recover") [thunk, handlerLam] [])
 
@@ -5108,6 +5396,13 @@ checkClassDecl ctx (path, Decl sp f) = case f of
           PPositional _ Public (Just _) -> False
           _ -> True
       ]
+    -- A signature states types, which each instance's method refines
+    -- as a function declaration does (spec 4.6, 4.7).
+    sequence_
+      [ abort (diag ETypeRefinement (stypeSpan t) "the signature of a method is not refined: refine the parameters of an instance's method")
+      | ClassMethod _ _ ps _ _ _ <- ms,
+        Param _ (PPositional _ _ (Just t@(SType _ (SRefined _ _)))) <- ps
+      ]
     sequence_
       [ do
           r <- tryDemandDecl ctx (path, m)
@@ -5510,7 +5805,7 @@ resolveBuiltinOp ctx depth op inst = case inst of
           params = case ty of
             TyFun pts _ -> StaticParams (zip ps pts) Nothing [] []
             _ -> StaticParams [] Nothing [] []
-          lam = Lam op path ps Nothing [] (mk (map local ps)) ty
+          lam = Lam op path ps Nothing [] (mk (map local ps)) ty []
       done <- gets (Map.member key . stDecls)
       unless done $
         modify (\s -> s {stDecls = Map.insert key (CoreDecl path (snd key) [] ty (Core NoSpan (CLam lam)) (Just params) Map.empty) (stDecls s)})

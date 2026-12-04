@@ -16,6 +16,7 @@ module Language.Lask.Runtime.Value
     valueEq,
     stringify,
     formatNumber,
+    quoteString,
     arithResult,
     divNumber,
     errorValue,
@@ -39,6 +40,7 @@ import Language.Lask.Core.AST (Lam)
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Span (Span (..))
+import Numeric (showHex)
 
 data Value
   = VNumber !Scientific
@@ -131,6 +133,31 @@ valueEq a b = case (a, b) of
     mapEq xs ys =
       Map.keysSet xs == Map.keysSet ys
         && and (Map.elems (Map.intersectionWith valueEq xs ys))
+
+-- | A string as an interpreted string literal of the program writes it
+-- (spec 3): quotes and backslashes escaped, the escapes the language
+-- has for a newline, a return and a tab, @\\u{...}@ for any other
+-- control character, and a @#@ before a @{@ escaped, so that it does
+-- not read as an interpolation.
+--
+-- >>> quoteString "a\"b\\c\n日\0#{x}"
+-- "\"a\\\"b\\\\c\\n\26085\\u{0}\\u{23}{x}\""
+quoteString :: Text -> Text
+quoteString s = "\"" <> T.concat (go (T.unpack s)) <> "\""
+  where
+    go cs = case cs of
+      [] -> []
+      '#' : rest@('{' : _) -> "\\u{23}" : go rest
+      c : rest -> one c : go rest
+    one c = case c of
+      '"' -> "\\\""
+      '\\' -> "\\\\"
+      '\n' -> "\\n"
+      '\r' -> "\\r"
+      '\t' -> "\\t"
+      _
+        | c < ' ' || c == '\DEL' -> "\\u{" <> T.pack (showHex (fromEnum c) "") <> "}"
+        | otherwise -> T.singleton c
 
 -- | Canonical number formatting: integers without a fraction part.
 formatNumber :: Scientific -> Text

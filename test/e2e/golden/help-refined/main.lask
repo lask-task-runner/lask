@@ -1,0 +1,9 @@
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Replicas = Number where it > 0
+
+// Deploys the service.
+//
+// @param hosts     Where it runs.
+// @param replicas  How many copies run.
+deploy(hosts: Array<String> where size(it) > 0, --replicas: Replicas = 1, --port: Port = 8080, --ports: Array<Port> = []): String where length(it) > 0 =
+  "#{size(hosts)} hosts, #{replicas} on #{port}"

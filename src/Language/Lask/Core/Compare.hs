@@ -78,6 +78,8 @@ normalise c0 = evalState (norm Map.empty c0) (0 :: Int)
       CRunnable e args -> CRunnable <$> norm env e <*> mapM (\(n, a) -> (,) n <$> norm env a) args
       CCast a t -> (`CCast` t) <$> norm env a
       CIsType a t -> (`CIsType` t) <$> norm env a
+      CCheck a k w -> (\a' -> CCheck a' k w) <$> norm env a
+      CHolds a k -> (`CHolds` k) <$> norm env a
       other -> pure other
     part env (CPExpr e) = CPExpr <$> norm env e
     part _ p = pure p

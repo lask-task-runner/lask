@@ -46,6 +46,7 @@ import Language.Lask.Module.Resolve (entryPublicValues, internalDeclaredIn)
 import Language.Lask.Diagnostic (Advisory (..))
 import Language.Lask.Doc (DocComment, docBlockAbove, emptyDoc, parseDoc)
 import Language.Lask.Core.Access (SVal (..), boundsOf, boundsTable, checkCommandEnv, checkInvocation, withinConstraints)
+import Language.Lask.Core.Refine (cliRefinementErrors)
 import Language.Lask.Runtime.Guard (WithinMissed (..), guardWith, noGuard)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate, specName)
 import Language.Lask.ErrorCode
@@ -231,6 +232,12 @@ cmdRunEval printResult runOpts = do
       let key' = (fst key0, specName (snd key0) inst)
        in maybe (usageError opts ("'" <> fnName <> "' has no specialization at " <> T.intercalate ", " (map (renderType . snd) inst))) (pure . (,) key') (Map.lookup key' (cpDecls core))
 
+  -- An argument that breaks the refinement of its parameter is a
+  -- usage error, found before anything runs (spec 4.7, 11.2).
+  let givenArgs = zip (maybe [] (map fst . spPositional) (cdParams cd)) posVals <> kwVals
+  case cliRefinementErrors core cd givenArgs of
+    [] -> pure ()
+    e : _ -> usageError opts e
   -- A declared program its image lacks fails every command that runs
   -- it, so nothing is run (spec ch. 5).
   images <- lockedImages core

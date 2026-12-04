@@ -1,0 +1,26 @@
+// A case type head may name a refined alias (4.7, 6.4): it takes only
+// the values its predicate holds for, subtracts nothing, and is no
+// duplicate of the type it refines.
+type Port = Number where it >= 1 && it <= 65535
+
+kind(x: Number | String): String = case (x) {
+  Port -> "port"
+  Number -> "number"
+  else -> "string"
+}
+
+rest(x: Number | Null): Number = case (x) {
+  Port -> x
+  else -> 0
+}
+
+any_kind(x: Any): String = case (x) {
+  Port -> "port"
+  else -> "other"
+}
+
+twice(x: Number | String): String = case (x) {
+  Number -> "number"
+  Number -> "again" // expect: E-TYPE-CASE-DUPLICATE
+  else -> "string"
+}
