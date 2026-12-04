@@ -10,6 +10,9 @@ import Control.Exception (evaluate)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Scientific (Scientific, formatScientific)
+import qualified Data.Scientific as Sci
+import Text.Read (readMaybe)
 import Language.Lask.Core.Prove (Verdict (..), proveDecl)
 import Language.Lask.Elaborate (CoreProgram (..), elaborateProgram)
 import Language.Lask.ErrorCode (ErrorCode (..))
@@ -110,11 +113,18 @@ verdictsOf src = do
 
 outcome :: Text -> Text -> IO Outcome
 outcome src v = do
-  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Number = f(" <> v <> ")\n") "probe"
+  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Number = f(" <> asLiteral v <> ")\n") "probe"
   pure $ case r of
     Right _ -> Holds
     Left (Just ERuntimeRefinement, _) -> Broken
     Left _ -> Unreached
+
+-- | A value as a literal of Lask, which has no exponent: a number shown
+-- as @-2e-162@ is written out in full.
+asLiteral :: Text -> Text
+asLiteral v = case readMaybe (T.unpack v) :: Maybe Scientific of
+  Just n -> T.pack (formatScientific Sci.Fixed Nothing n)
+  Nothing -> v
 
 -- | The values tried: whole and fractional, around the bounds the
 -- generated literals name, and the least magnitude of a Number, where
