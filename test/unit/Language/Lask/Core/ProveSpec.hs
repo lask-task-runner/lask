@@ -6,6 +6,7 @@
 -- by a random predicate.
 module Language.Lask.Core.ProveSpec (spec) where
 
+import Control.Exception (evaluate)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -15,6 +16,7 @@ import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Support.Eval (evalWith)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.QuickCheck
 import Test.QuickCheck.Monadic (assert, monadicIO, monitor, run)
@@ -48,6 +50,12 @@ spec = describe "proveDecl" $ do
   it "shows a very small number with an exponent" $
     verdictsOf (program "n > 0 ? n * n : 1" "it > 0")
       `shouldReturn` [Unproven (Just [("n", "2e-162")])]
+
+  it "decides a floor of a product within seconds" $ do
+    -- With the exact range of a Number, Z3 took over thirty seconds on
+    -- this within its resource limit.
+    r <- timeout 10000000 (verdictsOf (program "floor(n * n)" "floor(it) == it") >>= evaluate . length . show)
+    r `shouldSatisfy` (/= Nothing)
 
   it "shows no values when what it does not know decides" $
     verdictsOf (program "n / 2" "it > 0")

@@ -50,7 +50,7 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (.
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Regex (searchRegex)
 import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
-import Language.Lask.Prover.Z3 (Answer (..), solve)
+import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
 import Language.Lask.Runtime.Value (formatNumber)
 import Language.Lask.Span (Span)
 import Language.Lask.Types (Field (..), Type (..))
@@ -123,59 +123,73 @@ decide :: St -> Obligation -> Verdict
 decide st ob = case obGoal ob of
   Nothing -> Unproven Nothing
   Just goal ->
-    case solve (script [failing]) (map fst shown) of
+    case solve (script Loose [failing]) (map fst shown) of
       Unsat -> Proven
       Unknown why
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
       Sat model ->
-        case solve (script [goal]) [] of
+        case solve (script Loose [goal]) [] of
           Unsat -> Refuted
           _ ->
-            let numeric = [t | (t, _) <- shown, Just v <- [lookup t model], Just _ <- [rationalValue v]]
-                first = settle model numeric
-                -- Pinning one local can leave another only long values:
-                -- when it does, the other order, and none, are tried,
-                -- and the briefest kept.
-                model' =
-                  if any long (map snd first)
-                    then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle model (reverse numeric), model]])
-                    else first
-                given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
-                -- The values are shown only when they break the goal
-                -- whatever the prover leaves unknown (a quotient, the
-                -- text of a number): otherwise the check may hold at
-                -- them after all.
-                breaks = case solve (script ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
-                  Unsat -> True
-                  _ -> False
-             in Unproven (if breaks then Just (catMaybes [fmap ((,) n . brief) (renderValue v) | (_, n, v) <- given]) else Nothing)
+            -- Values found loosely may break the goal only in a range
+            -- of numbers other than the true one, as a product that is
+            -- zero there: then they are looked for exactly, within a
+            -- smaller limit (the comment of 'Bounds').
+            Unproven $ case shownValues Loose solve model of
+              Just vs -> Just vs
+              Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
+                Sat model' -> shownValues Exact solveExactly model'
+                _ -> Nothing
     where
       failing = "(not " <> goal <> ")"
+      solveExactly = solveLimited exactLimit
+      -- The values of a model, made brief, when they break the goal
+      -- exactly.
+      shownValues bounds ask model =
+        let numeric = [t | (t, _) <- shown, Just v <- [lookup t model], Just _ <- [rationalValue v]]
+            first = settle bounds ask model numeric
+            -- Pinning one local can leave another only long values:
+            -- when it does, the other order, and none, are tried,
+            -- and the briefest kept.
+            model' =
+              if any long (map snd first)
+                then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle bounds ask model (reverse numeric), model]])
+                else first
+            given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
+            -- The values are shown only when they break the goal
+            -- whatever the prover leaves unknown (a quotient, the
+            -- text of a number): otherwise the check may hold at
+            -- them after all.
+            breaks = case solveExactly (script Exact ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
+              Unsat -> True
+              _ -> False
+         in if breaks then Just (catMaybes [fmap ((,) n . brief) (renderValue v) | (_, n, v) <- given]) else Nothing
       brief v = if "\"" `T.isPrefixOf` v then v else briefNumber v
       shownLength v = maybe 0 T.length (renderValue v)
       long v = shownLength v > 40
       -- Each number that is long to read is pinned, one local after the
       -- other, to the first shorter one under which the goal still
       -- fails, if any; then the values the pins leave.
-      settle fallback order =
-        let pins = foldl pin [] order
-         in case solve (script (failing : pins)) (map fst shown) of
+      settle bounds ask fallback order =
+        let pins = foldl (pin bounds ask) [] order
+         in case ask (script bounds (failing : pins)) (map fst shown) of
               Sat m -> m
               _ -> fallback
-      pin pins t = case solve (script (failing : pins)) [t] of
+      pin bounds ask pins t = case ask (script bounds (failing : pins)) [t] of
         Sat [(_, v)]
           | Just r <- rationalValue v,
-            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat (script (failing : pins <> [p]))] ->
+            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat ask (script bounds (failing : pins <> [p]))] ->
               pins <> [p]
         _ -> pins
-      isSat sc = case solve sc [] of
+      isSat ask sc = case ask sc [] of
         Sat _ -> True
         _ -> False
   where
-    script extra =
+    script bounds extra =
       T.unlines $
-        Map.elems (sDecls st)
+        boundsOf bounds
+          <> Map.elems (sDecls st)
           <> ["(assert " <> a <> ")" | a <- sAxioms st <> obFacts ob <> extra]
     -- Only the locals the question is about: those its facts and its
     -- goal name, and those the axioms tie to them.
@@ -185,6 +199,12 @@ decide st ob = case obGoal ob of
           known' = Set.union known more
        in if known' == known then known else reach known'
     shown = [(t, n) | (t, n) <- nub (obShown ob), t `Set.member` asked]
+
+-- | The resource limit of a query with the exact range of a Number,
+-- which looks only for values to show: a tenth of the limit of the
+-- others, since its steps can be far slower (the comment of 'Bounds').
+exactLimit :: Int
+exactLimit = resourceLimit `div` 10
 
 -- | The quoted symbols of a term.
 symbols :: Term -> Set.Set Text
@@ -415,10 +435,35 @@ notT t = "(not " <> t <> ")"
 ite :: Term -> Term -> Term -> Term
 ite c a b = "(ite " <> c <> " " <> a <> " " <> b <> ")"
 
--- | The largest magnitude of a Number, and the least nonzero one (4.1).
+-- | The largest magnitude of a Number, and the least nonzero one (4.1),
+-- as constants that a script states ('Bounds').
 maxNum, minNum :: Term
-maxNum = realLit 1.7976931348623157e308
-minNum = realLit (scientific 5 (-324))
+maxNum = "num.max"
+minNum = "num.tiny"
+
+-- | How a script states the range of a Number. Exactly, Z3 works with
+-- numbers of hundreds of digits, and one step of its work, which the
+-- resource limit counts, can take a thousand times as long as another:
+-- a query of a floor of a product took minutes within the limit. Loose,
+-- it is known only that the largest magnitude is above @1e15@ and the
+-- least below @1e-15@, which the true ones are: what holds of every
+-- range of those holds of the true one, so that a proof or a refutation
+-- made loosely stands, and values that break a goal loosely are shown
+-- only when they break it exactly.
+data Bounds = Loose | Exact
+
+boundsOf :: Bounds -> [Term]
+boundsOf b =
+  ["(declare-fun " <> maxNum <> " () Real)", "(declare-fun " <> minNum <> " () Real)"]
+    <> case b of
+      Exact ->
+        [ "(assert (= " <> maxNum <> " " <> realLit 1.7976931348623157e308 <> "))",
+          "(assert (= " <> minNum <> " " <> realLit (scientific 5 (-324)) <> "))"
+        ]
+      Loose ->
+        [ "(assert (> " <> maxNum <> " " <> realLit 1e15 <> "))",
+          "(assert (and (> " <> minNum <> " 0.0) (< " <> minNum <> " " <> realLit 1e-15 <> ")))"
+        ]
 
 inDomain :: Term -> Term
 inDomain v =
