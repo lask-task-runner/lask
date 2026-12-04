@@ -6,6 +6,7 @@
 //   lask eval greet alice --prefix hi
 //   lask eval tag_all v1 web api
 //   lask eval pipeline "  Lask  "
+//   lask eval file-names hello linux windows
 
 // Greet someone by name.
 //
@@ -122,6 +123,19 @@ adder(n: Number): Function<Number, Number> = \(x: Number) -> x + n
 add_five(x: Number): Number = do {
   f = adder(5)
   f(x)
+}
+
+// Name the binary built for each platform.
+//
+// A function can be declared inside a block too: `ext(os) = ...` binds
+// what `ext = \(os) -> ...` would. Like every binding of a block, it is
+// in scope from its statement on and not in its own body, so it does
+// not call itself; a function that does is declared at the top level.
+//
+// @example lask eval file-names hello linux windows
+file_names(name: String, ...oses: Array<String>): Array<String> = do {
+  ext(os: String): String = os == "windows" ? ".exe" : ""
+  map(oses, \(os: String) -> "#{name}_#{os}#{ext(os)}")
 }
 
 // `internal` keeps a helper out of other modules — and out of `lask`

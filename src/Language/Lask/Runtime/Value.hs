@@ -66,7 +66,10 @@ instance Eq Value where
 
 data Closure = Closure
   { cloLam :: Lam,
-    cloScope :: Scope
+    cloScope :: Scope,
+    -- | The top-level declaration whose code wrote the lambda, whose
+    -- access constraints cover what it runs (spec 10.11).
+    cloOwner :: Maybe (FilePath, Text)
   }
   deriving (Show)
 
