@@ -1497,10 +1497,10 @@ elabPredicate ctx path scope base e = do
 
 -- | The built-ins a predicate may call (spec 4.7).
 predicateBuiltins :: [Text]
-predicateBuiltins = ["length", "size", "floor", "contains", "contains_array", "regex_test"]
+predicateBuiltins = ["length", "size", "floor", "is_integer", "mod", "contains", "contains_array", "regex_test"]
 
 predicateBuiltinList :: Text
-predicateBuiltinList = "length, size, floor, contains, contains_array of a literal array and regex_test of a literal pattern"
+predicateBuiltinList = "length, size, floor, is_integer, mod, contains, contains_array of a literal array and regex_test of a literal pattern"
 
 -- | The fragment a predicate is written in (spec 4.7): literals, @it@,
 -- the parameters @names@ holds, arithmetic, comparison, logic, the

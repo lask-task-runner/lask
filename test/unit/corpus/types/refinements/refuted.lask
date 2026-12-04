@@ -3,6 +3,7 @@
 type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
 type Pos = Number where it > 0
 type Short = String where length(it) <= 2
+type Even = Number where mod(it, 2) == 0
 
 serve(port: Port): String = "on #{port}"
 
@@ -19,3 +20,6 @@ failed(n: Number): String = do {
 dead(n: Number): String = n > 1 && n < 0 ? serve(n) : "no"
 // Reachable only when the guard holds, and then it is proven.
 guarded(n: Pos): String = n <= 0 ? "no" : serve(clamp(floor(n), 1, 80))
+// An odd number is never even: whole of whole numbers, and mod by 2.
+type Whole = Number where is_integer(it)
+odd(n: Whole): Even = n * 2 + 1 // expect: E-TYPE-REFINEMENT

@@ -789,6 +789,19 @@ builtin env b args = do
     ("ceil", [x]) -> withArgs d $ each x $ \y -> numeric1 y $ \t -> (,) "true" . SNum <$> named ("(- (to_real (to_int (- " <> t <> "))))")
     ("min", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> pure ("true", cases [("(<= " <> t <> " " <> u <> ")", SNum t), ("(> " <> t <> " " <> u <> ")", SNum u)])
     ("max", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> pure ("true", cases [("(>= " <> t <> " " <> u <> ")", SNum t), ("(< " <> t <> " " <> u <> ")", SNum u)])
+    -- The remainder of a division rounded down (15.2): 0 or of the
+    -- sign of the divisor, below it in magnitude, and whole of whole
+    -- numbers. Of a constant divisor it is also the exact remainder;
+    -- of an unknown one that would be a non-linear question, which
+    -- these bounds spare Z3.
+    ("mod", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> do
+      v <- if constant u
+        then snd <$> arith ("(- " <> t <> " (* " <> u <> " (to_real (to_int (/ " <> t <> " " <> u <> ")))))")
+        else numVar =<< freshName "_"
+      axiom ("(=> (> " <> u <> " 0.0) (and (>= " <> v <> " 0.0) (< " <> v <> " " <> u <> ")))")
+      axiom ("(=> (< " <> u <> " 0.0) (and (<= " <> v <> " 0.0) (> " <> v <> " " <> u <> ")))")
+      axiom ("(=> (and (is_int " <> t <> ") (is_int " <> u <> ")) (is_int " <> v <> "))")
+      pure ("(not (= " <> u <> " 0.0))", SNum v)
     ("clamp", [x, lo, hi]) -> do
       ns <- mapM asNum [x, lo, hi]
       case ns of
@@ -808,6 +821,7 @@ builtin env b args = do
       (d', v) <- act
       pure (conj [d, d'], v)
     numeric1 x f = asNum x >>= maybe ((,) "true" <$> fresh) f
+    constant t = T.all (`elem` ("0123456789.()-/ " :: String)) t
     numeric2 x y f = do
       mx <- asNum x
       my <- asNum y
@@ -819,6 +833,7 @@ builtin env b args = do
       ("size", [xs], _) -> one xs $ \x -> asSize x >>= maybe fresh (\n -> SNum <$> named ("(to_real " <> n <> ")"))
       ("is_empty", [xs], _) -> one xs $ \x -> asSize x >>= maybe fresh (\n -> pure (SBool ("(= " <> n <> " 0)")))
       ("floor", [x], _) -> one x $ \y -> asNum y >>= maybe fresh (fmap SNum . floorOf)
+      ("is_integer", [x], _) -> one x $ \y -> asNum y >>= maybe fresh (\t -> pure (SBool ("(is_int " <> t <> ")")))
       ("contains", [s, t], _) -> do
         ms <- asStr s
         mt <- asStr t

@@ -129,6 +129,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   ("mod", [VNumber a, VNumber b])
     | b == 0 -> throwIO (runtimeFailure ERuntimeDivByZero "modulo by zero")
     | otherwise -> num (modS a b)
+  ("is_integer", [VNumber a]) -> pure (VBool (isInteger a))
   ("abs", [VNumber a]) -> num (abs a)
   -- Of the decimal itself, which is exact (spec 15.2): through a double,
   -- the floor of 2.0000000000000001 would be 2's.
@@ -640,12 +641,12 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     toRealTo :: Scientific -> Double
     toRealTo = toRealFloat
 
-    modS a b
-      | isInteger a && isInteger b =
-          fromInteger (floor (toRealTo a) `mod` floor (toRealTo b))
-      | otherwise =
-          let d = toRealTo a - toRealTo b * fromInteger (floor (toRealTo a / toRealTo b))
-           in fromFloatDigits d
+    -- Of the decimals themselves (spec 15.2): the quotient is taken of
+    -- their exact ratio, so that neither a large integer nor a fraction
+    -- passes through a double. The result is a decimal, since @a@, @b@
+    -- and the quotient are.
+    modS :: Scientific -> Scientific -> Scientific
+    modS a b = a - b * fromInteger (floor (toRational a / toRational b))
 
     truthy (VBool b) = b
     truthy _ = False
