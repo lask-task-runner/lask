@@ -26,6 +26,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [4.4 Type Semantics](#44-type-semantics)
     - [4.5 Serializable and Non-serializable Types](#45-serializable-and-non-serializable-types)
     - [4.6 Classes and Instances](#46-classes-and-instances)
+    - [4.7 Refinement Types](#47-refinement-types)
   - [5. Declarations and Modules](#5-declarations-and-modules)
   - [6. Expressions](#6-expressions)
     - [6.1 Function Parameters, Lambda Expressions, and Higher-Order Functions](#61-function-parameters-lambda-expressions-and-higher-order-functions)
@@ -353,6 +354,7 @@ Reserved words:
 - `within` is not a reserved word either. It is a contextual keyword recognized in two positions only (Chapter 5): at the start of a top-level declaration, directly followed by `{`, by an `upper_id`, or by a `lower_id` and `.`, and in a function declaration, after its parameter list and return type and before its `=`. Neither position admits an identifier, so `within` remains usable as an identifier everywhere else.
 - `access` is a contextual keyword of the same kind, recognized only at the start of a top-level declaration, after its visibility marker if it has one, directly followed by an `upper_id` (Chapter 5). No declaration named `access` is followed by one, so `access` remains usable as an identifier everywhere else.
 - `class` and `instance` are contextual keywords of the same kind, recognized only at the start of a top-level declaration directly followed by a `lower_id` (4.6). No declaration named `class` or `instance` is followed by one, so both remain usable as identifiers everywhere else.
+- `where` is a contextual keyword recognized only directly after the type of an annotation or of a type alias (4.7), where no identifier can follow, and remains usable as an identifier everywhere else. `it` is a keyword inside the predicate that follows it, and an ordinary identifier everywhere else.
 - `stdin` is not a reserved word but is a reserved identifier (9.3), and must not be declared or rebound in user code.
 
 String interpolation:
@@ -421,8 +423,10 @@ TypeParam         = upper_id [ ":" Bound ] .
 Bound             = BoundPart { "+" BoundPart } | Type .
 BoundPart         = NamedBound | ClassName .
 NamedBound        = "comparable" | "orderable" | "stringifiable" .
-TypeAliasDecl     = "type" upper_id [ TypeParams ] "=" Type .
+TypeAliasDecl     = "type" upper_id [ TypeParams ] "=" RefinedType .
 ```
+
+`RefinedType`, a type with a predicate on its values, is defined in 4.7.
 
 Representation of Function types:
 
@@ -857,6 +861,64 @@ Using a class:
 - A declaration generic over a class behaves as if written again for each type it is instantiated at, with the methods of that type's instances in place of its class's: so it is checked against the access constraints that cover it (10.11) at each of those types, and a recursive call of it stays at the types it was called with (4.3).
 - The CLI instantiates a class-bounded type parameter from the values it decodes (11.2).
 
+### 4.7 Refinement Types
+
+A **refinement type** is a type with a condition on its values, written `Type where Expression`. The expression is the **predicate**, in which `it` names the value. It is checked as a contract when a value crosses into the type, and a constant that only computes and breaks it is rejected statically.
+
+```ebnf
+RefinedType = Type [ "where" Expression ] .
+```
+
+```lask
+type Port     = Number where it >= 1 && it <= 65535 && floor(it) == it
+type NonEmpty = String where length(it) > 0
+type Replicas = Number where it > 0
+
+deploy(--replicas: Replicas = 1, --port: Port = 8080): String = "#{replicas} replicas on #{port}"
+
+// The predicate may read the parameters declared before it.
+window(xs: Array<String>, start: Number where it >= 0 && it <= size(xs)): Array<String> = drop(xs, start)
+
+// A result may be refined, in terms of the parameters.
+bounded(x: Number, lo: Number, hi: Number where it >= lo): Number where it >= lo && it <= hi = clamp(x, lo, hi)
+
+ports: Array<Port> = [80, 443]   // refined parts are nested through an alias
+```
+
+Where it is written:
+
+- A `RefinedType` is the outermost type of an annotation — of a `ValueDecl` and the result of a `FunctionDecl` (5), of a positional or keyword parameter (6.1), and of a `BindStmt` and the result of a `FunctionStmt` (6.5) — and the right-hand side of a `TypeAliasDecl` (4.2). Nowhere else: `Array<Number where it > 0>` is not written, since the `>` of a comparison and the one closing the type arguments would clash. A refined part of a type is written through an alias, `Array<Pos>` with `type Pos = Number where it > 0`.
+- `where` refines the whole type before it: `Number | Null where it != 0` refines the union. A refined member of a union is written through an alias, `Pos | Null`.
+- `where` is a contextual keyword (3.3): it is read as one only after the type of such an annotation, where no identifier can follow, and remains usable as an identifier everywhere else.
+- The predicate is an expression, and ends where an expression ends: at a `)`, a `,`, a `=`, a `within` (5) or the end of the line.
+- A variadic parameter and the result of a lambda (6.1) take no `where`. The element type of a variadic parameter may still name a refined alias, `...ports: Array<Port>`, and is checked as its contract says (below); so may a `case` type head (6.4). A bound (4.2) that names a refined alias bounds by the type it refines, and checks nothing.
+- The signature of a method (4.6) is not refined: one written with a refined parameter is `E-TYPE-REFINEMENT`, and the method of an instance refines its own parameters, as a function declaration does. Nor is a function value: a `ValueDecl` that binds a lambda and writes a refined type is `E-TYPE-REFINEMENT`, and its parameters and result are refined instead.
+
+The predicate:
+
+- A predicate is pure and cheap to decide, and is written in a fragment a prover can later take: literals; `it`; the parameters declared before it, for a parameter, and every parameter, for a result; `+ - * /`; the comparisons `== != < <= > >=`; `&& || !`; unary `-`; `? :`; and calls, with positional arguments in the fragment, of the built-ins `length`, `size`, `floor` and `contains` (15.2, 15.3, 15.4), of `contains_array` whose array is a literal array, and of `regex_test` whose pattern is a string literal. Anything else — a name of the module, an interpolated string, another operator or function — is `E-TYPE-REFINEMENT`, as is a call of one of those names when a declaration of the program takes it (15.1).
+- The predicate has type `Bool`, with `it` of the type it refines; it is type-checked as an expression is (`E-TYPE-MISMATCH`).
+- `it` is a keyword inside a predicate only: there it names the value, and a binding named `it`, a parameter included, is not visible. Elsewhere `it` is an ordinary identifier.
+- A predicate in a type alias reads only `it`. The predicates of an alias are checked where it is declared, whether or not a type refers to it.
+
+Meaning:
+
+- A refinement type is the type it refines: `Port` is `Number` for conformance (4.4), inference and every other rule of this chapter, and `Port` conforms to `Number` and `Number` to `Port`. What the predicate says is a **contract**, checked at run time where a value crosses into the type, and a conversion that is not proven to satisfy it is allowed, unlike the constraints of `within` (10.11).
+- The contract of a type is the predicate written on it and those of the refined aliases it names: of each element of an `Array`, each value of a `Map`, each field of a `Record` that is present, and the member of a union the value is of. A value of a union satisfies the contract when it is of a member whose contract it satisfies. A `Function` or an `AsyncHandle` type checks nothing of what it describes: a function checks its own parameters and result.
+
+| Where | Check |
+|---|---|
+| binding a parameter | at the call, once every parameter is bound, keyword defaults included (8.3) |
+| the result of a function, an annotated value or binding | once it has its value |
+| an argument of `run` / `eval` on the command line | before anything runs: `E-CLI-USAGE` (11.2) |
+| `cast` (15.8) at a refined type | the annotation that gives `cast` its target checks the predicate too |
+| a `case` type head that names a refined alias (6.4) | the arm is taken only when the predicate holds |
+
+- A value that breaks a contract is the runtime error `E-RUNTIME-REFINEMENT`, which `try` catches as any other (6.9). Its message names the predicate as written, the value, masked as every diagnostic is (12.8), and what was checked: the parameter, the result, or the value, and the position inside it, `the value of 'ports' at [1] is 0, which does not satisfy 'it >= 1 && ...'`. The value of a parameter marked `!!` (6.10) is not shown.
+- A predicate that fails, as a division by zero does, fails the check with its own error.
+- A constant that only computes (10.11) and breaks the contract it is held to is a static error (`E-TYPE-REFINEMENT`): an annotated value or a result, the argument of a call of a declared function, `deploy(replicas = 0)`, and the default of a refined keyword parameter. A predicate that reads a parameter is checked statically when what the call gives that parameter is static as well. Anything else is left to the check at run time.
+- Help (11.6), hover and listings show a refined type with its predicates as written: `--port : Number where it >= 1 && it <= 65535 && floor(it) == it = 8080`.
+
 ## 5. Declarations and Modules
 
 This chapter defines modules, declarations, public symbols, and imports.
@@ -868,10 +930,10 @@ TopLevelDecl  = ( ImportDecl | ExportDecl | ModuleWithin
                 | [ Visibility ] ( CommandDecl | TypeAliasDecl | AccessDecl | ClassDecl | Declaration ) ) decl_end .
 decl_end      = newline | ";" .
 Visibility    = "export" | "internal" .
-TypeAliasDecl = "type" upper_id [ TypeParams ] "=" Type .
+TypeAliasDecl = "type" upper_id [ TypeParams ] "=" RefinedType .
 Declaration = ValueDecl | FunctionDecl .
-ValueDecl   = lower_id [ "!!" ] [ ":" Type ] [ WithinClause ] "=" Expression .
-FunctionDecl = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ]
+ValueDecl   = lower_id [ "!!" ] [ ":" RefinedType ] [ WithinClause ] "=" Expression .
+FunctionDecl = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" RefinedType ]
                [ WithinClause ] "=" Expression .
 
 ModuleWithin  = "within" AccessBound .
@@ -1230,10 +1292,10 @@ FunctionParameterList = PositionalParameters [ "," VariadicParameter ] [ "," Key
                       | VariadicParameter [ "," KeywordParameters ]
                       | KeywordParameters .
 PositionalParameters  = PositionalParameter { "," PositionalParameter } .
-PositionalParameter   = lower_id [ "!!" ] [ ":" Type ] .
+PositionalParameter   = lower_id [ "!!" ] [ ":" RefinedType ] .
 VariadicParameter     = "..." lower_id [ ":" ArrayType ] .
 KeywordParameters     = KeywordParameter { "," KeywordParameter } .
-KeywordParameter      = "--" lower_id [ "!!" ] [ ":" Type ] [ "=" Expression ] .
+KeywordParameter      = "--" lower_id [ "!!" ] [ ":" RefinedType ] [ "=" Expression ] .
 LambdaExpr            = "\\" [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ] "->" Expression .
 ```
 
@@ -1248,6 +1310,7 @@ Meaning of the parameter notation:
 - `--` is a lexeme that appears only as the declaration marker of a keyword parameter, and is not interpreted as a sequence of the operator `-`.
 - Parameter names are used for references within the function body and for the binding interface of keyword parameters (references within the body use `name` for every kind).
 - A positional or keyword parameter name may be marked `!!` to declare it a secret binding (6.10). A variadic parameter cannot be marked `!!`.
+- The type of a positional or keyword parameter may be refined (4.7). Its predicate may read the parameters declared before it, and is checked at each call once every parameter is bound (8.3).
 
 Keyword arguments:
 
@@ -1514,6 +1577,7 @@ Typing rules:
 - `T | Null` must be a type, so `T` must be a data type (4.2) when the value is used, as for every join with `Null` (4.3); a block of a function type or of `AsyncHandle<T>` is `E-TYPE-ILLFORMED`, and wants an `else`. A statement that is not the last of its block discards its value (6.5), and there the block may have any type, as the branches of every join may (4.3).
 - A `CaseExpr` with a scrutinee is well-typed only when every value head's type conforms (4.4) to the type `S` of the scrutinee, and, when the expression has at least one value head, `S` is a comparable type (6.2). These are exactly the rules of `==`, because the expansion of a value head is a chain of `==`. A scrutinee of type `Any` is therefore a type error in a `case` having any value head, because `Any` is not comparable: dispatch on its type with type heads (below), or move to a concrete type with `cast` (15.8) first.
 - A type head is well-typed only when `S` is a union and the head is one of its members, or when `S` is `Any` and the head is a type `cast` may target (a data type; 4.2, 15.8). `E-TYPE-MISMATCH` for a head that is not a member of the union, and `E-TYPE-ILLFORMED` for a head that is not a data type. Dispatching on the type of a value of any other type decides nothing statically — the answer is already known — so it is rejected rather than being allowed as dead code.
+- A type head may name a refined alias (4.7). It is the type it refines for the rules above, and matches a value of that type only when the value satisfies the contract: the arm with `Port` takes a number that is a port, and a later `Number` arm the other numbers. Since it matches only some of its type's values, a refined head subtracts nothing for the `else` arm, and is no duplicate of a head of the type it refines.
 - The two admissible scrutinees are exactly the two types whose runtime kind is not settled statically. `Any` admits every data type as a head, because nothing is known about it; a union admits only its own members, because everything else is known not to occur.
 - A `case` all of whose heads are type heads does not require `S` to be comparable, since it performs no equality test. This is what makes `case` usable on an `Any`: `Any` is not comparable (6.2), so a value head on an `Any` scrutinee stays a type error while a type head is well-typed.
 - A `CaseExpr` without a scrutinee is well-typed only when every arm head has type `Bool`.
@@ -1629,8 +1693,8 @@ summarize(): String = do {
 ```ebnf
 DoExpr     = "do" Block .
 DoStmt     = ( BindStmt | FunctionStmt | ExprStmt ) stmt_end .
-BindStmt   = lower_id [ "!!" ] [ ":" Type ] "=" Expression .
-FunctionStmt = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ] "=" Expression .
+BindStmt   = lower_id [ "!!" ] [ ":" RefinedType ] "=" Expression .
+FunctionStmt = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" RefinedType ] "=" Expression .
 ExprStmt   = Expression .
 stmt_end   = newline | ";" .
 ```
@@ -2367,7 +2431,8 @@ The evaluation procedure for `f(a1, ..., an)` is as follows.
 2. Evaluate the arguments from left to right in written order (positional arguments, followed by keyword arguments in written order).
 3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5).
 4. The default-value expression of a keyword parameter is evaluated only when the corresponding argument is not given.
-5. Evaluate the function body in the extended environment and return the result.
+5. Check each parameter whose type is refined against its contract (4.7), in declaration order. A value that breaks one fails the call (`E-RUNTIME-REFINEMENT`) before the body is evaluated.
+6. Evaluate the function body in the extended environment, check the result against the contract of a refined result type, and return it.
 
 Default argument rules:
 
@@ -3498,6 +3563,7 @@ Type conformance rules:
 - In `auto` mode, when ambiguous, `String` takes precedence.
 - A parameter whose type is a union is bound when the decoded value conforms to one of its members (4.4); no member is preferred over another, and the decoding mode alone decides what the token becomes. So for a parameter of type `Number | Null`, `--n 8080` binds a `Number` and `--n null` binds `Null` under `auto` or `json`, while under `text` both are `String` and neither conforms.
 - Decoding failure or type mismatch must be reported as an error before function evaluation begins.
+- An argument given for a parameter whose type is refined (4.7) is checked against its contract once it is decoded, before anything runs: before the access check, the confirmation and the reading of stdin. One that breaks it is a usage error (`E-CLI-USAGE`) naming the argument, its value and the predicate. A predicate that reads a parameter the command line leaves to its default is checked at the call instead (8.3). `cmd` decodes no argument (11.8), so nothing of this applies to it.
 - A function that declares type parameters (4.2), or whose parameters' inferred types have them (4.3), is invoked with each type parameter instantiated as follows, and its arguments are decoded and checked against the resulting types.
   - An unbounded one is instantiated at `Any`. This is sound because it is opaque within the body (4.4): whatever the CLI hands over, the body can only pass it along.
   - One with a type bound `B` is instantiated at `B`, the widest type it admits.
@@ -3937,6 +4003,7 @@ Rendering rules:
 - Function and parameter names are displayed in the kebab-case form of 11.2, the form the command line is written in: the parameter `out_dir` is shown as `--out-dir`. A function in a namespace is displayed by its function path as words, `db tools run-it` for `db.tools.run_it`; a completion candidate is the next word of the path (`db`, then `migrate`), or the qualified name once the word being typed has a `.`. An `_` that leads a name is kept, since a word on the command line that begins with `-` is read as an option: the function `_build_all` is shown as `_build-all`, and its parameter `_dry_run` as `--_dry-run`. The name as declared remains accepted (11.2). This holds wherever the CLI writes a name for a person to read or type — the help, the function list, usage errors and their suggestions (14.3), and completion candidates, except that a candidate for a word already typed with `_` keeps that form. JSON output carries names as declared (3.2), since a tool reads it against the declarations.
 - In the usage line, a positional parameter is rendered `<name>`, a variadic parameter `[<name> ...]`, and a keyword parameter `[--name <Type>]`. A required keyword parameter (6.1) is rendered without the brackets, `--name <Type>`, and a flag (11.2) without the type, `[--name]`.
 - In the parameter list, a required keyword parameter is marked `(required)` after its type, in place of a default value.
+- A refined type (4.7) is shown as the type it refines with its predicates as written, `--port : Number where it >= 1 && it <= 65535 = 8080`, a refined part of a composite type parenthesized, `Array<(Number where it > 0)>`. The usage line shows the type alone.
 - A section with no content is omitted (no summary, no parameters, `#local` only, and so on).
 - The function list holds the module's functions — declarations written as functions, and bindings whose value is a function — whether it declares them or re-exports them (Chapter 5). Plain value bindings are not functions the command line calls (11.2), and are not listed.
 - A re-exported function is listed and described under the name the module publishes, from the declaration it names: the documentation comment, parameters and location are those of the file that declares it.
@@ -4869,6 +4936,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-TYPE-SECRET-NON-STRING` | static | `1` | `!!` applied to a binding whose type is not `String` (6.10) |
 | `E-TYPE-BOUND` | static | `1` | a type variable instantiated at a type that does not satisfy its bound, at a call, a reference, or a type alias application; or an operand of `==` / `!=`, a `case` scrutinee with value heads, or an interpolation outside the predicate it needs (4.2, 4.4, 4.6, 6.2, 6.4, 6.6) |
 | `E-TYPE-INSTANCE` | static | `1` | an instance declaration that leaves a method without a default undefined, is for a type outside its class's superclass, is of a closed class, or is declared in a dependency for a class of another module (4.6) |
+| `E-TYPE-REFINEMENT` | static | `1` | a predicate outside the fragment a refinement is written in, a refined method signature or function value, or a constant that only computes and breaks the refinement it is held to (4.7) |
 | `E-MODULE-CYCLE` | static | `1` | module circular dependency |
 | `E-MODULE-UNRESOLVED` | static | `1` | unresolvable import (undeclared dependency name, or a declared dependency not present or not verified in the cache; Chapter 5) |
 | `E-MODULE-DEEP-IMPORT` | static | `1` | an external import naming a path inside a dependency tree rather than its entry module (Chapter 5) |
@@ -4878,6 +4946,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-RUNTIME-COMMAND-NONZERO` | runtime | `2`¹ | failure caused by a non-zero exit of a command execution expression (`$`, `$1`, `$2`; 6.6) |
 | `E-RUNTIME-ACCESS` | runtime | `2`¹ | index out of range or missing key (8.9), and the failure of a `get_`-family built-in asked for something that is not there (15.1, 15.4, 15.9) |
 | `E-RUNTIME-CAST` | runtime | `2`¹ | failure of the runtime type check of `cast` (15.8) |
+| `E-RUNTIME-REFINEMENT` | runtime | `2`¹ | a value that breaks the contract of a refined type: a parameter at a call, a result, an annotated value (4.7, 8.3) |
 | `E-RUNTIME-VALUE` | runtime | `2`¹ | a built-in function received an argument outside its domain, or was asked for a value its result format cannot represent (15.2, 15.3, 15.4, 15.8, 15.13); an arithmetic result is beyond the range of `Number` (4.1, 6.2); or `runnable` was given a run option for a `local` environment (8.8, 15.5) |
 | `E-RUNTIME-REGEX` | runtime | `2`¹ | a malformed regular expression pattern (15.3) |
 | `E-RUNTIME-TIMEOUT` | runtime | `2`¹ | the limit of a `timeout` passed before its body finished (15.7). Its `Error` has `code` `124` (8.10). |
@@ -4899,7 +4968,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-IO-SECRET-UNREACHABLE` | external I/O | `3`¹ | the store of a secret reference cannot be reached (9.8) |
 | `E-IO-SECRET-AUTH` | external I/O | `3`¹ | the store refuses the credentials of a secret reference (9.8) |
 | `E-IO-SECRET-NOT-FOUND` | external I/O | `3`¹ | the store has no secret at the path, version or field a reference names (9.8) |
-| `E-CLI-USAGE` | CLI usage | `4` | a command line `lask` does not accept: an unknown command, option or option value, a missing argument, an argument that does not decode to its parameter's type (11.1-11.3) |
+| `E-CLI-USAGE` | CLI usage | `4` | a command line `lask` does not accept: an unknown command, option or option value, a missing argument, an argument that does not decode to its parameter's type or breaks its refinement (4.7, 11.1-11.3) |
 | `E-CLI-NOT-CONFIRMED` | CLI usage | `4` | the confirmation the project file asks for before a function was refused (11.2) |
 | `W-ASYNC-UNUSED` | advisory | — | a handle is discarded, or bound to a name nothing refers to, so it is never awaited (6.3). Reported statically, with `stage: "static"`. |
 | `W-ASYNC-UNAWAITED` | advisory | — | an asynchronous computation was never awaited, so the execution waited for it at its end (6.3, 8.6); if it failed, the execution fails with its failure. Reported at run time, with `stage: "runtime"`, a `location` for the `async` that started it, and, if it failed, a `failure` object carrying its `code` and `message`. |
@@ -5530,6 +5599,7 @@ Runtime type check rules for `cast`:
 - `T1 | T2 | ...`: the value conforms when it conforms to some member. Members are tried in the canonical order of 4.2 and the first that matches decides the result, which matters only where two members can accept one value, as `Record<...>` and `Map<T>` can by the rule above.
 - Positions of `Any` within the target type pass without checking.
 - If the check fails, it is a runtime error (`E-RUNTIME-CAST`). The diagnostics should include the failing position (field path, index).
+- The target is a type, and a refinement is not part of it (4.7): `p: Port = cast(v)` casts to `Number`, and the annotation then checks the predicate of `Port`, a value that breaks it failing with `E-RUNTIME-REFINEMENT`.
 
 Encoding and digests:
 

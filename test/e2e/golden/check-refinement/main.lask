@@ -1,0 +1,11 @@
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Replicas = Number where it > 0
+
+deploy(--replicas: Replicas = 1, --port: Port = 8080): String = "#{replicas} on #{port}"
+
+release(): String = deploy(replicas = 0)
+
+ports: Array<Port> = [80, 443, 70000]
+
+limit = 10
+capped(n: Number where it < limit): Number = n

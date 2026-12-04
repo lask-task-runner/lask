@@ -1,0 +1,23 @@
+// A predicate has type Bool with `it` of the type it refines, and a
+// refinement is the type it refines (4.7).
+type Pos = Number where it > 0
+type Opt<A> = A | Null
+
+n: Number = p
+p: Pos = 3
+q: Opt<Pos> = null
+s: Pos = "three" // expect: E-TYPE-MISMATCH
+not_bool(x: Number where it + 1): Number = x // expect: E-TYPE-MISMATCH
+wrong_it(x: String where it > 0): String = x // expect: E-TYPE-MISMATCH
+
+// `it` names the value, whatever a parameter is called.
+shadow(it: String, x: Number where it > 0): Number = x
+
+// A function value is not refined; its parameters and result are.
+inc: Function<Number, Number> where it == it = \(x) -> x + 1 // expect: E-TYPE-REFINEMENT
+inc2 = \(x: Pos): Pos -> x + 1
+
+// A signature of a method is not refined: an instance's method is.
+class sized<T> {
+  measure(x: T where it == it): Number // expect: E-TYPE-REFINEMENT
+}

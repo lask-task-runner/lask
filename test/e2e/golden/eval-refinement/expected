@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+["listening on 8080","2 ports","the result of ports at [1] is 0.5, which does not satisfy 'it >= 1 && it <= 65535 && floor(it) == it'","listening on 1"]
+
+--- stderr
+

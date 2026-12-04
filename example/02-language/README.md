@@ -201,13 +201,14 @@ The thing to take away: every filesystem call names the environment it acts in, 
 
 ## 14-docs-and-cli
 
-**Pure.** Doc comments end to end — summary, description, `@param`, `@return`, `@example`, `@complete` in all four forms, `@hidden` — and what the CLI does with a signature.
+**Pure.** Doc comments end to end — summary, description, `@param`, `@return`, `@example`, `@complete` in all four forms, `@hidden` — and what the CLI does with a signature, a refined type (`Number where it >= 1`) included.
 
 ```bash
 lask run --help              # the listing, from the first line of each comment
 lask run publish --help      # one task, from the same comment
 lask eval publish --tag stable
 lask eval --output pretty-json matrix
+lask eval scale --replicas 0 # refused before it runs: 0 is not a Replicas
 ```
 
 The thing to take away: `-` maps to `_`, so `publish(--dry_run = false)` is `--dry-run` on the command line, and the comment above a task is the only place its help is written.

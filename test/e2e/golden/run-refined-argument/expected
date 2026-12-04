@@ -1,0 +1,6 @@
+exit: 4
+--- stdout
+
+--- stderr
+E-CLI-USAGE: the argument --replicas is 0, which does not satisfy 'it > 0'
+

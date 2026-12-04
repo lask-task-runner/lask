@@ -271,6 +271,23 @@ spec = do
       hasAtom "within = 1" (0, 0, 6, SemanticTokenTypes_Variable)
       hasAtom "f(within: Number) = within" (0, 20, 6, SemanticTokenTypes_Variable)
 
+  -- `where` is a contextual keyword (spec 3.3): a keyword directly
+  -- after the type of an annotation or a type alias, an identifier
+  -- anywhere else.
+  describe "the contextual keyword `where`" $ do
+    it "marks `where` after the type of an alias and of an annotation" $ do
+      hasAtom "type Port = Number where it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where it > 0): Number = p" (0, 12, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number): String where length(it) > 0 = \"x\"" (0, 21, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type P = m.Port where it > 1" (0, 16, 5, SemanticTokenTypes_Keyword)
+    it "marks `where` after a type with arguments" $ do
+      hasAtom "type A = Array<Number> where size(it) > 0" (0, 23, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type A = Array<Array<Number>> where size(it) > 0" (0, 30, 5, SemanticTokenTypes_Keyword)
+    it "leaves `where` an identifier elsewhere" $ do
+      hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 < 2 > where" (0, 33, 5, SemanticTokenTypes_Variable)
+
   describe "command schemas (spec ch. 5)" $ do
     let decl =
           "command { \"go\" } on #golang:1.25 schema { \"go\": { root: { closed: true, style: \"single-dash\", description: \"the Go tool\" }, \
@@ -356,6 +373,28 @@ spec = do
     it "shows the type of local parameter references" $ do
       t <- hoverText 2 25 -- trailing `x` in the body
       t `shouldSatisfy` maybe False (T.isInfixOf "x: Number")
+    describe "of a refined type (spec 4.7)" $ do
+      let refined =
+            "type Pos = Number where it > 0\n\
+            \limit: Pos = 3\n\
+            \f(n: Pos, m: Number where it < n): Number = n + m + limit\n"
+          refinedText l c = do
+            h <- hoverAt "test.lask" refined (Position l c)
+            pure $ case h of
+              Just (Hover (InL (MarkupContent _ t)) _) -> Just t
+              _ -> Nothing
+      it "shows the predicate of a parameter, as written" $ do
+        t <- refinedText 2 48 -- `m` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "m: Number where it < n")
+      it "shows the predicate of a parameter's alias" $ do
+        t <- refinedText 2 44 -- `n` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "n: Number where it > 0")
+      it "shows the predicate of a refined value" $ do
+        t <- refinedText 2 52 -- `limit` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where it > 0")
+      it "shows the predicate on the declaration name" $ do
+        t <- refinedText 1 0
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where it > 0")
     it "shows the documentation of a builtin" $ do
       h <- hoverAt "test.lask" "f(xs: Array<Number>) = map(xs, \\(x: Number) -> x + 1)\n" (Position 0 24)
       let t = case h of
@@ -601,6 +640,7 @@ spec = do
     it "offers the contextual keywords" $ do
       ls <- labels "test.lask" "f() w" 0 5
       ls `shouldSatisfy` elem "within"
+      ls `shouldSatisfy` elem "where"
 
   describe "completion edge cases" $ do
     it "offers builtins in an empty document" $ do

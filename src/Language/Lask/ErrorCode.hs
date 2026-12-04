@@ -43,6 +43,7 @@ data ErrorCode
   | ETypeSecretNonString
   | ETypeBound
   | ETypeInstance
+  | ETypeRefinement
   | EModuleCycle
   | EModuleUnresolved
   | EModuleDeepImport
@@ -52,6 +53,7 @@ data ErrorCode
   | ERuntimeCommandNonzero
   | ERuntimeAccess
   | ERuntimeCast
+  | ERuntimeRefinement
   | ERuntimeValue
   | ERuntimeRegex
   | ERuntimeTimeout
@@ -148,6 +150,7 @@ codeText c = case c of
   ETypeSecretNonString -> "E-TYPE-SECRET-NON-STRING"
   ETypeBound -> "E-TYPE-BOUND"
   ETypeInstance -> "E-TYPE-INSTANCE"
+  ETypeRefinement -> "E-TYPE-REFINEMENT"
   EModuleCycle -> "E-MODULE-CYCLE"
   EModuleUnresolved -> "E-MODULE-UNRESOLVED"
   EModuleDeepImport -> "E-MODULE-DEEP-IMPORT"
@@ -157,6 +160,7 @@ codeText c = case c of
   ERuntimeCommandNonzero -> "E-RUNTIME-COMMAND-NONZERO"
   ERuntimeAccess -> "E-RUNTIME-ACCESS"
   ERuntimeCast -> "E-RUNTIME-CAST"
+  ERuntimeRefinement -> "E-RUNTIME-REFINEMENT"
   ERuntimeValue -> "E-RUNTIME-VALUE"
   ERuntimeRegex -> "E-RUNTIME-REGEX"
   ERuntimeTimeout -> "E-RUNTIME-TIMEOUT"

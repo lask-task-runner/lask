@@ -55,6 +55,7 @@ renderCore ind c = case coreF c of
   CDo [] -> "{}"
   CDo ss -> "do {\n" <> T.concat [pad (ind + 1) <> stmt s <> "\n" | s <- ss] <> pad ind <> "}"
   CAwait a -> "await " <> go a
+  CCheck a _ _ -> go a
   CEnv "local" _ -> "#local"
   CEnv _ args | Just (Core _ (CStrLit i)) <- lookup "image" args -> "#" <> i
   _ -> "…"

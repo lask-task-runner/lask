@@ -1,0 +1,19 @@
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+
+listen(port: Port): String = "listening on #{port}"
+
+ports(text: String): Array<Port> = cast(from_json(text))
+
+// A broken refinement is a runtime error that try catches.
+attempt(text: String): String = try {
+  "#{size(ports(text))} ports"
+} catch (e) {
+  e.message
+}
+
+main(offset: Number): Array<String> = [
+  listen(8080),
+  attempt("[80, 443]"),
+  attempt("[80, 0.5]"),
+  listen(offset)
+]

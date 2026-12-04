@@ -1240,6 +1240,7 @@ typeText (AST.SType _ f) = case f of
     maybe n (\q -> q <> "." <> n) ns
       <> (if null as then "" else "<" <> T.intercalate ", " (map typeText as) <> ">")
   AST.SUnion ts -> T.intercalate " | " (map typeText ts)
+  AST.SRefined t e -> typeText t <> " where " <> AST.renderPredicate e
 
 -- | What survives a module that does not parse: the head of every
 -- top-level declaration, and the keyword parameters written in its
