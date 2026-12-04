@@ -1,0 +1,21 @@
+// A term another term of the same check implies adds nothing.
+access Offline = { outbound: false, inbound: false }
+access Contained = { runs: ["container"] }
+access Sealed = Offline & Contained
+
+within { volumes: false }
+
+// The module's term already bounds volumes.
+a(): String within { volumes: false } = "a" // expect: W-WITHIN-REDUNDANT
+
+// Sealed implies Offline.
+b(): String within Sealed & Offline = "b" // expect: W-WITHIN-REDUNDANT
+
+// A wildcard covers the name, so the second term adds nothing.
+c(): String within { outbound: ["*.github.com:443"] } & { outbound: ["api.github.com:443", "*.github.com:443"] } = "c" // expect: W-WITHIN-REDUNDANT
+
+// Narrower than the module, and bounding another component: not redundant.
+d(): String within { files: "ro" } & { inbound: false } = "d"
+
+// The later term implies the earlier one, which is reported.
+e(): String within { outbound: false } & { outbound: false, inbound: false } = "e" // expect: W-WITHIN-REDUNDANT
