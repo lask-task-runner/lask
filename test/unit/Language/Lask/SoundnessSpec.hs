@@ -22,6 +22,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), elaborateProgram)
 import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
@@ -176,7 +177,7 @@ checkAndRun e = do
       Right cp -> case Map.lookup ("main.lask", "x") (cpDecls cp) of
         Nothing -> pure (Left "no declaration x")
         Just cd -> do
-          ctx <- mkRtCtx cp "" (RtHooks (\_ _ -> pure (Right (0, "", ""))) (\_ _ -> pure (Right VVoid)) (\_ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing))
+          ctx <- mkRtCtx cp "" (RtHooks (\_ _ _ -> pure (Right (0, "", ""))) (\_ _ _ -> pure (Right VVoid)) (\_ _ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing) noGuard)
           v <- topValue ctx ("main.lask", "x")
           pure (Right (cdType cd, v))
 
