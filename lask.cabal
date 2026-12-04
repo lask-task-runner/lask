@@ -92,6 +92,7 @@ library
       Language.Lask.Runtime.Environment
       Language.Lask.Runtime.Eval
       Language.Lask.Runtime.Glob
+      Language.Lask.Runtime.Guard
       Language.Lask.Runtime.Image
       Language.Lask.Runtime.ProcessStop
       Language.Lask.Runtime.Reaper
@@ -434,6 +435,7 @@ test-suite lask-unit
       Language.Lask.Runtime.EnvironmentSpec
       Language.Lask.Runtime.EvalSpec
       Language.Lask.Runtime.GlobSpec
+      Language.Lask.Runtime.GuardSpec
       Language.Lask.Runtime.ProcessStopSpec
       Language.Lask.Runtime.RecoverySpec
       Language.Lask.Runtime.SecretsSpec

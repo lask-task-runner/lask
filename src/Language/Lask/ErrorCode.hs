@@ -58,6 +58,7 @@ data ErrorCode
   | ERuntimeUntilExhausted
   | ERuntimeSessionClosed
   | ERuntimeInterrupted
+  | ERuntimeWithinMissed
   | EIoStdinRead
   | EIoEnvResolve
   | EIoImageMissing
@@ -162,6 +163,7 @@ codeText c = case c of
   ERuntimeUntilExhausted -> "E-RUNTIME-UNTIL-EXHAUSTED"
   ERuntimeSessionClosed -> "E-RUNTIME-SESSION-CLOSED"
   ERuntimeInterrupted -> "E-RUNTIME-INTERRUPTED"
+  ERuntimeWithinMissed -> "E-RUNTIME-WITHIN-MISSED"
   EIoStdinRead -> "E-IO-STDIN-READ"
   EIoEnvResolve -> "E-IO-ENV-RESOLVE"
   EIoImageMissing -> "E-IO-IMAGE-MISSING"
