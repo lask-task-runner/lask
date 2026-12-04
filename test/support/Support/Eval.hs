@@ -18,6 +18,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Diagnostic (diagCode)
 import Language.Lask.Elaborate (elaborateProgram)
 import Language.Lask.ErrorCode (ErrorCode (..))
@@ -45,7 +46,7 @@ evalWith runner src name = do
       Right scopes -> case elaborateProgram prog scopes of
         Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
         Right cp -> do
-          ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack))
+          ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
           out <- try $ do
             v <- topValue ctx ("main.lask", name)
             case v of
@@ -57,7 +58,7 @@ evalWith runner src name = do
   where
     reader p = pure (if p == "main.lask" then Right src else Left "not found")
     noFiles :: FileRunner
-    noFiles _ op = pure $ case op of
+    noFiles _ _ op = pure $ case op of
       FileExists _ -> Right (VBool False)
       FileListDir _ -> Right (VArray V.empty)
       FileGlob _ -> Right (VArray V.empty)
@@ -77,7 +78,7 @@ scripted :: IO (CommandRunner, Script)
 scripted = do
   seen <- newIORef []
   let record t = atomicModifyIORef' seen (\xs -> (xs <> [t], ()))
-      runner _ cmd = case T.words cmd of
+      runner _ _ cmd = case T.words cmd of
         ["wait", s, tag] | Just secs <- (readMaybe (T.unpack s) :: Maybe Double) -> do
           record ("start " <> tag)
           threadDelay (round (secs * 1000000)) `onException` record ("stop " <> tag)

@@ -14,6 +14,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Runtime.Container
 import Language.Lask.Runtime.Environment
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Runtime.Image (ImagePins, Recipe (..), recipeTag, unlockedPins)
 import Language.Lask.Runtime.Secrets (registerSecret, resetSecretRegistryForTests)
 import Language.Lask.Runtime.Value
@@ -421,7 +422,7 @@ spec = do
 
   describe "local execution (spec 8.7, real process)" $ do
     it "runs a local command and captures streams and exit code" $ do
-      runner <- mkCommandRunner docker noPins "/tmp" noCommandLog
+      runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" noCommandLog
       r <- runner (env "local" []) "echo out; echo err 1>&2; exit 3"
       case r of
         Right (code, out, errOut) -> do
@@ -430,7 +431,7 @@ spec = do
           errOut `shouldBe` "err\n"
         Left lf -> expectationFailure (show lf)
     it "uses the base directory as the working directory" $ do
-      runner <- mkCommandRunner docker noPins "/tmp" noCommandLog
+      runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" noCommandLog
       r <- runner (env "local" []) "pwd"
       case r of
         Right (0, out, _) -> out `shouldSatisfy` (\o -> o == "/tmp\n" || o == "/private/tmp\n")
@@ -443,7 +444,7 @@ spec = do
           -- threads, so a sink must be atomic: a plain read-modify-write
           -- here loses entries.
           let sink cl = atomicModifyIORef' logRef (\ls -> (ls <> [cl], ()))
-          runner <- mkCommandRunner docker noPins "/tmp" sink
+          runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" sink
           pure (runner, readIORef logRef)
         runWithLog cmd = do
           (runner, readLog) <- mkLoggedRunner
@@ -511,7 +512,7 @@ spec = do
     it "stops the command and what it started when its thread is cancelled, and logs it as killed" $
       withSystemTempDirectory "lask-stop" $ \dir -> do
         logRef <- newIORef []
-        runner <- mkCommandRunner docker noPins dir (\cl -> atomicModifyIORef' logRef (\ls -> (ls <> [clKind cl], ())))
+        runner <- ($ noGuard) <$> mkCommandRunner docker noPins dir (\cl -> atomicModifyIORef' logRef (\ls -> (ls <> [clKind cl], ())))
         -- The shell and the child it leaves in the background both
         -- record themselves, so both can be looked for afterwards.
         a <- async (runner (env "local" []) "echo $$ > pids; sleep 30 & echo $! >> pids; wait")
@@ -544,7 +545,7 @@ spec = do
 
   describe "filesystem functions (spec 15.11, real filesystem)" $ do
     let withProject act = withSystemTempDirectory "lask-fs" $ \dir -> do
-          runner <- mkFileRunner docker noPins dir
+          runner <- ($ noGuard) <$> mkFileRunner docker noPins dir
           act dir (\op -> runner (env "local" []) op)
 
     it "writes a file and reads it back" $ withProject $ \_ run -> do

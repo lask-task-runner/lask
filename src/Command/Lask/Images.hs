@@ -37,6 +37,7 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), Key)
 import Language.Lask.ErrorCode (ErrorCode (..), codeText)
 import Control.Exception (finally, throwIO, try)
 import Language.Lask.Builtins.Impl (RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Core.AST (Core (..), CoreF (..), coreChildren)
 import Language.Lask.Runtime.EgressProxy (embeddedProxyImage)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
@@ -296,16 +297,16 @@ data Probed
 -- reference stays unresolved.
 evalCommandEnv :: (Text -> IO (Maybe Text)) -> CoreProgram -> Core -> IO (Either LaskFailure EnvValue)
 evalCommandEnv readEnv core c = do
-  ctx <- mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker readEnv)
+  ctx <- mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker readEnv noGuard)
   r <- try (evalCore ctx Map.empty c)
   pure $ case r of
     Left lf -> Left lf
     Right (VEnv ev) -> Right ev
     Right _ -> Left (refusal "the command's environment did not evaluate to an Environment")
   where
-    refuseCommand _ _ = pure (Left (refusal "the environment of a command declaration tried to run a command"))
-    refuseFile _ _ = pure (Left (refusal "the environment of a command declaration tried to access a file"))
-    refuseSession _ _ _ = throwIO (refusal "the environment of a command declaration tried to start a container")
+    refuseCommand _ _ _ = pure (Left (refusal "the environment of a command declaration tried to run a command"))
+    refuseFile _ _ _ = pure (Left (refusal "the environment of a command declaration tried to access a file"))
+    refuseSession _ _ _ _ = throwIO (refusal "the environment of a command declaration tried to start a container")
     refusal = ioFailure EIoEnvResolve
 
 -- | The image a declared command word runs in (spec ch. 5): the lock

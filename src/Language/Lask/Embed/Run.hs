@@ -39,6 +39,7 @@ module Language.Lask.Embed.Run
     CommandRunner,
     FileRunner,
     FileOp (..),
+    Guard,
     LogSink,
     noLogSink,
     AsyncTracker,
@@ -60,18 +61,29 @@ import Data.List (find, nub)
 import Data.Set (Set)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Builtins.Impl (FileOp (..), RtHooks (..))
 import Language.Lask.Core.Pretty (renderCore, renderDecl)
 import Language.Lask.Elaborate (CoreDecl (..), StaticParams (..))
 import Language.Lask.Embed.Internal (Decl (..), KwInfo (..), Program (..), programModule)
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Obs.ExecLog (LogSink, noLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker, newAsyncTracker, noAsyncTracker)
+import Language.Lask.Runtime.Guard (Guard, noGuard)
 import Language.Lask.Runtime.Eval (applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value (EnvValue (..), LaskFailure (..), Value (..), runtimeFailure)
 import Language.Lask.Serialize (renderValueText)
 import Language.Lask.Types (renderType)
 import System.Environment (lookupEnv)
+
+-- | Run one command in the environment it names: its exit code,
+-- standard output and standard error, or why it could not run.
+type CommandRunner = EnvValue -> Text -> IO (Either LaskFailure (Int, Text, Text))
+
+-- | Perform one filesystem operation of spec 15.11 in an environment.
+-- The runners of 'RtHooks' take the 'Guard' of the access constraints
+-- that cover the use first (spec 10.11), which an embedded program
+-- has none of; 'commandHooks' gives them one.
+type FileRunner = EnvValue -> FileOp -> IO (Either LaskFailure Value)
 
 -- | Run one task of a program with the given positional and keyword
 -- arguments. A failure the program does not recover from is thrown as
@@ -91,12 +103,13 @@ runTask prog hooks name args kws = do
 commandHooks :: CommandRunner -> RtHooks
 commandHooks runner =
   RtHooks
-    { hookRunCommand = runner,
-      hookRunFile = \_ _ -> pure (Left (runtimeFailure ERuntimeValue "the file built-ins are not available to an embedded program")),
-      hookSession = \_ env body -> body env,
+    { hookRunCommand = \_ -> runner,
+      hookRunFile = \_ _ _ -> pure (Left (runtimeFailure ERuntimeValue "the file built-ins are not available to an embedded program")),
+      hookSession = \_ _ env body -> body env,
       hookLog = noLogSink,
       hookAsync = noAsyncTracker,
-      hookReadEnv = fmap (fmap T.pack) . lookupEnv . T.unpack
+      hookReadEnv = fmap (fmap T.pack) . lookupEnv . T.unpack,
+      hookGuard = noGuard
     }
 
 -- | The environments a task can reach, over every call and branch,

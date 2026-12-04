@@ -3160,7 +3160,7 @@ Engines:
 
 ### 10.11 Access Constraints
 
-An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a declaration, a function or a value, or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected.
+An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a declaration, a function or a value, or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected. What static verification lets run is held to it once more as it runs (Run-time cross-check, below).
 
 ```lask
 within { outbound: false, volumes: false }
@@ -3317,6 +3317,15 @@ leak(--key!!: String = get_env("AWS_SECRET_ACCESS_KEY")): String within { secret
 - `cmd` checks the environment of the command word it runs against the module constraint of the module that declares the word, before it runs; declaring the word is not a use, so `check` does not.
 - A constraint bounds the commands of a program. It does not bound `sync` (11.7), which runs no task: what a build of a recipe reaches is fixed by 10.3, and its probe runs only `command -v`.
 - What is not covered by a constraint is checked by nothing here, and any expression may give its options, as 10.2 allows.
+
+Run-time cross-check:
+
+- Static verification shows that every use stays within the constraints that cover it. Each use is held to them once more as it runs, by what it is actually given, so that a fault of that verification refuses a use rather than lets it run.
+- The constraints that **cover a use at run time** are those of each top-level declaration whose code is being evaluated when it starts: each function call in progress, a top-level value being evaluated, and the declaration that writes the lambda being run, wherever the lambda was passed or stored. A computation started with `async` (6.3) is covered as the code that started it. What `cmd` runs is covered by the module constraint of the module that declares the word (Checking, above). Each of these declarations reaches the use (Resolution, above), so a use is within every constraint that covers it at run time when static verification has shown it within those that cover it.
+- The access set of a use is read from what it is given as it starts: for a use in `#local`, the whole host; for a container, the arguments the engine client is given to start it (10.10), read with no regard to the run options they were made from. The mounts of the base directory give `files`; any other bind mount, and each volume, gives `volumes`; the network the container is placed on gives `outbound`, the entries of `egress` for one placed beside the proxy (10.12); and each published port gives `inbound`. An argument that reaches past the container in a way no access set has a place for is within no constraint. A command run in a `with_container` session (15.5) is read as the container of the session was when it started.
+- `secrets` is not checked again: what reaches a use is not followed at run time (Secret flow, above).
+- A use that is not within a constraint that covers it at run time does not start, and is `E-RUNTIME-WITHIN-MISSED`. The diagnostic names what the use reaches, the constraint as it is written and what it covers, the component, and the declared functions through which the use is reached, and says that static verification should have refused it: it reports a fault of this implementation. Neither `try` (6.9) nor a function that catches or waits through failures (15.7) sees it, and the run ends with it.
+- A use that no constraint covers at run time is not checked.
 
 ### 10.12 Egress
 
@@ -4931,6 +4940,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-RUNTIME-TIMEOUT` | runtime | `2`¹ | the limit of a `timeout` passed before its body finished (15.7). Its `Error` has `code` `124` (8.10). |
 | `E-RUNTIME-UNTIL-EXHAUSTED` | runtime | `2`¹ | the delays of an `until` ran out before its condition held (15.7). Its `Error` has `code` `124` (8.10). |
 | `E-RUNTIME-SESSION-CLOSED` | runtime | `2`¹ | a command was run with the session of a `with_container` whose body had returned, or was running in it when it did (15.5). |
+| `E-RUNTIME-WITHIN-MISSED` | runtime | `2`¹ | a use that static verification let run was not within an access constraint that covers it at run time (10.11): a fault of this implementation. No `catch` block sees it. |
 | `E-RUNTIME-INTERRUPTED` | runtime | `2`¹ | a `run` or `eval` was stopped by SIGINT or SIGTERM (11.12). Its `Error` has `code` `128 + n` for the signal `n`. It is an abandonment, not a failure of the program, so no `catch` block sees it. |
 | `E-IO-STDIN-READ` | external I/O | `3`¹ | stdin read failure |
 | `E-IO-ENV-RESOLVE` | external I/O | `3`¹ | execution environment resolution failure, including a container engine that cannot be reached or cannot run the container (10.4, 10.10) |
