@@ -86,7 +86,7 @@ verdictsOf src = do
 
 outcome :: Text -> Text -> IO Outcome
 outcome src v = do
-  r <- evalWith (\_ _ -> fail "no commands") (src <> "probe(): Number = f(" <> v <> ")\n") "probe"
+  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Number = f(" <> v <> ")\n") "probe"
   pure $ case r of
     Right _ -> Holds
     Left (Just ERuntimeRefinement, _) -> Broken
