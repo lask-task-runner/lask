@@ -19,6 +19,7 @@ module Language.Lask.Runtime.Value
     quoteString,
     arithResult,
     divNumber,
+    doubleQuotient,
     errorValue,
     runtimeFailure,
     ioFailure,
@@ -178,9 +179,15 @@ outOfRange what = runtimeFailure ERuntimeValue ("the result of " <> what <> " is
 -- end (@1 / 3@), so it is that of the two doubles, to the shortest
 -- decimal that reads back as the same double.
 divNumber :: Text -> Scientific -> Scientific -> IO Scientific
-divNumber what a b
-  | isInfinite q = throwIO (outOfRange what)
-  | otherwise = pure (fromFloatDigits q)
+divNumber what a b = maybe (throwIO (outOfRange what)) pure (doubleQuotient a b)
+
+-- | The quotient @/@ gives of a nonzero divisor, or Nothing when it is
+-- beyond the range of Number; the prover takes a quotient to be it
+-- where it shows a counterexample.
+doubleQuotient :: Scientific -> Scientific -> Maybe Scientific
+doubleQuotient a b
+  | isInfinite q = Nothing
+  | otherwise = Just (fromFloatDigits q)
   where
     q = toRealFloat a / toRealFloat b :: Double
 

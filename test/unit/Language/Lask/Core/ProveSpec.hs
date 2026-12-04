@@ -35,6 +35,17 @@ spec = describe "proveDecl" $ do
         [Refuted] -> Holds `notElem` outcomes
         _ -> True
 
+  it "shows only values under which the check fails when run" $
+    withMaxSuccess 150 . property $ \(Program body predicate) -> monadicIO $ do
+      let src = program body predicate
+      verdicts <- run (verdictsOf src)
+      case verdicts of
+        [Unproven (Just [("n", v)])] | not ("\8230" `T.isInfixOf` v) -> do
+          r <- run (outcome src v)
+          monitor (counterexample (T.unpack src) . counterexample (show (v, r)))
+          assert (r == Broken)
+        _ -> pure ()
+
   it "gives values under which an unproven result breaks" $ do
     verdicts <- verdictsOf (program "n * 2 - 1" "it > 0")
     case verdicts of
@@ -57,9 +68,22 @@ spec = describe "proveDecl" $ do
     r <- timeout 10000000 (verdictsOf (program "floor(n * n)" "floor(it) == it") >>= evaluate . length . show)
     r `shouldSatisfy` (/= Nothing)
 
-  it "shows no values when what it does not know decides" $
-    verdictsOf (program "n / 2" "it > 0")
+  it "shows no values that break only a quotient left unknown" $
+    -- Odd n is never 0, though some unknown quotient lets n / 2 make
+    -- it so: 0 is not shown.
+    verdictsOf (program "floor(n) == n && floor(n / 2) * 2 != n ? n : 1" "it != 0")
       `shouldReturn` [Unproven Nothing]
+
+  it "shows values that a quotient leads to, as division gives it" $ do
+    let src = program "floor(n) == n && floor(n / 2) * 2 == n ? n : 1" "it < 7"
+    verdicts <- verdictsOf src
+    case verdicts of
+      [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
+      other -> expectationFailure (show other)
+
+  it "shows values under which a quotient breaks the check" $
+    verdictsOf (program "n / 2" "it > 0")
+      `shouldReturn` [Unproven (Just [("n", "0")])]
 
 -- | What evaluating @f@ at a value gave: its result, its check failing,
 -- or a failure before the check, which never reached it.
