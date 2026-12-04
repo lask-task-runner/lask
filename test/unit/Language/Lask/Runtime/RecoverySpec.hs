@@ -21,6 +21,7 @@ import qualified Data.Text as T
 import qualified Data.Vector as V
 import GHC.Clock (getMonotonicTime)
 import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Diagnostic (diagCode)
 import Language.Lask.Elaborate (elaborateProgram)
 import Language.Lask.ErrorCode
@@ -56,7 +57,7 @@ scripted :: IO (CommandRunner, IO [Text])
 scripted = do
   seen <- newIORef []
   calls <- newIORef (Map.empty :: Map.Map Text Int)
-  let runner _ cmd = do
+  let runner _ _ cmd = do
         atomicModifyIORef' seen (\xs -> (xs <> [cmd], ()))
         n <- atomicModifyIORef' calls (\m -> let k = Map.findWithDefault 0 cmd m + 1 in (Map.insert cmd k m, k))
         case T.words cmd of
@@ -75,7 +76,7 @@ scripted = do
 
 -- | No file exists.
 noFiles :: FileRunner
-noFiles _ op = pure $ case op of
+noFiles _ _ op = pure $ case op of
   FileRead p -> Left (ioFailure EIoFs ("no such file: '" <> p <> "'"))
   FileExists _ -> Right (VBool False)
   FileListDir _ -> Right (VArray V.empty)
@@ -97,7 +98,7 @@ runF src = do
     Right (prog, scopes) -> case elaborateProgram prog scopes of
       Left ds -> pure (Left (Nothing, "static: " <> T.pack (show (map diagCode ds))))
       Right cp -> do
-        ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ env k -> k env) sink noAsyncTracker (\_ -> pure Nothing))
+        ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ _ env k -> k env) sink noAsyncTracker (\_ -> pure Nothing) noGuard)
         res <- try $ do
           v <- topValue ctx ("main.lask", "f")
           case v of
