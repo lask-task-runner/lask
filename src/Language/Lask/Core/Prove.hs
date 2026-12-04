@@ -659,12 +659,8 @@ binary1 op a b = case op of
         (Just x, Just y) -> do
           (d, v) <- arith ("(" <> f <> " " <> x <> " " <> y <> ")")
           -- Whole numbers give a whole number, which Z3 does not find
-          -- through to_int by itself. Not said of a product of two
-          -- unknowns: it makes the non-linear question far harder.
-          let constant t = T.all (`elem` ("0123456789.()-/ " :: String)) t
-          if f /= "*" || constant x || constant y
-            then axiom ("(=> (and (is_int " <> x <> ") (is_int " <> y <> ")) (is_int " <> v <> "))")
-            else pure ()
+          -- through to_int by itself.
+          axiom ("(=> (and (is_int " <> x <> ") (is_int " <> y <> ")) (is_int " <> v <> "))")
           pure (d, SNum v)
         _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
     -- Only numbers are ordered here: the order of strings is left

@@ -68,9 +68,11 @@ narrowed(v: Number | String): String = case (v) {
   Port -> serve(v)
   else -> "?"
 }
-// Whole numbers stay whole under + - and a product with a constant.
+// Whole numbers stay whole under + - and *.
 type Whole = Number where floor(it) == it
 sum(x: Whole, y: Whole): Whole = x + y - 3 * y
+square(x: Whole, y: Whole): Whole = x * x * y - length("ab") * x
+square_port(x: Number): String = x >= 1 && x <= 200 && floor(x) == x ? serve(x * x) : "no"
 // Not proven: each part of a literal is named on its own.
 next(p: Port): Array<Port> = [p, p + 1] // expect: W-REFINEMENT-UNPROVEN
 // Not proven: a half of a whole number.
