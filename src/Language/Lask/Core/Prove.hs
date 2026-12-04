@@ -41,7 +41,8 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Maybe (catMaybes, fromMaybe)
-import Data.Scientific (scientific)
+import Text.Read (readMaybe)
+import Data.Scientific (fromRationalRepetend, scientific)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Core.AST
@@ -51,7 +52,7 @@ import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Regex (searchRegex)
 import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
-import Language.Lask.Runtime.Value (formatNumber)
+import Language.Lask.Runtime.Value (doubleQuotient, formatNumber)
 import Language.Lask.Span (Span)
 import Language.Lask.Types (Field (..), Type (..))
 
@@ -156,15 +157,37 @@ decide st ob = case obGoal ob of
               if any long (map snd first)
                 then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle bounds ask model (reverse numeric), model]])
                 else first
-            given = [(t, n, v) | (t, n) <- shown, Just v <- [lookup t model']]
-            -- The values are shown only when they break the goal
-            -- whatever the prover leaves unknown (a quotient, the
-            -- text of a number): otherwise the check may hold at
-            -- them after all.
-            breaks = case solveExactly (script Exact ([goal] <> ["(= " <> t <> " " <> v <> ")" | (t, _, v) <- given])) [] of
-              Unsat -> True
+            -- Each value as it is shown, and as it is checked: a number
+            -- that does not end is shown cut, and then the cut one is
+            -- what is checked.
+            given = [(t, n, asShown v r, r) | (t, n) <- shown, Just v <- [lookup t model'], Just r <- [renderValue v]]
+            asShown v r = case rationalValue v of
+              Just _ | Just c <- readMaybe (T.unpack r) -> realLit c
+              _ -> v
+            -- The values are shown only when the crossing can be
+            -- reached at them, and they break the goal whatever the
+            -- prover leaves unknown (a quotient, the text of a
+            -- number): otherwise the check may hold at them after all.
+            pinned = ["(= " <> t <> " " <> v <> ")" | (t, _, v, _) <- given]
+            -- Each quotient is taken to be the one division gives of
+            -- the operands a way of reaching the crossing has: left
+            -- unknown, a quotient lets the contract of a parameter hold
+            -- at values it never holds at, as `b` is 0 for
+            -- `floor(b / 2) * 2 != b`, and the goal hold at values it
+            -- never holds at. Reached pins the operands too, which only
+            -- narrows what is asked, so a way found is one; the goal is
+            -- asked of what a quotient is at those operands, which is
+            -- so whatever else holds.
+            divided = case solveExactly (script Exact pinned) operands of
+              Sat m -> traverse (dividedAt m) quotients
+              _ -> Nothing
+            reached = maybe False (\ds -> isSat solveExactly (script Exact (pinned <> concatMap fst ds))) divided
+            breaks = case divided of
+              Just ds | reached -> case solveExactly (script Exact (goal : pinned <> concatMap snd ds)) [] of
+                Unsat -> True
+                _ -> False
               _ -> False
-         in if breaks then Just (catMaybes [fmap ((,) n . brief) (renderValue v) | (_, n, v) <- given]) else Nothing
+         in if breaks then Just [(n, brief r) | (_, n, _, r) <- given] else Nothing
       brief v = if "\"" `T.isPrefixOf` v then v else briefNumber v
       shownLength v = maybe 0 T.length (renderValue v)
       long v = shownLength v > 40
@@ -199,6 +222,25 @@ decide st ob = case obGoal ob of
           known' = Set.union known more
        in if known' == known then known else reach known'
     shown = [(t, n) | (t, n) <- nub (obShown ob), t `Set.member` asked]
+    quotients = [q | q@(x, y, v) <- sQuotients st, not (Set.disjoint (symbols (x <> y <> v)) asked)]
+    operands = concat [[x, y] | (x, y, _) <- quotients]
+    -- A quotient and its operands as the model of a way of reaching
+    -- the crossing has them, and that the quotient is so at those
+    -- operands; nothing of a quotient whose divisor is zero there,
+    -- which that way does not compute.
+    dividedAt m (x, y, v) = do
+      a <- numberAt m x
+      b <- numberAt m y
+      if b == 0
+        then pure ([], [])
+        else do
+          q <- doubleQuotient a b
+          let at = ["(= " <> x <> " " <> realLit a <> ")", "(= " <> y <> " " <> realLit b <> ")"]
+              is = "(= " <> v <> " " <> realLit q <> ")"
+          pure (at <> [is], ["(=> (and " <> T.unwords at <> ") " <> is <> ")"])
+    numberAt m t = case fromRationalRepetend Nothing <$> (rationalValue =<< lookup t m) of
+      Just (Right (n, Nothing)) -> Just n
+      _ -> Nothing
 
 -- | The resource limit of a query with the exact range of a Number,
 -- which looks only for values to show: a tenth of the limit of the
@@ -287,11 +329,15 @@ data St = St
     sTops :: Map (FilePath, Text) Sym,
     -- | Each arithmetic result: when it is below the least magnitude,
     -- and the exact result it is otherwise.
-    sFlushed :: Map Term (Term, Term)
+    sFlushed :: Map Term (Term, Term),
+    -- | Each quotient, as its dividend, divisor and term: the prover
+    -- knows nothing of it but that the divisor is not zero, and a
+    -- counterexample is checked against the double quotient it is.
+    sQuotients :: [(Term, Term, Term)]
   }
 
 initial :: CoreProgram -> St
-initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty
+initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty []
 
 type M = State St
 
@@ -643,6 +689,7 @@ binary1 op a b = case op of
       (Just x, Just y) -> do
         declare "ldiv" "(declare-fun ldiv (Real Real) Real)"
         v <- named ("(ldiv " <> x <> " " <> y <> ")")
+        modify (\s -> s {sQuotients = sQuotients s <> [(x, y, v)]})
         pure ("(not (= " <> y <> " 0.0))", SNum v)
       _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
   PEq -> (,) "true" <$> (SBool <$> equal a b)
