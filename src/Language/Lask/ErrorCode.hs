@@ -92,6 +92,8 @@ data AdvisoryCode
   | WExportInconsistent
   | WBoundRedundant
   | WRefinementUnproven
+  | WWithinEmpty
+  | WWithinRedundant
   | WObsExport
   deriving (Show, Eq, Ord, Enum, Bounded)
 
@@ -108,6 +110,8 @@ advisoryText c = case c of
   WExportInconsistent -> "W-EXPORT-INCONSISTENT"
   WBoundRedundant -> "W-BOUND-REDUNDANT"
   WRefinementUnproven -> "W-REFINEMENT-UNPROVEN"
+  WWithinEmpty -> "W-WITHIN-EMPTY"
+  WWithinRedundant -> "W-WITHIN-REDUNDANT"
 
 -- | Error stage (spec 14.3).
 data Stage
