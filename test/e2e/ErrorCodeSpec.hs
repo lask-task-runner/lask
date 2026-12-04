@@ -116,6 +116,12 @@ trigger c = case c of
     withFakeDocker $ \_ extra -> withProject leaked $ \dir -> do
       void (runLaskEnv lask dir extra ["sync"] "")
       runLaskEnv lask dir extra ["eval", "f"] ""
+  -- A use static verification lets through is refused by the run-time
+  -- cross-check (spec 10.11). No program gets past the static check, so
+  -- the tests turn it off.
+  ERuntimeWithinMissed -> Scripted 2 $ \lask ->
+    withProject [("main.lask", "f(): String within { runs: [\"container\"] } = $[#local] echo ran\n")] $ \dir ->
+      runLaskEnv lask dir [("LASK_TEST_SKIP_STATIC_WITHIN", "1")] ["eval", "f"] ""
   -- A run stopped by a signal exits 128 + n (spec 11.12).
   ERuntimeInterrupted -> Scripted 143 $ \lask ->
     withProject [("main.lask", "f(): String = $[#local] sleep 30\n")] $ \dir -> do

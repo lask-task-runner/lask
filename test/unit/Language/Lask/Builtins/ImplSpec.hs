@@ -19,6 +19,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Builtins.Names (builtinValueNames)
 import Language.Lask.Builtins.Sig (builtinSchemes)
 import Language.Lask.Diagnostic (diagCode)
@@ -416,7 +417,7 @@ examples =
 -- @hang@ waits until it is stopped, and @unreachable@ has no
 -- environment.
 mockRunner :: CommandRunner
-mockRunner _env cmd
+mockRunner _ _env cmd
   | cmd == "boom" = pure (Right (7, "", "kaboom"))
   | cmd == "hang" = threadDelay 10000000 >> pure (Right (0, "", ""))
   | cmd == "unreachable" = pure (Left (ioFailure EIoEnvResolve "cannot resolve environment"))
@@ -426,7 +427,7 @@ mockRunner _env cmd
 -- | No real filesystem: the filesystem functions themselves are
 -- covered against a directory by "Language.Lask.Runtime.EnvironmentSpec".
 mockFileRunner :: FileRunner
-mockFileRunner _env op = pure $ case op of
+mockFileRunner _ _env op = pure $ case op of
   FileRead "greeting.txt" -> Right (VString "hello\n")
   FileRead p -> Left (ioFailure EIoFs ("no such file: '" <> p <> "'"))
   FileExists p -> Right (VBool (p == "greeting.txt"))
@@ -449,7 +450,7 @@ evaluate expr = do
     Right (prog, scopes) -> case elaborateProgram prog scopes of
       Left ds -> pure (Left (Left (map diagCode ds)))
       Right cp -> do
-        ctx <- mkRtCtx cp "" (RtHooks mockRunner mockFileRunner (\_ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack))
+        ctx <- mkRtCtx cp "" (RtHooks mockRunner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
         out <- try $ do
           v <- topValue ctx ("main.lask", "example")
           case v of

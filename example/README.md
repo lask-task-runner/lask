@@ -33,9 +33,9 @@ One directory per topic, in reading order. The whole of the [Quick Reference](ht
 | Topic | Covers |
 | --- | --- |
 | [01-values-and-types](02-language/01-values-and-types) | Bindings, annotations, type aliases, records, maps, unions, optional fields, generics, `cast` |
-| [02-functions](02-language/02-functions) | Positional, variadic and keyword parameters, lambdas, higher-order functions, `\|>` and `>>` |
+| [02-functions](02-language/02-functions) | Positional, variadic and keyword parameters, lambdas, higher-order functions, `\|>` and `>>`, functions declared in a block |
 | [03-control-flow](02-language/03-control-flow) | `do`, `if` with and without `else`, `c ? a : b`, all three forms of `case`, `for` |
-| [04-environments](02-language/04-environments) | `#local`, tags, digests, run options and `runnable`, a Dockerfile recipe, environments as values |
+| [04-environments](02-language/04-environments) | `#local`, tags, digests, run options and `runnable`, a Dockerfile recipe, environments as values, `access` and `within` joined with `&`, on a function and on a value |
 | [05-commands](02-language/05-commands) | `$`, `$1`, `$2`, `$*`, interpolation and its escaping, raw holes `#!{...}`, dispatch, `run` |
 | [06-concurrency](02-language/06-concurrency) | `async` / `await`, `spawn`, `all`, `race` |
 | [07-errors](02-language/07-errors) | `try` / `catch` / `finally`, `fail`, `error`, `recover`, exit codes |
@@ -46,7 +46,7 @@ One directory per topic, in reading order. The whole of the [Quick Reference](ht
 | [12-io-and-secrets](02-language/12-io-and-secrets) | `stdin`, the stdout contract, `get_env` and friends, `!!`, `log` |
 | [13-files-and-paths](02-language/13-files-and-paths) | `read_file` / `write_file` / `glob` and the environment each one names |
 | [14-docs-and-cli](02-language/14-docs-and-cli) | Doc comments, `@param`, `@complete`, `@hidden`, and how a signature becomes a command line |
-| [15-classes](02-language/15-classes) | Classes, instances, parametric instances, an order for your own types, bounds joined with `+` |
+| [15-classes](02-language/15-classes) | Classes, instances, parametric instances, an order for your own types, methods written as values, bounds joined with `+` |
 
 The rules behind all of it are in the [specification](../doc/spec.md).
 

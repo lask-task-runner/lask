@@ -52,6 +52,8 @@ module Language.Lask.Core.Access
     Constraints,
     withinConstraints,
     coveringsOf,
+    boundsOf,
+    boundsTable,
     checkWithin,
     checkInvocation,
     checkCommandEnv,
@@ -73,6 +75,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Access
 import Language.Lask.Builtins.Impl (RtHooks (..))
+import Language.Lask.Runtime.Guard (Bound (..), noGuard)
 import Language.Lask.Builtins.Names (effectfulBuiltinNames)
 import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes)
 import Language.Lask.Core.AST
@@ -817,15 +820,15 @@ staticRun core binds c
   | otherwise = do
       scope <- traverse (\x -> knownValue =<< Map.lookup x binds) (Map.fromSet id locals)
       unsafePerformIO $ do
-        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv)
+        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
         Just <$> try (evaluate . forceValue =<< evalCore ctx scope c)
   where
     -- The locals the expression reads that the walk has a value for;
     -- any other is bound inside it, by a lambda.
     locals = Set.fromList [x | CVar (LocalRef x) <- map coreF (c : coreDescendants c), Map.member x binds]
-    refuseCommand _ _ = pure (Left refusal)
-    refuseFile _ _ = pure (Left refusal)
-    refuseSession _ _ _ = throwIO refusal
+    refuseCommand _ _ _ = pure (Left refusal)
+    refuseFile _ _ _ = pure (Left refusal)
+    refuseSession _ _ _ _ = throwIO refusal
     refuseEnv _ = throwIO refusal
     refusal = ioFailure EIoEnvResolve "not evaluated statically"
     forceValue v = length (show (fromValue v)) `seq` v
@@ -982,6 +985,24 @@ coveringsOf :: Constraints -> Key -> [Covering]
 coveringsOf cons (p, n) = case Map.lookup p cons of
   Nothing -> []
   Just (m, fs) -> filter (bounds . cvConstraint) (m <> Map.findWithDefault [] (T.takeWhile (/= '<') n) fs)
+
+-- | The terms of the constraints a declaration is checked against, as
+-- the run-time cross-check holds a use to them (spec 10.11).
+boundsOf :: Constraints -> Key -> [Bound]
+boundsOf cons key =
+  [ Bound (renderCovering cv) (covered cv) (cvConstraint cv)
+  | cv <- coveringsOf cons key
+  ]
+  where
+    covered cv = maybe ("the module " <> T.pack (cvModule cv)) (\f -> T.pack (cvModule cv) <> ": " <> f) (cvFunction cv)
+
+-- | 'boundsOf' for every declaration of a program, each read once,
+-- when the run first enters it; and a module's own for a key no
+-- declaration has, as @cmd@ asks for.
+boundsTable :: Constraints -> CoreProgram -> Key -> [Bound]
+boundsTable cons core = \key -> fromMaybe (boundsOf cons key) (LazyMap.lookup key table)
+  where
+    table = LazyMap.fromSet (boundsOf cons) (Map.keysSet (cpDecls core))
 
 -- | The constraints that cover a declaration as they are written
 -- (spec 11): the module's, then its own, each the conjuncts it is
