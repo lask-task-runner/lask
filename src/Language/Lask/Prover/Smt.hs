@@ -12,6 +12,7 @@ module Language.Lask.Prover.Smt
     shownNumber,
     rationalValue,
     simpler,
+    briefNumber,
   )
 where
 
@@ -150,22 +151,50 @@ rationalValue t = rational (T.words (T.filter (\ch -> ch /= '(' && ch /= ')') t)
 
 -- | Shorter numbers to show in place of one a model gives, simplest
 -- first: 0, then the number cut to no decimal place, then to one, and
--- so on to six, each rounded and then towards either side. None when
--- the number is short already: no more than two decimal places, and
--- less than a million.
+-- so on to six, each rounded and then towards either side, then the
+-- number cut to one, two and three significant digits, which is what
+-- shortens one very large or very small. None when the number is short
+-- already: no more than two decimal places, and less than a million.
 --
 -- >>> map shownNumber (simpler (4999 / 10000 - 1 / 10 ^ 30))
 -- ["0","1","0.5","0.4","0.49","0.499","0.4999","0.4998","0.49989","0.499899"]
+-- >>> map shownNumber (simpler (22227587 / 10 ^ 169))
+-- ["0","1","0.1","0.01","0.001","0.0001","0.00001","0.000001","2e-162","2.2e-162","2.22e-162"]
 -- >>> simpler 1.5
 -- []
+-- >>> map shownNumber (simpler (2 / 10 ^ 162))
+-- ["0","1","0.1","0.01","0.001","0.0001","0.00001","0.000001"]
 simpler :: Rational -> [Scientific]
 simpler r
   | short = []
-  | otherwise = map fromRational (filter (/= r) (unique (0 : concat [[cut round k, cut floor k, cut ceiling k] | k <- [0 .. 6 :: Int]])))
+  | otherwise = map fromRational (filter (/= r) (unique (0 : concat [[cut round k, cut floor k, cut ceiling k] | k <- [0 .. 6 :: Int]] <> [significant k | r /= 0, k <- [1 .. 3]])))
   where
     short = abs r < 1000000 && denominator (r * 100) == 1
     cut f k = fromInteger (f (r * 10 ^ k)) / 10 ^ k
+    -- Rounded to k significant digits.
+    significant k =
+      let e = magnitude (abs r) - k + 1
+       in fromInteger (round (r / 10 ^^ e)) * 10 ^^ e
+    -- The exponent of the leading digit.
+    magnitude a = length (takeWhile (<= a) [10 ^^ n | n <- [lo ..]]) + lo - 1
+      where
+        lo = negate (length (show (denominator a))) - 1
     unique = foldr (\x xs -> x : filter (/= x) xs) []
+
+-- | A number shown in a message: whole when it has few digits, and
+-- otherwise cut in the middle, with the count of its digits, since no
+-- one reads hundreds of them.
+--
+-- >>> briefNumber "1.5"
+-- "1.5"
+-- >>> briefNumber (T.pack ("1." <> replicate 300 '0' <> "25"))
+-- "1.0000000000\8230\&000025 (303 digits)"
+briefNumber :: Text -> Text
+briefNumber t
+  | n <= 40 = t
+  | otherwise = T.take 12 t <> "\8230" <> T.takeEnd 6 t <> " (" <> T.pack (show n) <> " digits)"
+  where
+    n = T.length (T.filter (`elem` ['0' .. '9']) t)
 
 -- | A number as a message shows it: as the program writes it, and with
 -- an exponent when it is very large or very small.

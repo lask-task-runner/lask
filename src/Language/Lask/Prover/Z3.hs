@@ -9,6 +9,7 @@
 module Language.Lask.Prover.Z3
   ( Answer (..),
     solve,
+    solveLimited,
     solveIO,
     z3Version,
     resourceLimit,
@@ -89,22 +90,29 @@ z3Lock = unsafePerformIO (newMVar ())
 -- | 'solveIO' as a function: the same script is answered the same way
 -- (the module comment), so a query is as pure as what it asks.
 solve :: Text -> [Text] -> Answer
-solve script terms = unsafePerformIO (solveIO script terms)
-{-# NOINLINE solve #-}
+solve = solveLimited resourceLimit
+
+-- | 'solve' within another resource limit.
+solveLimited :: Int -> Text -> [Text] -> Answer
+solveLimited limit script terms = unsafePerformIO (solveIO' limit script terms)
+{-# NOINLINE solveLimited #-}
 
 -- | Ask Z3 whether the assertions of a script can all hold, and, when
 -- they can, the values of the terms given. With @LASK_PROVER_TRACE@
 -- naming a directory, each script is also written there with its
 -- answer (doc/development.md).
 solveIO :: Text -> [Text] -> IO Answer
-solveIO script terms = do
+solveIO = solveIO' resourceLimit
+
+solveIO' :: Int -> Text -> [Text] -> IO Answer
+solveIO' limit script terms = do
   -- The script and terms are evaluated before the lock is taken: they
   -- can be made of what another query answered, which takes it too.
   _ <- evaluate (T.length script + sum (map T.length terms))
-  withMVar z3Lock $ \_ -> solveLocked script terms
+  withMVar z3Lock $ \_ -> solveLocked limit script terms
 
-solveLocked :: Text -> [Text] -> IO Answer
-solveLocked script terms = do
+solveLocked :: Int -> Text -> [Text] -> IO Answer
+solveLocked limit script terms = do
   answer <- bracket open z3DelContext ask
   tracing <- lookupEnv "LASK_PROVER_TRACE"
   case tracing of
@@ -114,7 +122,7 @@ solveLocked script terms = do
     _ -> pure ()
   pure answer
   where
-    whole = "(set-option :rlimit " <> T.pack (show resourceLimit) <> ")\n" <> script <> "\n(check-sat)\n"
+    whole = "(set-option :rlimit " <> T.pack (show limit) <> ")\n" <> script <> "\n(check-sat)\n"
     open = bracket z3MkConfig z3DelConfig $ \cfg -> do
       BS.useAsCString "model" $ \k -> BS.useAsCString "true" $ \v -> z3SetParamValue cfg k v
       z3MkContext cfg

@@ -60,6 +60,21 @@ first_top(): String = serve(ports[0])
 type Digits = String where regex_test(it, "^[0-9]+$")
 digits(d: Digits): String = d
 version(a: Number): String = a >= 0 && floor(a) == a ? digits("#{a}") : "?"
+// The fields of a record, and a value a refined case head narrows.
+type Svc = Record<name: String, port: Port>
+field(s: Svc): String = serve(s.port)
+rebuilt(s: Svc): Svc = {name: s.name, port: s.port}
+narrowed(v: Number | String): String = case (v) {
+  Port -> serve(v)
+  else -> "?"
+}
+// Whole numbers stay whole under + - and a product with a constant.
+type Whole = Number where floor(it) == it
+sum(x: Whole, y: Whole): Whole = x + y - 3 * y
+// Not proven: each part of a literal is named on its own.
+next(p: Port): Array<Port> = [p, p + 1] // expect: W-REFINEMENT-UNPROVEN
+// Not proven: a half of a whole number.
+half_whole(x: Whole): Whole = x * 0.5 // expect: W-REFINEMENT-UNPROVEN
 // Not proven: nothing is known of n.
 unknown(n: Number): String = serve(n) // expect: W-REFINEMENT-UNPROVEN
 // Not proven: the guard leaves out fractions.
