@@ -66,6 +66,7 @@ builtinValueNames =
       "mul",
       "div",
       "mod",
+      "is_integer",
       "abs",
       "floor",
       "ceil",

@@ -5099,6 +5099,7 @@ The built-in library provides at least the following functions.
 - `mul`: `Function<Number, Number, Number>`
 - `div`: `Function<Number, Number, Number>`
 - `mod`: `Function<Number, Number, Number>`
+- `is_integer`: `Function<Number, Bool>`
 - `abs`: `Function<Number, Number>`
 - `floor`: `Function<Number, Number>`
 - `ceil`: `Function<Number, Number>`
@@ -5112,9 +5113,11 @@ The built-in library provides at least the following functions.
 
 Semantics:
 
-- `add`/`sub`/`mul`/`div`/`mod` have meaning equivalent to the arithmetic operators of 6.2.
+- `add`/`sub`/`mul`/`div` have meaning equivalent to the arithmetic operators `+ - * /` of 6.2.
 - If the divisor of `div` is 0, it is `E-RUNTIME-DIV-BY-ZERO`.
+- `mod(a, b)` is the remainder of `a` divided by `b` rounded down, `a - b * floor(a / b)`, computed exactly as numbers are (4.1): it is `0` or has the sign of `b`, and its magnitude is below that of `b`. `mod(7, 3)` is `1`, `mod(-7, 3)` is `2`, `mod(7, -3)` is `-2` and `mod(7.5, 2)` is `1.5`. There is no operator for it.
 - If the right-hand side of `mod` is 0, it is also `E-RUNTIME-DIV-BY-ZERO`.
+- `is_integer(x)` is whether `x` is an integer, that is, whether `floor(x) == x`.
 - `min`/`max` return the smaller and the larger of the two arguments respectively, and return the left argument when they are equal.
 - `sum(xs)` adds the elements from left to right. The sum of an empty array is `0`. A partial sum beyond the range of `Number` (4.1) is `E-RUNTIME-VALUE`, as for `add`.
 - `pow(base, exponent)` raises `base` to `exponent`. The exponent need not be an integer, and `pow(0, 0)` is `1`. A result that is not a real number (for example a negative base with a fractional exponent) is `E-RUNTIME-VALUE`.
