@@ -271,6 +271,23 @@ spec = do
       hasAtom "within = 1" (0, 0, 6, SemanticTokenTypes_Variable)
       hasAtom "f(within: Number) = within" (0, 20, 6, SemanticTokenTypes_Variable)
 
+  -- `where` is a contextual keyword (spec 3.3): a keyword directly
+  -- after the type of an annotation or a type alias, an identifier
+  -- anywhere else.
+  describe "the contextual keyword `where`" $ do
+    it "marks `where` after the type of an alias and of an annotation" $ do
+      hasAtom "type Port = Number where it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where it > 0): Number = p" (0, 12, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number): String where length(it) > 0 = \"x\"" (0, 21, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type P = m.Port where it > 1" (0, 16, 5, SemanticTokenTypes_Keyword)
+    it "marks `where` after a type with arguments" $ do
+      hasAtom "type A = Array<Number> where size(it) > 0" (0, 23, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type A = Array<Array<Number>> where size(it) > 0" (0, 30, 5, SemanticTokenTypes_Keyword)
+    it "leaves `where` an identifier elsewhere" $ do
+      hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 < 2 > where" (0, 33, 5, SemanticTokenTypes_Variable)
+
   describe "command schemas (spec ch. 5)" $ do
     let decl =
           "command { \"go\" } on #golang:1.25 schema { \"go\": { root: { closed: true, style: \"single-dash\", description: \"the Go tool\" }, \
@@ -623,6 +640,7 @@ spec = do
     it "offers the contextual keywords" $ do
       ls <- labels "test.lask" "f() w" 0 5
       ls `shouldSatisfy` elem "within"
+      ls `shouldSatisfy` elem "where"
 
   describe "completion edge cases" $ do
     it "offers builtins in an empty document" $ do

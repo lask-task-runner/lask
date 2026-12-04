@@ -50,7 +50,7 @@ import Language.LSP.VFS (virtualFileText, virtualFileVersion)
 import Control.Exception (IOException)
 import qualified Control.Exception as E
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.List (minimumBy, partition, sortOn, tails)
+import Data.List (inits, minimumBy, partition, sortOn, tails)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
@@ -424,7 +424,7 @@ lexSemanticTokensIn commandWordSpans fileName src =
   case lexTokensWithComments fileName src of
     Left e -> Left $ T.pack $ pretty e
     Right (ts, comments) ->
-      let onSpans = commandOnSpans ts <> withinSpans ts
+      let onSpans = commandOnSpans ts <> withinSpans ts <> whereSpans ts
           keywordOn (sp, typ)
             | sp `elem` onSpans = (sp, SemanticTokenTypes_Keyword)
             | otherwise = (sp, typ)
@@ -484,6 +484,36 @@ lexSemanticTokensIn commandWordSpans fileName src =
           ("instance", Tok.TLowerId _, _) -> True
           _ -> False
       ]
+
+    -- @where@ is a keyword only directly after the type of an
+    -- annotation or of a type alias (spec 3.3, 4.7). A type ends in an
+    -- upper-case name, or in the @>@ that closes the arguments of one;
+    -- in an expression no identifier follows an upper-case name, and a
+    -- @>@ there is a comparison, with no @<@ after an upper-case name to
+    -- close. A @>>@ is two closing brackets, as the parser reads it.
+    whereSpans toks =
+      [ sp
+      | (before, Tok.Spanned sp (Tok.TLowerId "where")) <- zip (inits (map Tok.spannedValue toks)) toks,
+        endsType (reverse before)
+      ]
+      where
+        endsType rev = case rev of
+          Tok.TUpperId _ : _ -> True
+          Tok.TOp Tok.OpGt : rest -> closes (1 :: Int) rest
+          Tok.TOp Tok.OpCompR : rest -> closes 2 rest
+          _ -> False
+        closes depth rev = case rev of
+          [] -> False
+          Tok.TOp Tok.OpGt : rest -> closes (depth + 1) rest
+          Tok.TOp Tok.OpCompR : rest -> closes (depth + 2) rest
+          Tok.TOp Tok.OpLt : rest
+            | depth == 1 -> case rest of
+                Tok.TUpperId _ : _ -> True
+                _ -> False
+            | otherwise -> closes (depth - 1) rest
+          t : rest
+            | t `elem` [Tok.TAssign, Tok.TLBrace, Tok.TRBrace, Tok.TNewline] -> False
+            | otherwise -> closes depth rest
 
     spanStart (S.Span s _) = Just s
     spanStart S.NoSpan = Nothing
@@ -1244,7 +1274,7 @@ languageCompletion path src (Position pl pc)
           map Tok.keywordText [minBound .. maxBound :: Tok.Keyword]
             <> ["true", "false", "null"]
             -- Keywords only where they appear (spec 3.3).
-            <> ["access", "class", "instance", "on", "schema", "within"]
+            <> ["access", "class", "instance", "on", "schema", "where", "within"]
       ]
 
     -- After a dot: the public members of a namespace, else the fields
