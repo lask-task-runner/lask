@@ -491,12 +491,30 @@ lexSemanticTokensIn commandWordSpans fileName src =
     -- in an expression no identifier follows an upper-case name, and a
     -- @>@ there is a comparison, with no @<@ after an upper-case name to
     -- close. A @>>@ is two closing brackets, as the parser reads it.
+    --
+    -- @it@ is a keyword inside the predicate that follows (3.3), which
+    -- is an expression: it ends at a @)@, @]@, @}@, @,@, @=@ or @within@
+    -- outside brackets of its own, or at the end of the line. An @it@
+    -- after a dot is a field.
     whereSpans toks =
-      [ sp
-      | (before, Tok.Spanned sp (Tok.TLowerId "where")) <- zip (inits (map Tok.spannedValue toks)) toks,
-        endsType (reverse before)
-      ]
+      concat
+        [ sp : itSpans (drop 1 after)
+        | (before, after@(Tok.Spanned sp (Tok.TLowerId "where") : _)) <- zip (inits (map Tok.spannedValue toks)) (tails toks),
+          endsType (reverse before)
+        ]
       where
+        itSpans = go (0 :: Int) Nothing
+          where
+            go depth prev ts = case ts of
+              [] -> []
+              Tok.Spanned sp t : rest
+                | depth == 0, ends t -> []
+                | t `elem` [Tok.TLParen, Tok.TLBracket, Tok.TLBrace] -> go (depth + 1) (Just t) rest
+                | t `elem` [Tok.TRParen, Tok.TRBracket, Tok.TRBrace] -> go (depth - 1) (Just t) rest
+                | t == Tok.TLowerId "it", prev /= Just Tok.TDot -> sp : go depth (Just t) rest
+                | otherwise -> go depth (Just t) rest
+            ends t =
+              t `elem` [Tok.TRParen, Tok.TRBracket, Tok.TRBrace, Tok.TComma, Tok.TAssign, Tok.TNewline, Tok.TLowerId "within"]
         endsType rev = case rev of
           Tok.TUpperId _ : _ -> True
           Tok.TOp Tok.OpGt : rest -> closes (1 :: Int) rest
