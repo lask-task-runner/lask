@@ -396,6 +396,7 @@ test-suite lask-unit
       Command.Lask.CompleteSpec
       Command.Lask.FmtSpec
       Command.Lask.TableSpec
+      Language.Lask.AccessImpliesSpec
       Language.Lask.AccessParseSpec
       Language.Lask.AccessSpec
       Language.Lask.Builtins.DocSpec

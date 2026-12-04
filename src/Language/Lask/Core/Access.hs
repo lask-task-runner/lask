@@ -40,6 +40,7 @@ module Language.Lask.Core.Access
     channelFlows,
     secretFindings,
     secretAdvisories,
+    withinAdvisories,
     programMarksSecrets,
 
     -- * Constraints
@@ -1463,6 +1464,64 @@ secretAdvisories core
                ChOption k -> "in the run option '" <> k <> "', which is given to the engine client on a command line of the host; give it in 'env'"
                _ -> "in the command string, from which the programs the command runs are given it as arguments, which the host's process list shows; give it in 'env' to a program that reads the variable itself"
            )
+
+-- | The advisories of the access constraints themselves (spec 10.11,
+-- 14.2), decided by 'implies' without reading the program:
+--
+-- * @W-WITHIN-EMPTY@: the terms a declaration is checked against admit
+--   no use together, and none of them says so with @runs: false@.
+-- * @W-WITHIN-REDUNDANT@: a term another term of the same check implies,
+--   which adds nothing; of two that imply each other, the later.
+withinAdvisories :: Constraints -> [Advisory]
+withinAdvisories cons = sortOn advSpan (concatMap ofModule (Map.elems cons))
+  where
+    ofModule (m, fs) =
+      let mod' = live m
+       in checked mod' [] <> concat [checked mod' own | f <- Map.elems fs, let own = live f, not (null own)]
+
+    live = filter (bounds . cvConstraint)
+
+    -- The module's terms with a function's, or the module's alone; what
+    -- is reported is placed in the terms that are the function's.
+    checked mod' own =
+      let terms = groupTerms (mod' <> own)
+          ownTerms = if null own then terms else groupTerms own
+          whole = map cvConstraint (mod' <> own)
+          emptyHere =
+            admitsNothing whole
+              && not (any ((== Just []) . conRuns) whole)
+              && (null own || not (admitsNothing (map cvConstraint mod')))
+       in [ Advisory WWithinEmpty (cvSpan first) ("no use fits " <> renderBound (mod' <> own) <> " at once, so what they cover can run no command; write runs: false if that is what is meant")
+          | emptyHere,
+            first : _ <- [own <> mod']
+          ]
+            <> [ Advisory WWithinRedundant (cvSpan t) (term t <> " adds nothing: " <> term o <> placeOf o <> " implies it")
+               | not (admitsNothing whole),
+                 (i, (t, ts)) <- zip [0 :: Int ..] terms,
+                 (t, ts) `elem` ownTerms,
+                 Just (o, _) <- [firstImplying i (t, ts) terms]
+               ]
+
+    -- The terms as written: the conjuncts read from one name, or one
+    -- pair of braces, are one term, placed where it is written.
+    groupTerms cvs = [(cv, [c | c <- cvs, cvSpan c == cvSpan cv]) | (n, cv) <- zip [0 :: Int ..] cvs, cvSpan cv `notElem` map cvSpan (take n cvs)]
+
+    implied ts os = all (\t -> any (\o -> implies (cvConstraint o) (cvConstraint t)) os) ts
+
+    -- Another term that implies this one: an earlier one, or a later one
+    -- this one does not imply in turn.
+    firstImplying i (_, ts) terms =
+      case [ (o, os)
+           | (j, (o, os)) <- zip [0 :: Int ..] terms,
+             j /= i,
+             implied ts os,
+             j < i || not (implied os ts)
+           ] of
+        x : _ -> Just x
+        [] -> Nothing
+
+    term cv = maybe ("within " <> T.drop (T.length "within ") (renderConstraint (cvConstraint cv))) ("within " <>) (cvName cv)
+    placeOf o = maybe " of the module" (\f -> " of '" <> f <> "'") (cvFunction o)
 
 -- | What each entry of a table or record can be: those of a literal,
 -- or of a static value.
