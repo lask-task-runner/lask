@@ -97,3 +97,16 @@ signed(a: Number): String = floor(a) == a ? digits("#{a}") : "?" // expect: W-RE
 each_number(xs: Array<Number>): Array<String> = map(xs, \(p) -> serve(p)) // expect: W-REFINEMENT-UNPROVEN
 // Not proven: strings are not ordered.
 ordered(s: String): String = s > "" ? named(s) : "?" // expect: W-REFINEMENT-UNPROVEN
+// is_integer is is_int, and mod is the remainder (15.2): of a positive
+// divisor in [0, divisor), whole of whole numbers.
+type WholeInt = Number where is_integer(it)
+type OneDigit = Number where it >= 0 && it <= 9 && is_integer(it)
+type EvenNumber = Number where mod(it, 2) == 0
+product_whole(x: WholeInt, y: WholeInt): WholeInt = x * y + 1
+whole_port(x: WholeInt): Port = x >= 1 && x <= 65535 ? x : 1
+digit_of(n: WholeInt): OneDigit = mod(n, 10)
+bucket_of(n: WholeInt, k: WholeInt): WholeInt = k > 0 ? mod(n, k) : 0
+below_of(n: Number, k: Number): Number where it < k = k > 0 ? mod(n, k) : k - 1
+doubled(n: WholeInt): EvenNumber = n * 2
+// Not proven: the remainder of a fraction is a fraction.
+last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: W-REFINEMENT-UNPROVEN
