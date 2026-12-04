@@ -271,6 +271,8 @@ advises c lask = withProject [("main.lask", src)] $ \dir -> do
       WCliParamShadowed -> ("show(--help: Bool = false): Bool = help\n", ["check"])
       WExportInconsistent -> ("export a() = 1\nb() = 2\n", ["check"])
       WBoundRedundant -> ("f<T: orderable + orderable>(x: T): T = x\n", ["check"])
+      WWithinEmpty -> ("f(): String within { runs: [\"local\"] } & { outbound: false } = \"x\"\n", ["check"])
+      WWithinRedundant -> ("f(): String within { outbound: false, inbound: false } & { outbound: false } = \"x\"\n", ["check"])
       -- Nothing listens on the discard port.
       WObsExport -> ("f(): String = \"ok\"\n", ["eval", "--otlp-endpoint", "http://127.0.0.1:9", "f"])
 

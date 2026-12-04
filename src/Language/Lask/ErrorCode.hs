@@ -91,6 +91,8 @@ data AdvisoryCode
   | WCliParamShadowed
   | WExportInconsistent
   | WBoundRedundant
+  | WWithinEmpty
+  | WWithinRedundant
   | WObsExport
   deriving (Show, Eq, Ord, Enum, Bounded)
 
@@ -106,6 +108,8 @@ advisoryText c = case c of
   WCliParamShadowed -> "W-CLI-PARAM-SHADOWED"
   WExportInconsistent -> "W-EXPORT-INCONSISTENT"
   WBoundRedundant -> "W-BOUND-REDUNDANT"
+  WWithinEmpty -> "W-WITHIN-EMPTY"
+  WWithinRedundant -> "W-WITHIN-REDUNDANT"
 
 -- | Error stage (spec 14.3).
 data Stage

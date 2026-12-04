@@ -9,7 +9,7 @@ import Support.Harness
 import System.Directory (doesFileExist, getTemporaryDirectory)
 import System.Environment (getEnvironment)
 import System.FilePath ((</>))
-import System.IO (Handle, hGetLine)
+import System.IO (Handle, IOMode (WriteMode), hClose, hGetLine, openFile)
 import System.Posix.Signals (sigINT, signalProcess)
 import System.Process
 import System.Timeout (timeout)
@@ -43,6 +43,7 @@ spec = beforeAll findLask $ do
         Just pid <- getPid ph
         signalProcess sigINT pid
         code <- timeout 20000000 (waitForProcess ph)
+        hClose out
         show code `shouldBe` "Just ExitSuccess"
         cs <- calls state
         cs `shouldSatisfy` any ("pull grafana/otel-lgtm:" `isPrefixOf`)
@@ -57,6 +58,7 @@ spec = beforeAll findLask $ do
         resExit stopped `shouldBe` 0
         resErr stopped `shouldSatisfy` isInfixOf "stopped lask-otel"
         code <- timeout 20000000 (waitForProcess ph)
+        hClose out
         show code `shouldBe` "Just ExitSuccess"
     it "leaves the viewer running under --detach once it is up" $ \lask ->
       withFakeDocker $ \state engineEnv -> do
@@ -134,13 +136,18 @@ spec = beforeAll findLask $ do
     startLask lask engineEnv args = do
       tmp <- getTemporaryDirectory
       base <- getEnvironment
+      -- Its stderr goes nowhere rather than to a pipe no one reads:
+      -- a pipe whose handle the test drops is closed once that handle
+      -- is collected, and what lask writes there next ends it with
+      -- SIGPIPE (exit code -13).
+      sink <- openFile "/dev/null" WriteMode
       (_, Just out, _, ph) <-
         createProcess
           (proc lask args)
             { cwd = Just tmp,
               env = Just (engineEnv <> [(k, v) | (k, v) <- base, k `notElem` map fst engineEnv]),
               std_out = CreatePipe,
-              std_err = CreatePipe
+              std_err = UseHandle sink
             }
       pure (out, ph)
     -- Read stdout up to the line that says how to stop the server.
