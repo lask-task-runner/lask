@@ -108,5 +108,11 @@ digit_of(n: WholeInt): OneDigit = mod(n, 10)
 bucket_of(n: WholeInt, k: WholeInt): WholeInt = k > 0 ? mod(n, k) : 0
 below_of(n: Number, k: Number): Number where it < k = k > 0 ? mod(n, k) : k - 1
 doubled(n: WholeInt): EvenNumber = n * 2
+// Parity: odd and odd make even, and of two whole numbers in a row
+// one is even.
+type OddNumber = Number where is_integer(it) && mod(it, 2) == 1
+odd_sum(a: OddNumber, b: OddNumber): EvenNumber = a + b
+even_next(n: WholeInt): OddNumber = mod(n, 2) == 0 ? n + 1 : n
+consecutive(n: WholeInt): EvenNumber = n * (n + 1)
 // Not proven: the remainder of a fraction is a fraction.
 last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: W-REFINEMENT-UNPROVEN

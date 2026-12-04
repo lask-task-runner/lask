@@ -52,7 +52,7 @@ import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Regex (searchRegex)
 import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
-import Language.Lask.Runtime.Value (doubleQuotient, formatNumber)
+import Language.Lask.Runtime.Value (doubleQuotient, formatNumber, remainder)
 import Language.Lask.Span (Span)
 import Language.Lask.Types (Field (..), Type (..))
 
@@ -170,7 +170,8 @@ decide st ob = case obGoal ob of
             -- number): otherwise the check may hold at them after all.
             pinned = ["(= " <> t <> " " <> v <> ")" | (t, _, v, _) <- given]
             -- Each quotient is taken to be the one division gives of
-            -- the operands a way of reaching the crossing has: left
+            -- the operands a way of reaching the crossing has, and so
+            -- is each remainder of a divisor not a literal: left
             -- unknown, a quotient lets the contract of a parameter hold
             -- at values it never holds at, as `b` is 0 for
             -- `floor(b / 2) * 2 != b`, and the goal hold at values it
@@ -222,19 +223,21 @@ decide st ob = case obGoal ob of
           known' = Set.union known more
        in if known' == known then known else reach known'
     shown = [(t, n) | (t, n) <- nub (obShown ob), t `Set.member` asked]
-    quotients = [q | q@(x, y, v) <- sQuotients st, not (Set.disjoint (symbols (x <> y <> v)) asked)]
-    operands = concat [[x, y] | (x, y, _) <- quotients]
+    quotients = [q | q@(x, y, v, _) <- sQuotients st, not (Set.disjoint (symbols (x <> y <> v)) asked)]
+    operands = concat [[x, y] | (x, y, _, _) <- quotients]
     -- A quotient and its operands as the model of a way of reaching
     -- the crossing has them, and that the quotient is so at those
     -- operands; nothing of a quotient whose divisor is zero there,
     -- which that way does not compute.
-    dividedAt m (x, y, v) = do
+    dividedAt m (x, y, v, how) = do
       a <- numberAt m x
       b <- numberAt m y
       if b == 0
         then pure ([], [])
         else do
-          q <- doubleQuotient a b
+          q <- case how of
+            Quotient -> doubleQuotient a b
+            Remainder -> Just (remainder a b)
           let at = ["(= " <> x <> " " <> realLit a <> ")", "(= " <> y <> " " <> realLit b <> ")"]
               is = "(= " <> v <> " " <> realLit q <> ")"
           pure (at <> [is], ["(=> (and " <> T.unwords at <> ") " <> is <> ")"])
@@ -330,11 +333,15 @@ data St = St
     -- | Each arithmetic result: when it is below the least magnitude,
     -- and the exact result it is otherwise.
     sFlushed :: Map Term (Term, Term),
-    -- | Each quotient, as its dividend, divisor and term: the prover
-    -- knows nothing of it but that the divisor is not zero, and a
-    -- counterexample is checked against the double quotient it is.
-    sQuotients :: [(Term, Term, Term)]
+    -- | Each quotient, and each remainder of a divisor that is not a
+    -- literal, as its dividend, divisor, term and what it is: the
+    -- prover knows little of it, and a counterexample is checked
+    -- against what it is.
+    sQuotients :: [(Term, Term, Term, Divided)]
   }
+
+-- | What a term the prover leaves unknown divides to.
+data Divided = Quotient | Remainder
 
 initial :: CoreProgram -> St
 initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty []
@@ -689,7 +696,7 @@ binary1 op a b = case op of
       (Just x, Just y) -> do
         declare "ldiv" "(declare-fun ldiv (Real Real) Real)"
         v <- named ("(ldiv " <> x <> " " <> y <> ")")
-        modify (\s -> s {sQuotients = sQuotients s <> [(x, y, v)]})
+        modify (\s -> s {sQuotients = sQuotients s <> [(x, y, v, Quotient)]})
         pure ("(not (= " <> y <> " 0.0))", SNum v)
       _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
   PEq -> (,) "true" <$> (SBool <$> equal a b)
@@ -743,8 +750,17 @@ equal1 a b = case (a, b) of
   (SBool x, _) -> with asBool x b
   (_, SBool y) -> with asBool y a
   (SNull, SNull) -> pure "true"
-  _ -> boolVar =<< freshName "_"
+  -- Values of too many cases to compare case by case (each2): each is
+  -- one term when its cases are all of one sort.
+  _ -> same [asNum, asStr, asBool]
   where
+    same [] = boolVar =<< freshName "_"
+    same (as' : rest) = do
+      x <- as' a
+      y <- as' b
+      case (x, y) of
+        (Just t, Just u) -> pure ("(= " <> t <> " " <> u <> ")")
+        _ -> same rest
     with as' x other = do
       o <- as' other
       case (o, other) of
@@ -797,7 +813,10 @@ builtin env b args = do
     ("mod", [x, y]) -> withArgs d $ each2 x y $ \x' y' -> numeric2 x' y' $ \t u -> do
       v <- if constant u
         then snd <$> arith ("(- " <> t <> " (* " <> u <> " (to_real (to_int (/ " <> t <> " " <> u <> ")))))")
-        else numVar =<< freshName "_"
+        else do
+          r <- numVar =<< freshName "_"
+          modify (\s -> s {sQuotients = sQuotients s <> [(t, u, r, Remainder)]})
+          pure r
       axiom ("(=> (> " <> u <> " 0.0) (and (>= " <> v <> " 0.0) (< " <> v <> " " <> u <> ")))")
       axiom ("(=> (< " <> u <> " 0.0) (and (<= " <> v <> " 0.0) (> " <> v <> " " <> u <> ")))")
       axiom ("(=> (and (is_int " <> t <> ") (is_int " <> u <> ")) (is_int " <> v <> "))")

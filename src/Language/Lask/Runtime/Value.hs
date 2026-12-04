@@ -20,6 +20,7 @@ module Language.Lask.Runtime.Value
     arithResult,
     divNumber,
     doubleQuotient,
+    remainder,
     errorValue,
     runtimeFailure,
     ioFailure,
@@ -180,6 +181,11 @@ outOfRange what = runtimeFailure ERuntimeValue ("the result of " <> what <> " is
 -- decimal that reads back as the same double.
 divNumber :: Text -> Scientific -> Scientific -> IO Scientific
 divNumber what a b = maybe (throwIO (outOfRange what)) pure (doubleQuotient a b)
+
+-- | @mod(a, b)@ for a nonzero @b@ (spec 15.2): @a - b * floor(a / b)@
+-- of the numbers themselves, exactly.
+remainder :: Scientific -> Scientific -> Scientific
+remainder a b = a - b * fromInteger (floor (toRational a / toRational b))
 
 -- | The quotient @/@ gives of a nonzero divisor, or Nothing when it is
 -- beyond the range of Number; the prover takes a quotient to be it

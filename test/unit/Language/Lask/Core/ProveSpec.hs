@@ -84,9 +84,29 @@ spec = describe "proveDecl" $ do
       [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
       other -> expectationFailure (show other)
 
+  it "shows no values a remainder of a divisor not a literal only seems to reach" $
+    -- mod(n, n) is 0, so mod(100, 0) fails for every n.
+    showsOnlyBroken "mod(mod(floor(100), mod(n, n)), min(n, floor(1)))" "!(is_integer(it))"
+
+  it "compares values of more cases than are compared case by case" $
+    -- At 100 the condition holds and the division by mod(65535, 3), 0,
+    -- fails: an unknown condition let 100 seem to reach the else.
+    showsOnlyBroken
+      "((clamp(n, 1, 100) + (2 == n ? n : n)) != ((n * n) < floor(0.5) ? abs(n) : ceil(n)) ? (mod(1, n) / mod(65535, 3)) : (floor(n) / n))"
+      "mod(it, 2) == 0"
+
   it "shows values under which a quotient breaks the check" $
     verdictsOf (program "n / 2" "it > 0")
       `shouldReturn` [Unproven (Just [("n", "0")])]
+
+-- | That any values shown for @f@ break its check when it runs at them.
+showsOnlyBroken :: Text -> Text -> Expectation
+showsOnlyBroken body predicate = do
+  let src = program body predicate
+  verdicts <- verdictsOf src
+  case verdicts of
+    [Unproven (Just [("n", v)])] | not ("\8230" `T.isInfixOf` v) -> outcome src ("to_number(\"" <> v <> "\")") `shouldReturn` Broken
+    _ -> pure ()
 
 -- | What evaluating @f@ at a value gave: its result, its check failing,
 -- or a failure before the check, which never reached it.
@@ -156,6 +176,7 @@ expr d =
       (3, binary <$> elements ["+", "-", "*"] <*> expr (d - 1) <*> expr (d - 1)),
       (1, binary "/" <$> expr (d - 1) <*> expr (d - 1)),
       (1, call "floor" <$> sequence [expr (d - 1)]),
+      (1, call "mod" <$> sequence [expr (d - 1), expr (d - 1)]),
       (1, call "ceil" <$> sequence [expr (d - 1)]),
       (1, call "abs" <$> sequence [expr (d - 1)]),
       (1, call <$> elements ["min", "max"] <*> sequence [expr (d - 1), expr (d - 1)]),
@@ -165,13 +186,15 @@ expr d =
   where
     conditional c a b = "(" <> c <> " ? " <> a <> " : " <> b <> ")"
 
--- | A predicate on @it@: no division, so that a failure of the check
--- is only ever the predicate not holding.
+-- | A predicate on @it@: no division by what may be zero, so that a
+-- failure of the check is only ever the predicate not holding.
 predicateOf :: Int -> Gen Text
 predicateOf 0 =
   oneof
     [ (\op l -> "it " <> op <> " " <> l) <$> elements [">", ">=", "<", "<=", "==", "!="] <*> literal,
-      pure "floor(it) == it"
+      pure "floor(it) == it",
+      pure "is_integer(it)",
+      pure "mod(it, 2) == 0"
     ]
 predicateOf d =
   frequency
