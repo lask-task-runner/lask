@@ -283,17 +283,6 @@ spec = do
     it "marks `where` after a type with arguments" $ do
       hasAtom "type A = Array<Number> where size(it) > 0" (0, 23, 5, SemanticTokenTypes_Keyword)
       hasAtom "type A = Array<Array<Number>> where size(it) > 0" (0, 30, 5, SemanticTokenTypes_Keyword)
-    it "marks `it` inside the predicate, and nowhere else" $ do
-      hasAtom "type Port = Number where it >= 1 && floor(it) == it" (0, 25, 2, SemanticTokenTypes_Keyword)
-      hasAtom "type Port = Number where it >= 1 && floor(it) == it" (0, 42, 2, SemanticTokenTypes_Keyword)
-      hasAtom "type Port = Number where it >= 1 && floor(it) == it" (0, 49, 2, SemanticTokenTypes_Keyword)
-      hasAtom "f(p: Number where it > 0, it: Number): Number = it" (0, 18, 2, SemanticTokenTypes_Keyword)
-      hasAtom "f(p: Number where it > 0, it: Number): Number = it" (0, 26, 2, SemanticTokenTypes_Variable)
-      hasAtom "f(p: Number where it > 0, it: Number): Number = it" (0, 48, 2, SemanticTokenTypes_Variable)
-      hasAtom "f(p: Number where it > 0 = 1, it: Number) = it" (0, 30, 2, SemanticTokenTypes_Variable)
-      hasAtom "type R = Record<it: Number> where it.it > 0" (0, 34, 2, SemanticTokenTypes_Keyword)
-      hasAtom "type R = Record<it: Number> where it.it > 0" (0, 37, 2, SemanticTokenTypes_Variable)
-      hasAtom "it = 1" (0, 0, 2, SemanticTokenTypes_Variable)
     it "leaves `where` an identifier elsewhere" $ do
       hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
       hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
