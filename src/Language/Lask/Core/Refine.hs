@@ -112,7 +112,7 @@ brokenStatically core binds what v k = do
 -- | The locals a contract's predicates read besides @it@.
 readsOf :: Contract -> Set Text
 readsOf k = case k of
-  KWhere _ c inner -> Set.union (maybe Set.empty readsOf inner) (Set.fromList [x | CVar (LocalRef x) <- map coreF (universe c), x /= "it"])
+  KWhere _ _ c inner -> Set.union (maybe Set.empty readsOf inner) (Set.fromList [x | CVar (LocalRef x) <- map coreF (universe c), x /= "it"])
   KArray c -> readsOf c
   KMap c -> readsOf c
   KRecord fs -> Set.unions (map (readsOf . snd) fs)
@@ -163,7 +163,7 @@ renderContracted t (Just k) = case (k, t) of
   _ -> renderType t
   where
     predicates c = case c of
-      KWhere p _ inner -> maybe [] predicates inner <> [p]
+      KWhere _ p _ inner -> maybe [] predicates inner <> [p]
       _ -> []
     nested et e = case e of
       KWhere {} -> "(" <> renderContracted et (Just e) <> ")"

@@ -27,7 +27,7 @@ import Data.Scientific (Scientific)
 import Data.Text (Text)
 import Language.Lask.Span (Span)
 import qualified Data.Map.Strict as Map
-import Language.Lask.Types (Type, applySubst)
+import Language.Lask.Types (Refinement (..), Type, applySubst)
 
 data Core = Core {coreSpan :: Span, coreF :: CoreF}
   deriving (Show, Eq)
@@ -110,11 +110,11 @@ data CoreF
 -- contract: a 'Contract' is built only where something is to be
 -- checked.
 data Contract
-  = -- | A predicate: as written, for messages, help and hover; as
-    -- core, in which the local @it@ is the value; and the contract of
-    -- the type it refines, when that has one, as an alias of another
-    -- refined alias does.
-    KWhere Text Core (Maybe Contract)
+  = -- | A predicate: how it is held, proved or assumed; as written,
+    -- for messages, help and hover; as core, in which the local @it@
+    -- is the value; and the contract of the type it refines, when that
+    -- has one, as an alias of another refined alias does.
+    KWhere Refinement Text Core (Maybe Contract)
   | -- | Every element.
     KArray Contract
   | -- | Every value of a map.
@@ -140,7 +140,7 @@ data ParamCheck = ParamCheck
 -- | The predicates of a contract, as written.
 contractPredicates :: Contract -> [Text]
 contractPredicates k = case k of
-  KWhere p _ inner -> maybe [] contractPredicates inner <> [p]
+  KWhere _ p _ inner -> maybe [] contractPredicates inner <> [p]
   KArray c -> contractPredicates c
   KMap c -> contractPredicates c
   KRecord fs -> concatMap (contractPredicates . snd) fs
@@ -278,7 +278,7 @@ substCoreTypes pairs = transformCore one
 -- | Put types in for type variables in the member types of a contract.
 substContract :: Map.Map Text Type -> Contract -> Contract
 substContract m k = case k of
-  KWhere p c inner -> KWhere p c (fmap (substContract m) inner)
+  KWhere r p c inner -> KWhere r p c (fmap (substContract m) inner)
   KArray c -> KArray (substContract m c)
   KMap c -> KMap (substContract m c)
   KRecord fs -> KRecord [(f, substContract m c) | (f, c) <- fs]

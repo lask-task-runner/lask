@@ -34,6 +34,7 @@ import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.TokenStream
 import Text.Megaparsec hiding (State, Token, Tokens, token)
 import qualified Text.Megaparsec as MP
+import Language.Lask.Types (Refinement (..), refinementKeyword)
 
 type P = ParsecT Void TokStream (State [Spanned Token])
 
@@ -713,7 +714,8 @@ pType = do
     _ -> SType (stypeSpan t <> stypeSpan (last ts)) (SUnion (t : ts))
 
 -- | The outermost type of an annotation or of a type alias, which
--- may carry a refinement, @T where e@ (spec 4.7). @where@ is a
+-- may carry a refinement, @T where e@, or @T where!! e@ for one that is
+-- assumed (spec 4.7). @where@ is a
 -- contextual keyword: no identifier can follow a type there. The
 -- predicate is an expression, which ends where an expression does: at
 -- a @)@, a @,@, a @=@, a @within@ or the end of the line.
@@ -722,8 +724,9 @@ pRefinedType = do
   t <- pType
   option t $ do
     _ <- contextual "where"
+    r <- option Proved (Assumed <$ sym TBangBang)
     e <- pExpr
-    pure (SType (stypeSpan t <> exprSpan e) (SRefined t e))
+    pure (SType (stypeSpan t <> exprSpan e) (SRefined r t e))
 
 pSingleType :: P SType
 pSingleType = choice [pQualifiedNamed, pUnqualified]

@@ -1152,7 +1152,7 @@ valueOf s = case s of
 -- | A contract and those of the types it refines.
 within :: Contract -> [Contract]
 within k = case k of
-  KWhere _ _ (Just inner) -> k : within inner
+  KWhere _ _ _ (Just inner) -> k : within inner
   _ -> [k]
 
 -- | Take a contract as holding of a value.
@@ -1196,7 +1196,7 @@ contractGoal env s k = do
 -- | 'contractGoal' of a value that is not one of alternatives.
 contractGoal1 :: Env -> Sym -> Contract -> M (Maybe Term)
 contractGoal1 env s k = case k of
-  KWhere _ predicate inner -> do
+  KWhere _ _ predicate inner -> do
     (d, v) <- tr env {eLocals = Map.insert "it" s (eLocals env)} predicate
     b <- asBool v
     rest <- maybe (pure (Just "true")) (contractGoal env s) inner

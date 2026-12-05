@@ -43,6 +43,7 @@ import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.Scope (childExprs)
 import Numeric (showHex)
 import Test.QuickCheck
+import Language.Lask.Types (Refinement (..), refinementKeyword)
 
 ex :: ExprF -> Expr
 ex = Expr NoSpan
@@ -188,7 +189,7 @@ genType d = frequency [(5, genSingleType d), (1, ty . SUnion <$> vectorOf' 2 3 (
 -- | The outermost type of an annotation or of a type alias, which may
 -- carry a refinement (spec 4.7).
 genAnnotType :: Int -> Gen SType
-genAnnotType d = frequency [(4, genType d), (1, ty <$> (SRefined <$> genType d <*> genPredicate d))]
+genAnnotType d = frequency [(4, genType d), (1, ty <$> (SRefined <$> elements [Proved, Assumed] <*> genType d <*> genPredicate d))]
 
 -- | A predicate: an expression of the kind a refinement is written
 -- with, which ends where the type it refines does.
@@ -476,7 +477,7 @@ shrinkType (SType _ f) = ty <$> ([SAny | f /= SAny] <> structural)
       SNamed q n as -> [SNamed Nothing n as | isJust q] <> [SNamed q n as' | as' <- shrinkList shrinkType as]
       -- A union of one member is that member, and no member is a union.
       SUnion ts -> map stypeF ts <> [SUnion ts' | ts' <- shrinkList shrinkSingle ts, length ts' >= 2]
-      SRefined t e -> stypeF t : ([SRefined t' e | t' <- shrinkType t] <> [SRefined t e' | e' <- shrinkExpr e])
+      SRefined r t e -> stypeF t : ([SRefined r t' e | t' <- shrinkType t] <> [SRefined r t e' | e' <- shrinkExpr e])
       _ -> []
 
 shrinkSingle :: SType -> [SType]
@@ -675,7 +676,7 @@ typ (SType _ f) = case f of
   SFunction ps r -> "Function<" <> commas (map typ (ps <> [r])) <> ">"
   SNamed q n as -> maybe "" (<> ".") q <> n <> (if null as then "" else "<" <> commas (map typ as) <> ">")
   SUnion ts -> T.intercalate " | " (map typ ts)
-  SRefined t e -> typ t <> " where " <> expr Inline 0 False e
+  SRefined r t e -> typ t <> " " <> refinementKeyword r <> " " <> expr Inline 0 False e
 
 -- | A key as an identifier where it is one, quoted otherwise.
 key :: Text -> Text

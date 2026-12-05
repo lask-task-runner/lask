@@ -196,7 +196,7 @@ buildFunctionHelp path src decl mCore doc envs =
       Nothing -> AST.renderSType . unrefined <$> ann
 
     unrefined t = case AST.stypeF t of
-      AST.SRefined b _ -> b
+      AST.SRefined _ b _ -> b
       _ -> t
 
     variadicType n ann = case params of
