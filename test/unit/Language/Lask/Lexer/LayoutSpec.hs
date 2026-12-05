@@ -125,6 +125,24 @@ spec = do
       kept [a, TAssign, w] [b]
       kept [a, TOp OpGt, w] [b]
 
+    it "drops a newline before the where!! of an assumed refinement" $ do
+      dropped [TUpperId "Number"] [w, TBangBang, it', TOp OpGt, TNumber 0]
+      dropped [TUpperId "Array", TOp OpLt, TUpperId "T", TOp OpGt] [w, TBangBang, it']
+
+    it "drops a newline after the where!! of an assumed refinement" $ do
+      dropped [TUpperId "Number", w, TBangBang] [it', TOp OpGt, TNumber 0]
+      dropped [TUpperId "Array", TOp OpLt, TUpperId "T", TOp OpGt, w, TBangBang] [it']
+
+    it "drops a newline between where and its !!" $
+      dropped [TUpperId "Number", w] [TBangBang, it']
+
+    it "keeps a newline before a secret value named where" $ do
+      kept [TUpperId "Number"] [w, TBangBang, TAssign, TNumber 1]
+      kept [TUpperId "Number"] [w, TBangBang, TColon, TUpperId "Number"]
+
+    it "keeps a newline after a !! that does not follow a refinement's where" $
+      kept [a, TBangBang] [b]
+
   describe "Layout: any token list" $ do
     prop "keeps every token but newlines, in order" $
       forAll genTokens $ \ts -> filter (/= nl) (lay ts) === filter (/= nl) ts
