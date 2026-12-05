@@ -34,7 +34,7 @@ import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.TokenStream
 import Text.Megaparsec hiding (State, Token, Tokens, token)
 import qualified Text.Megaparsec as MP
-import Language.Lask.Types (Refinement (..), refinementKeyword)
+import Language.Lask.Types (Refinement (..))
 
 type P = ParsecT Void TokStream (State [Spanned Token])
 

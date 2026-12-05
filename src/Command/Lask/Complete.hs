@@ -82,7 +82,7 @@ import System.Directory (doesDirectoryExist, getFileSize, listDirectory)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.IO (hSetEncoding, stdout, utf8)
 import System.Timeout (timeout)
-import Language.Lask.Types (Refinement (..), refinementKeyword)
+import Language.Lask.Types (refinementKeyword)
 
 -- Protocol ---------------------------------------------------------------------
 
