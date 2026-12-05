@@ -1482,6 +1482,9 @@ elabPredicate :: Ctx -> FilePath -> Locals -> Type -> Expr -> TC Core
 elabPredicate ctx path scope base e = do
   predicateFragment (Map.keysSet scope) e
   c <- withLocalContracts (const Map.empty) (check ctx path (Map.insert "it" base scope) e TyBool)
+  case [x | x <- universeCore c, CIndex {} <- [coreF x]] of
+    x : _ -> abort . diag ETypeRefinement (coreSpan x) $ "an index of an array or a map cannot be written in a predicate: a predicate reads a field of a record only"
+    [] -> pure ()
   -- A name of the fragment that a declaration of the program takes
   -- (15.1) is no longer the built-in the fragment means.
   case [(coreSpan x, n) | x <- universeCore c, CVar r <- [coreF x], n <- declared r] of
@@ -1503,9 +1506,9 @@ predicateBuiltinList :: Text
 predicateBuiltinList = "length, size, floor, is_integer, mod, contains, contains_array of a literal array and regex_test of a literal pattern"
 
 -- | The fragment a predicate is written in (spec 4.7): literals, @it@,
--- the parameters @names@ holds, arithmetic, comparison, logic, the
--- conditional, and calls of a few built-ins whose arguments are in it
--- too. Anything else is @E-TYPE-REFINEMENT@.
+-- the parameters @names@ holds, fields of records, arithmetic,
+-- comparison, logic, the conditional, and calls of a few built-ins
+-- whose arguments are in it too. Anything else is @E-TYPE-REFINEMENT@.
 predicateFragment :: Set Text -> Expr -> TC ()
 predicateFragment names = go
   where
@@ -1527,6 +1530,12 @@ predicateFragment names = go
       ENot a -> go a
       ENeg a -> go a
       ECond c a b -> go c >> go a >> go b
+      -- A field of a record, by name or by a string literal; type
+      -- checking tells an index of an array or a map, which is not.
+      EDot a _ -> go a
+      EIndex a k
+        | Expr _ (EString ps) <- k, all isChunk ps -> go a
+        | otherwise -> outside sp "an index that is not a string literal"
       ECall (Expr _ (EVar fn)) args
         | fn `elem` predicateBuiltins,
           Just pos <- mapM positional args ->
@@ -1557,7 +1566,7 @@ predicateFragment names = go
       _ -> outside sp "a pattern of regex_test that is not a literal"
     outside :: Span -> Text -> TC ()
     outside sp what =
-      abort . withNote ("a predicate is written with literals, it, the parameters declared before it, + - * /, comparisons, && || !, ? :, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $
+      abort . withNote ("a predicate is written with literals, it, the parameters declared before it, fields of records, + - * /, comparisons, && || !, ? :, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $
         what <> " cannot be written in a predicate"
 
 -- Lambdas and parameters ----------------------------------------------------------
