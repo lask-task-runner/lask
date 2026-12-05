@@ -1500,10 +1500,10 @@ elabPredicate ctx path scope base e = do
 
 -- | The built-ins a predicate may call (spec 4.7).
 predicateBuiltins :: [Text]
-predicateBuiltins = ["length", "size", "floor", "is_integer", "mod", "contains", "contains_array", "regex_test"]
+predicateBuiltins = ["length", "size", "is_empty", "floor", "ceil", "abs", "min", "max", "clamp", "is_integer", "mod", "contains", "starts_with", "ends_with", "contains_array", "regex_test"]
 
 predicateBuiltinList :: Text
-predicateBuiltinList = "length, size, floor, is_integer, mod, contains, contains_array of a literal array and regex_test of a literal pattern"
+predicateBuiltinList = "length, size, is_empty, floor, ceil, abs, min, max, clamp, is_integer, mod, contains, starts_with, ends_with, contains_array of a literal array and regex_test of a literal pattern"
 
 -- | The fragment a predicate is written in (spec 4.7): literals, @it@,
 -- the parameters @names@ holds, fields of records, arithmetic,
@@ -1516,9 +1516,10 @@ predicateFragment names = go
       ENull -> pure ()
       EBool _ -> pure ()
       ENumber _ -> pure ()
-      EString ps
-        | all isChunk ps -> pure ()
-        | otherwise -> outside sp "an interpolated string"
+      -- An interpolated string of what the fragment computes.
+      EString ps -> mapM_ part ps
+      EArray es -> mapM_ go es
+      EObject fs -> mapM_ (go . snd) fs
       EVar v
         | v == "it" || v `Set.member` names -> pure ()
         | otherwise ->
@@ -1526,10 +1527,16 @@ predicateFragment names = go
               "a predicate reads only it and the parameters declared before it, and '" <> v <> "' is neither"
       EBin o a b
         | o `elem` [OpAdd, OpSub, OpMul, OpDiv, OpEq, OpNe, OpLt, OpLe, OpGt, OpGe, OpAnd, OpOr] -> go a >> go b
+        -- A pipe into a built-in the fragment calls with one argument
+        -- is that call (6.2).
+        | OpPipeR <- o, Expr _ (EVar fn) <- b, fn `elem` predicateBuiltins -> go a
+        | OpPipeL <- o, Expr _ (EVar fn) <- a, fn `elem` predicateBuiltins -> go b
         | otherwise -> outside sp "this operator"
       ENot a -> go a
       ENeg a -> go a
       ECond c a b -> go c >> go a >> go b
+      -- An if of one expression in each branch is a ?: (6.4).
+      EIf c (Block _ [Stmt _ (SExpr a)]) (Just (Block _ [Stmt _ (SExpr b)])) -> go c >> go a >> go b
       -- A field of a record, by name or by a string literal; type
       -- checking tells an index of an array or a map, which is not.
       EDot a _ -> go a
@@ -1548,6 +1555,10 @@ predicateFragment names = go
     isChunk p = case p of
       TPChunk _ _ -> True
       _ -> False
+    part p = case p of
+      TPChunk _ _ -> pure ()
+      TPInterp x -> go x
+      TPRaw x -> go x
     positional (Arg _ a) = case a of
       APos x -> Just x
       AKw _ _ -> Nothing
@@ -1566,7 +1577,7 @@ predicateFragment names = go
       _ -> outside sp "a pattern of regex_test that is not a literal"
     outside :: Span -> Text -> TC ()
     outside sp what =
-      abort . withNote ("a predicate is written with literals, it, the parameters declared before it, fields of records, + - * /, comparisons, && || !, ? :, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $
+      abort . withNote ("a predicate is written with literals, arrays and records of what it is written with, interpolated strings of it, it, the parameters declared before it, fields of records, + - * /, comparisons, && || !, ? : and an if of one expression a branch, |> into a built-in it calls, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $
         what <> " cannot be written in a predicate"
 
 -- Lambdas and parameters ----------------------------------------------------------
