@@ -49,6 +49,7 @@ import Language.Lask.Core.AST
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
+import Language.Lask.Prover.Integral (integral)
 import Language.Lask.Prover.Regex (searchRegex)
 import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
@@ -127,6 +128,9 @@ decide st ob = case obGoal ob of
     case solve (script Loose [failing]) (map fst shown) of
       Unsat -> Proven
       Unknown why
+        -- Of reals and integers mixed, Z3 may not find what it finds of
+        -- the whole numbers alone ("Language.Lask.Prover.Integral").
+        | solve (integral (script Loose [failing])) [] == Unsat -> Proven
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
       Sat model ->
