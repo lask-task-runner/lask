@@ -287,6 +287,18 @@ spec = do
       hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
       hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
       hasAtom "f(where: Number): Bool = 1 < 2 > where" (0, 33, 5, SemanticTokenTypes_Variable)
+    it "marks the !! of an assumed refinement with its `where`" $ do
+      hasAtom "type Port = Number where!! it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where!! it >= 1" (0, 24, 2, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where !! it > 0): Number = p" (0, 18, 2, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where\n  !! it >= 1" (1, 2, 2, SemanticTokenTypes_Keyword)
+    it "marks a `where` that begins the line after a type" $ do
+      hasAtom "type Port = Number\n  where it >= 1" (1, 2, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number\n  where!! it >= 1" (1, 7, 2, SemanticTokenTypes_Keyword)
+    it "leaves a value named `where` on the line after a type an identifier" $ do
+      hasAtom "type N = Number\nwhere = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere: Number = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere!! = 1" (1, 0, 5, SemanticTokenTypes_Variable)
 
   describe "command schemas (spec ch. 5)" $ do
     let decl =
