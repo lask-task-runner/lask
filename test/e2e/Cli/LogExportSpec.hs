@@ -37,10 +37,10 @@ spec = beforeAll findLask $ describe "log export (spec 12.11)" $ do
       (spans, _) <- spansOf
       (logs, _) <- logsOf
       let spanNamed n = [csSpanId s | s <- spans, csName s == n]
-          [buildSpan] = spanNamed "build"
-          [commandSpan] = [csSpanId s | s <- spans, T.isPrefixOf "$ " (csName s)]
           bodies = map clgBody logs
           withBody b = [l | l <- logs, clgBody l == b]
+      [buildSpan] <- pure (spanNamed "build")
+      [commandSpan] <- pure [csSpanId s | s <- spans, T.isPrefixOf "$ " (csName s)]
       -- The line of log, from the call it was written in.
       [logLine] <- pure (withBody "building with ***")
       clgSpanId logLine `shouldBe` buildSpan

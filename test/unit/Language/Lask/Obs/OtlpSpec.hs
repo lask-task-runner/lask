@@ -30,13 +30,13 @@ spec = describe "OTLP export (spec 12.10)" $ do
       endpointOf Nothing [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://e"), ("OTEL_TRACES_EXPORTER", "none")] `shouldBe` Nothing
       endpointOf (Just "http://f") [("OTEL_SDK_DISABLED", "true")] `shouldBe` Just "http://f/v1/traces"
     it "reads headers, service name and resource attributes" $ do
-      let Just cfg =
-            fst $
-              otlpConfigFrom
-                (Just "http://c")
-                [ ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Basic%20abc, x-team = ops"),
-                  ("OTEL_RESOURCE_ATTRIBUTES", "service.name=ci,deployment.environment=prod")
-                ]
+      Just cfg <-
+        pure . fst $
+          otlpConfigFrom
+            (Just "http://c")
+            [ ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Basic%20abc, x-team = ops"),
+              ("OTEL_RESOURCE_ATTRIBUTES", "service.name=ci,deployment.environment=prod")
+            ]
       ocHeaders cfg `shouldBe` [("authorization", "Basic abc"), ("x-team", "ops")]
       ocServiceName cfg `shouldBe` "ci"
       ocResource cfg `shouldBe` [("deployment.environment", "prod")]
@@ -78,8 +78,8 @@ spec = describe "OTLP export (spec 12.10)" $ do
       let t0 = UTCTime (fromGregorian 2026 7 23) 0
           cfg = OtlpConfig "http://c/v1/traces" [] "lask" []
           sp = Span "build" "00f067aa0ba902b7" (Just "1111111111111111") t0 (addUTCTime 1.5 t0) [("lask.exec", AInt 3)] (StatusError "exit 1") []
-          A.Object o = encodeExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [sp]
-          encoded = A.encode (A.Object o)
+      A.Object o <- pure (encodeExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [sp])
+      let encoded = A.encode (A.Object o)
       KM.member "resourceSpans" o `shouldBe` True
       encoded `shouldSatisfy` contains "\"startTimeUnixNano\":\"1784764800000000000\""
       encoded `shouldSatisfy` contains "\"endTimeUnixNano\":\"1784764801500000000\""
@@ -98,8 +98,8 @@ spec = describe "OTLP export (spec 12.10)" $ do
       let t0 = UTCTime (fromGregorian 2026 7 23) 0
           cfg = OtlpConfig "http://c/v1/logs" [] "lask" []
           r = LogRecord t0 SevWarn "exit 1" "00f067aa0ba902b7" [("lask.exec", AInt 3)]
-          A.Object o = encodeLogsExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [r]
-          encoded = A.encode (A.Object o)
+      A.Object o <- pure (encodeLogsExport cfg "4bf92f3577b34da6a3ce929d0e0e4736" "0.19.0" [r])
+      let encoded = A.encode (A.Object o)
       KM.member "resourceLogs" o `shouldBe` True
       encoded `shouldSatisfy` contains "\"timeUnixNano\":\"1784764800000000000\""
       encoded `shouldSatisfy` contains "\"severityNumber\":13"
