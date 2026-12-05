@@ -341,14 +341,17 @@ data St = St
     -- literal, as its dividend, divisor, term and what it is: the
     -- prover knows little of it, and a counterexample is checked
     -- against what it is.
-    sQuotients :: [(Term, Term, Term, Divided)]
+    sQuotients :: [(Term, Term, Term, Divided)],
+    -- | The arrays an iteration builds, by their size: an element of
+    -- one, under the condition that it is one.
+    sElements :: Map Term (Term, Sym)
   }
 
 -- | What a term the prover leaves unknown divides to.
 data Divided = Quotient | Remainder
 
 initial :: CoreProgram -> St
-initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty []
+initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty [] Map.empty
 
 type M = State St
 
@@ -671,6 +674,12 @@ tr env c = case coreF c of
     v <- fresh
     elementOf sx >>= maybe (pure ()) (assumeOf env v)
     pure (conj [dx, di], v)
+  CIndex IdxMap m i -> do
+    (dm, sm) <- tr env m
+    (di, _) <- tr env i
+    v <- fresh
+    valueOf sm >>= maybe (pure ()) (assumeOf env v)
+    pure (conj [dm, di], v)
   CApp (Core _ (CVar (BuiltinRef b))) pos [] -> builtin env b pos
   CApp (Core _ (CVar (TopRef p n))) pos kws -> call env (coreSpan c) p n pos kws
   _ -> do
@@ -776,16 +785,25 @@ equal1 a b = case (a, b) of
 -- every other one a value about which nothing is known.
 builtin :: Env -> Text -> [Core] -> M (Term, Sym)
 builtin env b args = do
-  rs <- case args of
+  (rs, iterated) <- case args of
     -- The function given an iteration over an array is called with its
     -- elements: one whose elements satisfy a contract gives them it.
     [xs, Core _ (CLam lam)]
       | b `elem` ["map", "filter", "for_each", "sort_by", "find", "any", "flat_map"] -> do
           (dx, sx) <- tr env xs
           k <- elementOf sx
-          lambda env Nothing [k] lam
-          v <- fresh
-          pure [(dx, sx), ("true", v)]
+          (given, ps, (db, r)) <- lambdaOf env Nothing [k] lam
+          v <- case (b, sx, ps) of
+            -- An array as long as the one iterated, of the results of
+            -- the function, or one no longer, of the elements for
+            -- which it is true.
+            ("map", SArr n _, _) -> built "(=" n (conj [given, db]) r
+            ("filter", SArr n _, p : _) -> do
+              holds <- asBool r
+              built "(<=" n (conj [given, db, fromMaybe "false" holds]) p
+            ("sort_by", SArr n _, p : _) -> built "(=" n "true" p
+            _ -> fresh
+          pure ([(dx, sx), ("true", v)], case v of SArr {} -> Just v; _ -> Nothing)
     [xs, z, Core _ (CLam lam)]
       | b == "reduce" -> do
           (dx, sx) <- tr env xs
@@ -793,11 +811,12 @@ builtin env b args = do
           k <- elementOf sx
           lambda env Nothing [Nothing, k] lam
           v <- fresh
-          pure [(dx, sx), rz, ("true", v)]
-    _ -> mapM (tr env) args
+          pure ([(dx, sx), rz, ("true", v)], Nothing)
+    _ -> (\r -> (r, Nothing)) <$> mapM (tr env) args
   let d = conj (map fst rs)
       vs = map snd rs
   case (b, vs) of
+    _ | Just v <- iterated -> pure (d, v)
     -- It never returns: what comes after it is reached only when it is
     -- not evaluated.
     ("fail", _) -> pure ("false", SNull)
@@ -959,9 +978,7 @@ call env callSpan p n pos kws = do
             _ -> fresh
           held <- case coreF (lamBody lam) of
             CCheck _ k _ -> do
-              g <- contractGoal penv r k
-              know r k
-              pure (fromMaybe "true" g)
+              fromMaybe "true" <$> factOf penv r k
             _ -> pure "true"
           pure (conj [d, held], r)
     _ -> (,) d <$> fresh
@@ -978,12 +995,27 @@ paramTypes sps lam = case sps of
     TyFun ts _ -> zip (lamPositional lam) ts
     _ -> []
 
--- | A lambda: its body, where its parameters satisfy their contracts.
+-- | An array an iteration over one of size @n@ builds: its size so
+-- related to @n@, and an element of it, under the condition that it is
+-- one ('sElements').
+built :: Text -> Term -> Term -> Sym -> M Sym
+built rel n given element = do
+  name <- freshName "_"
+  m <- sizeVar name
+  axiom (rel <> " " <> m <> " " <> n <> ")")
+  modify (\st -> st {sElements = Map.insert m (given, element) (sElements st)})
+  pure (SArr m Nothing)
+
 -- | A lambda, with what is known of its positional parameters by the
 -- call it is given to: an element of an array whose elements satisfy a
 -- contract satisfies it.
 lambda :: Env -> Maybe StaticParams -> [Maybe Contract] -> Lam -> M ()
-lambda env sps hints lam = do
+lambda env sps hints lam = () <$ lambdaOf env sps hints lam
+
+-- | 'lambda', with what its parameters are known to satisfy, its
+-- positional parameters, and its body.
+lambdaOf :: Env -> Maybe StaticParams -> [Maybe Contract] -> Lam -> M (Term, [Sym], (Term, Sym))
+lambdaOf env sps hints lam = do
   let types = paramTypes sps lam
   params <- forM (lamPositional lam <> map fst (lamKeywords lam)) $ \x -> do
     name <- freshName x
@@ -999,12 +1031,12 @@ lambda env sps hints lam = do
   facts <- forM (lamChecks lam) $ \pc ->
     case lookup (pcName pc) params of
       Just s -> do
-        know s (pcContract pc)
-        contractGoal env0 s (pcContract pc)
+        factOf env0 s (pcContract pc)
       Nothing -> pure Nothing
   let env' = assume (catMaybes facts) env0
   forM_ [dc | (_, Just dc) <- lamKeywords lam] (tr env')
-  () <$ tr env' (lamBody lam)
+  body <- tr env' (lamBody lam)
+  pure (conj (catMaybes facts), [p | (x, p) <- params, x `elem` lamPositional lam], body)
 
 -- | A block: each statement evaluated where the ones before it did not
 -- fail.
@@ -1035,9 +1067,7 @@ topValue p n = do
           | Just k <- checkedContract (cdCore d) -> do
               s <- freshOf n (cdType d)
               modify (\st -> st {sTops = Map.insert (p, n) s (sTops st)})
-              g <- contractGoal emptyEnv s k
-              know s k
-              maybe (pure ()) axiom g
+              factOf emptyEnv s k >>= maybe (pure ()) axiom
               pure s
           | CNumber x <- coreF (cdCore d) -> pure (SNum (realLit x))
           | CStrLit x <- coreF (cdCore d), T.all (<= maxChar) x -> pure (SStr (strLit x))
@@ -1062,22 +1092,47 @@ partsOf path s k = case (k, s) of
   (KRecord fs, SRec vs) -> concat [partsOf (path <> ["." <> f]) v fk | (f, fk) <- fs, Just v <- [lookup f vs]]
   _ -> [(path, s, k)]
 
--- | The contract every element of an array is known to satisfy.
+-- | The contract every element of an array is known to satisfy: of
+-- the contract it is known to satisfy, or of the type that contract
+-- refines.
 elementOf :: Sym -> M (Maybe Contract)
 elementOf s = case s of
   SArr n _ -> do
     ks <- gets (fromMaybe [] . Map.lookup n . sKnown)
-    pure (case [e | KArray e <- ks] of
+    pure (case [e | KArray e <- concatMap within ks] of
       e : _ -> Just e
       [] -> Nothing)
   _ -> pure Nothing
 
+-- | The contract every value of a map is known to satisfy.
+valueOf :: Sym -> M (Maybe Contract)
+valueOf s = case s of
+  SVar v -> do
+    ks <- gets (fromMaybe [] . Map.lookup v . sKnown)
+    pure (case [e | KMap e <- concatMap within ks] of
+      e : _ -> Just e
+      [] -> Nothing)
+  _ -> pure Nothing
+
+-- | A contract and those of the types it refines.
+within :: Contract -> [Contract]
+within k = case k of
+  KWhere _ _ (Just inner) -> k : within inner
+  _ -> [k]
+
 -- | Take a contract as holding of a value.
 assumeOf :: Env -> Sym -> Contract -> M ()
-assumeOf env s k = do
-  g <- contractGoal env s k
+assumeOf env s k = factOf env s k >>= maybe (pure ()) axiom
+
+-- | What is known of a value that satisfies a contract: it is
+-- recorded as satisfying it, and what can be stated of it is, its
+-- parts that cannot standing for what is known of them.
+factOf :: Env -> Sym -> Contract -> M (Maybe Term)
+factOf env s k = do
   know s k
-  maybe (pure ()) axiom g
+  case s of
+    SCases _ -> contractGoal env s k
+    _ -> contractGoal1 env s k
 
 -- | Record that a value of unknown sort satisfies a contract.
 know :: Sym -> Contract -> M ()
@@ -1115,6 +1170,15 @@ contractGoal1 env s k = case k of
       Nothing -> Nothing
   KArray e -> case s of
     SArr _ (Just es) -> fmap conj . sequence <$> mapM (\x -> contractGoal env x e) es
+    SArr n Nothing -> do
+      known <- elementOf s
+      element <- gets (Map.lookup n . sElements)
+      case (known, element) of
+        (Just e', _) | e' == e -> pure (Just "true")
+        -- Of every element, which an empty array has none of: so
+        -- that it is refuted only when one is there to break it.
+        (_, Just (given, x)) -> fmap (\g -> "(or (= " <> n <> " 0) " <> implies given g <> ")") <$> contractGoal env x e
+        _ -> pure Nothing
     _ -> pure Nothing
   KRecord fs -> case s of
     SRec vs -> fmap conj . sequence <$> sequence [contractGoal env v fk | (f, fk) <- fs, Just v <- [lookup f vs]]

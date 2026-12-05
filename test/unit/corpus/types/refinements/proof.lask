@@ -122,3 +122,16 @@ square_parity(n: WholeInt): Number where mod(it, 2) == mod(n, 2) = n * n
 odd_times(a: OddNumber, b: WholeInt): OddNumber = a * b // expect: W-REFINEMENT-UNPROVEN
 // Not proven: the remainder of a fraction is a fraction.
 last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: W-REFINEMENT-UNPROVEN
+// Arrays built by iteration: each element is what the body gives for
+// an element, and the length is the one iterated (4.7).
+type PosList = Array<Pos> where size(it) > 0
+first_pos(xs: PosList): Pos = xs[0]
+doubled_all(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x * 2)
+incremented(xs: PosList): PosList = for (x: xs) { x + 1 }
+positives(xs: Array<Number>): Array<Pos> = filter(xs, \(x) -> x > 0)
+sorted_pos(xs: Array<Pos>): Array<Pos> = sort_by(xs, \(x) -> x)
+pos_of(m: Map<Pos>, k: String): Pos = m[k]
+// Not proven: an element less 1 may be 0.
+decremented(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x - 1) // expect: W-REFINEMENT-UNPROVEN
+// Not proven, not refuted: an empty array breaks no contract of its elements.
+negated_all(xs: Array<Number>): Array<Pos> = map(xs, \(x) -> -1) // expect: W-REFINEMENT-UNPROVEN
