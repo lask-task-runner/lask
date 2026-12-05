@@ -3,7 +3,7 @@
 -- | The prover of refinements (spec 4.7) against evaluation: what it
 -- proves holds of every value tried, and what it refutes of none. The
 -- programs are random functions of one number whose result is refined
--- by a random predicate.
+-- by a random predicate; the number is whole in some.
 module Language.Lask.Core.ProveSpec (spec) where
 
 import Control.Exception (evaluate)
@@ -27,11 +27,12 @@ import Test.QuickCheck.Monadic (assert, monadicIO, monitor, run)
 spec :: Spec
 spec = describe "proveDecl" $ do
   it "proves only what holds of every value, and refutes only what holds of none" $
-    withMaxSuccess 150 . property $ \(Program body predicate) -> monadicIO $ do
-      let src = program body predicate
+    withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
+      let src = programOf param body predicate
+          tried = samplesOf param
       verdicts <- run (verdictsOf src)
-      outcomes <- run (mapM (outcome src) samples)
-      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip samples outcomes)))
+      outcomes <- run (mapM (outcome src) tried)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
       monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
       assert $ case verdicts of
         [Proven] -> Broken `notElem` outcomes
@@ -39,8 +40,8 @@ spec = describe "proveDecl" $ do
         _ -> True
 
   it "shows only values under which the check fails when run" $
-    withMaxSuccess 150 . property $ \(Program body predicate) -> monadicIO $ do
-      let src = program body predicate
+    withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
+      let src = programOf param body predicate
       verdicts <- run (verdictsOf src)
       case verdicts of
         [Unproven (Just [("n", v)])] | not ("\8230" `T.isInfixOf` v) -> do
@@ -99,6 +100,18 @@ spec = describe "proveDecl" $ do
     verdictsOf (program "n / 2" "it > 0")
       `shouldReturn` [Unproven (Just [("n", "0")])]
 
+  it "proves the parity of products of whole numbers" $ do
+    let parity = programOf whole
+    verdictsOf (parity "n * n - n" "mod(it, 2) == 0") `shouldReturn` [Proven]
+    verdictsOf (parity "(2 * n + 1) * (2 * n + 3)" "is_integer(it) && mod(it, 2) == 1") `shouldReturn` [Proven]
+    verdictsOf (parity "mod(n * n * 3 + 1, 3)" "it == 1") `shouldReturn` [Proven]
+
+  it "proves no more of whole numbers than holds of them" $ do
+    let parity = programOf whole
+    verdictsOf (parity "n * n" "mod(it, 2) == 0") `shouldNotReturn` [Proven]
+    verdictsOf (parity "mod(n, -3)" "it >= 0") `shouldNotReturn` [Proven]
+    verdictsOf (parity "n / 2" "is_integer(it)") `shouldNotReturn` [Proven]
+
 -- | That any values shown for @f@ break its check when it runs at them.
 showsOnlyBroken :: Text -> Text -> Expectation
 showsOnlyBroken body predicate = do
@@ -114,10 +127,13 @@ data Outcome = Holds | Broken | Unreached
   deriving (Show, Eq)
 
 program :: Text -> Text -> Text
-program body predicate =
+program = programOf "Number"
+
+programOf :: Text -> Text -> Text -> Text
+programOf param body predicate =
   T.unlines
     [ "type T = Number where " <> predicate,
-      "f(n: Number): T = " <> body
+      "f(n: " <> param <> "): T = " <> body
     ]
 
 verdictsOf :: Text -> IO [Verdict]
@@ -157,16 +173,25 @@ samples =
   where
     tiny = "0." <> T.replicate 323 "0" <> "5"
 
+-- | The values tried of a parameter: the whole ones, of a whole one.
+samplesOf :: Text -> [Text]
+samplesOf param
+  | param == whole = ["0", "1", "2", "3", "7", "100", "65535", "65536", "1000000"] <> map ("0 - " <>) ["1", "2", "3", "7", "100"]
+  | otherwise = samples
+
+whole :: Text
+whole = "Number where is_integer(it)"
+
 -- Generators --------------------------------------------------------------
 
-data Program = Program Text Text
+data Program = Program Text Text Text
   deriving (Show)
 
 instance Arbitrary Program where
-  arbitrary = Program <$> sized (expr . min 3) <*> sized (predicateOf . min 2)
+  arbitrary = Program <$> elements ["Number", whole] <*> sized (expr . min 3) <*> sized (predicateOf . min 2)
 
 literal :: Gen Text
-literal = elements ["0", "1", "2", "3", "0.5", "100", "65535"]
+literal = elements ["0", "1", "2", "3", "0.5", "100", "65535", "-3"]
 
 expr :: Int -> Gen Text
 expr 0 = frequency [(3, pure "n"), (1, literal)]
@@ -194,7 +219,8 @@ predicateOf 0 =
     [ (\op l -> "it " <> op <> " " <> l) <$> elements [">", ">=", "<", "<=", "==", "!="] <*> literal,
       pure "floor(it) == it",
       pure "is_integer(it)",
-      pure "mod(it, 2) == 0"
+      pure "mod(it, 2) == 0",
+      (\k r -> "mod(it, " <> k <> ") == " <> r) <$> elements ["3", "-2"] <*> elements ["0", "1", "-1"]
     ]
 predicateOf d =
   frequency

@@ -85,6 +85,7 @@ library
       Language.Lask.Obs.Otlp
       Language.Lask.Obs.OtlpLogs
       Language.Lask.Obs.Summary
+      Language.Lask.Prover.Integral
       Language.Lask.Prover.Regex
       Language.Lask.Prover.Smt
       Language.Lask.Prover.Z3

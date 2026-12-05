@@ -13,6 +13,9 @@ module Language.Lask.Prover.Smt
     rationalValue,
     simpler,
     briefNumber,
+    SExp (..),
+    sexps,
+    renderSExp,
   )
 where
 
@@ -60,14 +63,15 @@ strLit s = "\"" <> T.concatMap one s <> "\""
 -- ["1.0","(- 2.0)","\"a b\""]
 values :: Text -> [Text]
 values t = case sexps (T.strip t) of
-  [SList pairs] -> [render v | SList [_, v] <- pairs]
+  [SList pairs] -> [renderSExp v | SList [_, v] <- pairs]
   _ -> []
 
 data SExp = SAtom Text | SList [SExp]
+  deriving (Eq, Show)
 
-render :: SExp -> Text
-render (SAtom a) = a
-render (SList xs) = "(" <> T.unwords (map render xs) <> ")"
+renderSExp :: SExp -> Text
+renderSExp (SAtom a) = a
+renderSExp (SList xs) = "(" <> T.unwords (map renderSExp xs) <> ")"
 
 -- | The s-expressions of a text, strings and @|quoted|@ symbols kept
 -- whole.

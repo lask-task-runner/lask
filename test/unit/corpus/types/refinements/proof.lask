@@ -114,5 +114,11 @@ type OddNumber = Number where is_integer(it) && mod(it, 2) == 1
 odd_sum(a: OddNumber, b: OddNumber): EvenNumber = a + b
 even_next(n: WholeInt): OddNumber = mod(n, 2) == 0 ? n + 1 : n
 consecutive(n: WholeInt): EvenNumber = n * (n + 1)
+// Parity of products, which is asked of whole numbers alone (4.7).
+even_product(a: WholeInt, b: WholeInt): EvenNumber = mod(a, 2) == 0 ? a * b : b * 2
+odd_product(a: OddNumber, b: OddNumber): OddNumber = a * b
+square_parity(n: WholeInt): Number where mod(it, 2) == mod(n, 2) = n * n
+// Not proven: an odd number times a whole number can be even.
+odd_times(a: OddNumber, b: WholeInt): OddNumber = a * b // expect: W-REFINEMENT-UNPROVEN
 // Not proven: the remainder of a fraction is a fraction.
 last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: W-REFINEMENT-UNPROVEN
