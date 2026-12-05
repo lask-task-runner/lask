@@ -7,7 +7,6 @@
 module Language.Lask.Core.Refine
   ( refinementDiagnostics,
     cliRefinementErrors,
-    renderContracted,
   )
 where
 
@@ -25,7 +24,7 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Runtime.Value (LaskFailure (..), Value (..))
 import Language.Lask.Span (Span (NoSpan))
-import Language.Lask.Types (Field (..), Refinement (..), Type (..), refinementKeyword, renderType)
+import Language.Lask.Types (Refinement (..))
 import Language.Lask.Utils (snakeToKebab)
 
 -- | Every constant of the program that only computes and breaks the
@@ -143,32 +142,3 @@ valueCore v = Core NoSpan <$> case v of
   VMap m -> CMapLit <$> mapM (traverse valueCore) (Map.toAscList m)
   VRecord m -> CRecordLit <$> mapM (traverse valueCore) (Map.toAscList m)
   _ -> Nothing
-
--- | A type with the predicates its contract holds it to, for help and
--- hover (spec 4.7, 11.6): @Number where it > 0@, each predicate as it
--- is written. A refined part of a composite type is parenthesized:
--- @Array<(Number where it > 0)>@ is no type the grammar reads, and
--- says what is checked.
-renderContracted :: Type -> Maybe Contract -> Text
-renderContracted t Nothing = renderType t
-renderContracted t (Just k) = case (k, t) of
-  (KWhere {}, _) -> renderType t <> T.concat [" " <> refinementKeyword r <> " " <> joined (predicatesHeld r k) | r <- contractHeld k]
-  (KArray e, TyArray et) -> "Array<" <> nested et e <> ">"
-  (KMap e, TyMap et) -> "Map<" <> nested et e <> ">"
-  (KRecord fs, TyRecord fts) ->
-    "Record<"
-      <> T.intercalate
-        ", "
-        [ n <> (if fieldOptional fld then "?" else "") <> ": " <> maybe (renderType (fieldType fld)) (nested (fieldType fld)) (lookup n fs)
-        | (n, fld) <- Map.toList fts
-        ]
-      <> ">"
-  (KUnion ms, _) -> T.intercalate " | " [maybe (renderType m) (nested m) c | (m, c) <- ms]
-  _ -> renderType t
-  where
-    joined ps = case ps of
-      [p] -> p
-      _ -> T.intercalate " && " ["(" <> p <> ")" | p <- ps]
-    nested et e = case e of
-      KWhere {} -> "(" <> renderContracted et (Just e) <> ")"
-      _ -> renderContracted et (Just e)

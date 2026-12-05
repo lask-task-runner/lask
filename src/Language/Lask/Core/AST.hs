@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 -- | Core AST: the target of static desugaring (spec 7.6). All sugar
 -- (@if@\/@for@\/@try@\/@do@ sequencing of @return@\/commands\/@async@)
 -- has been normalized; applications are positional plus statically
@@ -20,6 +22,7 @@ module Language.Lask.Core.AST
     contractHeld,
     predicatesHeld,
     onlyHeld,
+    renderRefinedType,
     coreChildren,
     transformCore,
     substCoreTypes,
@@ -28,9 +31,10 @@ where
 
 import Data.Scientific (Scientific)
 import Data.Text (Text)
+import qualified Data.Text as T
 import Language.Lask.Span (Span)
 import qualified Data.Map.Strict as Map
-import Language.Lask.Types (Refinement (..), Type, applySubst)
+import Language.Lask.Types (Field (..), Refinement (..), Type (..), applySubst, refinementKeyword, renderType)
 
 data Core = Core {coreSpan :: Span, coreF :: CoreF}
   deriving (Show, Eq)
@@ -182,6 +186,46 @@ onlyHeld r k = case k of
   KUnion ms
     | any (\(_, c) -> (onlyHeld r =<< c) /= Nothing) ms -> Just (KUnion [(t, onlyHeld r =<< c) | (t, c) <- ms])
     | otherwise -> Nothing
+-- | A type with the predicates its contract holds it to, for help and
+-- hover (spec 4.7, 11.6): @Number where it > 0@, or @Number where!!
+-- it > 0@ for an assumed one, each predicate as it is written. The
+-- predicates of a refined alias of a refined alias are joined when
+-- they are held alike, and otherwise follow one another in order,
+-- @Number where!! it > 0 where it < 10@. A refined part of a
+-- composite type is parenthesized: @Array<(Number where it > 0)>@ is
+-- no type the grammar reads, and says what is checked.
+renderRefinedType :: Type -> Maybe Contract -> Text
+renderRefinedType t Nothing = renderType t
+renderRefinedType t (Just k) = case (k, t) of
+  (KWhere {}, _) -> case groups (predicates k) of
+    gs -> T.unwords (renderType t : [refinementKeyword r <> " " <> conj ps | (r, ps) <- gs])
+  (KArray e, TyArray et) -> "Array<" <> nested et e <> ">"
+  (KMap e, TyMap et) -> "Map<" <> nested et e <> ">"
+  (KRecord fs, TyRecord fts) ->
+    "Record<"
+      <> T.intercalate
+        ", "
+        [ n <> (if fieldOptional fld then "?" else "") <> ": " <> maybe (renderType (fieldType fld)) (nested (fieldType fld)) (lookup n fs)
+        | (n, fld) <- Map.toList fts
+        ]
+      <> ">"
+  (KUnion ms, _) -> T.intercalate " | " [maybe (renderType m) (nested m) c | (m, c) <- ms]
+  _ -> renderType t
+  where
+    predicates c = case c of
+      KWhere r p _ inner -> maybe [] predicates inner <> [(r, p)]
+      _ -> []
+    -- Runs of predicates held alike, in order.
+    groups :: [(Refinement, Text)] -> [(Refinement, [Text])]
+    groups = foldr add []
+      where
+        add (r, p) ((r', ps) : rest) | r == r' = (r, p : ps) : rest
+        add (r, p) rest = (r, [p]) : rest
+    conj [p] = p
+    conj ps = T.intercalate " && " ["(" <> p <> ")" | p <- ps]
+    nested et e = case e of
+      KWhere {} -> "(" <> renderRefinedType et (Just e) <> ")"
+      _ -> renderRefinedType et (Just e)
 
 data CorePart = CPText Text | CPExpr Core
   deriving (Show, Eq)
