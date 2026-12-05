@@ -106,7 +106,7 @@ trigger c = case c of
   ERuntimeAccess -> Invoke "xs = [1]\nf() = xs[5]\n" ["eval", "f"] 2
   ERuntimeCast ->
     Invoke "pick(r: Record<a: Number>): Number = r.a\nf() = pick(cast(from_json(\"{\\\"a\\\": \\\"s\\\"}\")))\n" ["eval", "f"] 2
-  ERuntimeRefinement -> Invoke "type Pos = Number where it > 0\nhalf(n: Pos): Number = n / 2\nf(x: Number) = half(x - 1)\n" ["eval", "f", "1"] 2
+  ERuntimeRefinement -> Invoke "type Pos = Number where!! it > 0\nhalf(n: Pos): Number = n / 2\nf(x: Number) = half(x - 1)\n" ["eval", "f", "1"] 2
   ERuntimeValue -> Invoke "f() = sqrt(0 - 1)\n" ["eval", "f"] 2
   ERuntimeRegex -> Invoke "f() = regex_test(\"a\", \"(\")\n" ["eval", "f"] 2
   -- Giving up on waiting is code 124, as GNU timeout exits.
