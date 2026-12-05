@@ -27,3 +27,5 @@ guarded(n: Pos): String = n <= 0 ? "no" : serve(clamp(floor(n), 1, 80))
 // An odd number is never even: whole of whole numbers, and mod by 2.
 type Whole = Number where is_integer(it)
 odd(n: Whole): Even = n * 2 + 1 // expect: E-TYPE-REFINEMENT
+// Refuted whatever a parameter it does not read is.
+add_one(a: Even, b: Even): Even = a + 1 // expect: E-TYPE-REFINEMENT
