@@ -128,7 +128,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     | otherwise -> VNumber <$> divNumber "div" a b
   ("mod", [VNumber a, VNumber b])
     | b == 0 -> throwIO (runtimeFailure ERuntimeDivByZero "modulo by zero")
-    | otherwise -> num (modS a b)
+    | otherwise -> num (remainder a b)
   ("is_integer", [VNumber a]) -> pure (VBool (isInteger a))
   ("abs", [VNumber a]) -> num (abs a)
   -- Of the decimal itself, which is exact (spec 15.2): through a double,
@@ -645,9 +645,6 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     -- their exact ratio, so that neither a large integer nor a fraction
     -- passes through a double. The result is a decimal, since @a@, @b@
     -- and the quotient are.
-    modS :: Scientific -> Scientific -> Scientific
-    modS a b = a - b * fromInteger (floor (toRational a / toRational b))
-
     truthy (VBool b) = b
     truthy _ = False
 
