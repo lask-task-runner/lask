@@ -20,23 +20,27 @@ import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Core.AST
 import Language.Lask.Core.Access (staticFailure, staticValue)
-import Language.Lask.Diagnostic (Diagnostic, mkDiagnostic)
+import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), isTemplate)
-import Language.Lask.ErrorCode (ErrorCode (..), Stage (..))
+import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Runtime.Value (LaskFailure (..), Value (..))
 import Language.Lask.Span (Span (NoSpan))
-import Language.Lask.Types (Field (..), Type (..), renderType)
+import Language.Lask.Types (Field (..), Refinement (..), Type (..), refinementKeyword, renderType)
 import Language.Lask.Utils (snakeToKebab)
 
 -- | Every constant of the program that only computes and breaks the
 -- contract it is held to (spec 4.7): a value or result checked against
 -- one, an argument of a call of a declared function, and the default
 -- of a refined keyword parameter. What is not static is left to the
--- check at run time.
-refinementDiagnostics :: CoreProgram -> [Diagnostic]
+-- check at run time. Breaking a predicate held proved (@where@) is an
+-- error, and one held assumed (@where!!@) an advisory.
+refinementDiagnostics :: CoreProgram -> ([Diagnostic], [Advisory])
 refinementDiagnostics core =
-  nub (concat [concatMap site (universe (cdCore cd)) | cd <- Map.elems (cpDecls core), not (isTemplate cd)])
+  ( nub [mkDiagnostic ETypeRefinement StageStatic sp msg | (Proved, sp, msg) <- found],
+    nub [Advisory WRefinementRefuted sp msg | (Assumed, sp, msg) <- found]
+  )
   where
+    found = concat [concatMap site (universe (cdCore cd)) | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
     site c = case coreF c of
       CCheck v k what -> violations [] what v k
       CApp (Core _ (CVar (TopRef p n))) pos kws
@@ -55,8 +59,10 @@ refinementDiagnostics core =
           ]
       _ -> []
     violations binds what v k =
-      [ mkDiagnostic ETypeRefinement StageStatic (coreSpan v) msg
-      | Just msg <- [brokenStatically core binds what v k]
+      [ (held, coreSpan v, msg)
+      | held <- contractHeld k,
+        Just k' <- [onlyHeld held k],
+        Just msg <- [brokenStatically core binds what v k']
       ]
     -- What a call gives the parameters a predicate may read.
     argBinds lam pos kws = [(x, a) | x <- lamPositional lam <> map fst (lamKeywords lam), Just a <- [argOf lam pos kws x]]
@@ -146,9 +152,7 @@ valueCore v = Core NoSpan <$> case v of
 renderContracted :: Type -> Maybe Contract -> Text
 renderContracted t Nothing = renderType t
 renderContracted t (Just k) = case (k, t) of
-  (KWhere {}, _) -> case predicates k of
-    [p] -> renderType t <> " where " <> p
-    ps -> renderType t <> " where " <> T.intercalate " && " ["(" <> p <> ")" | p <- ps]
+  (KWhere {}, _) -> renderType t <> T.concat [" " <> refinementKeyword r <> " " <> joined (predicatesHeld r k) | r <- contractHeld k]
   (KArray e, TyArray et) -> "Array<" <> nested et e <> ">"
   (KMap e, TyMap et) -> "Map<" <> nested et e <> ">"
   (KRecord fs, TyRecord fts) ->
@@ -162,9 +166,9 @@ renderContracted t (Just k) = case (k, t) of
   (KUnion ms, _) -> T.intercalate " | " [maybe (renderType m) (nested m) c | (m, c) <- ms]
   _ -> renderType t
   where
-    predicates c = case c of
-      KWhere _ p _ inner -> maybe [] predicates inner <> [p]
-      _ -> []
+    joined ps = case ps of
+      [p] -> p
+      _ -> T.intercalate " && " ["(" <> p <> ")" | p <- ps]
     nested et e = case e of
       KWhere {} -> "(" <> renderContracted et (Just e) <> ")"
       _ -> renderContracted et (Just e)

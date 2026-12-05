@@ -16,14 +16,18 @@
 -- a function about which nothing is known but that it does not divide
 -- by zero.
 --
--- A crossing is then one of three:
+-- A crossing is then one of three, each told of the predicates it is
+-- held to proved (@where@) and of those it is held to assumed
+-- (@where!!@) apart:
 --
 -- * proven: the predicate holds whenever it is reached, and nothing is
 --   said;
--- * refuted: the predicate holds on no way it is reached, which is a
---   static error, @E-TYPE-REFINEMENT@;
--- * neither: an advisory, @W-REFINEMENT-UNPROVEN@, with values under
---   which the predicate fails when Z3 gives some.
+-- * refuted: the predicate holds on no way it is reached: a static
+--   error, @E-TYPE-REFINEMENT@, of a proved one, and an advisory,
+--   @W-REFINEMENT-REFUTED@, of an assumed one;
+-- * neither: a static error, @E-TYPE-REFINEMENT-UNPROVEN@, of a proved
+--   one, with values under which the predicate fails when Z3 gives
+--   some, and nothing of an assumed one.
 --
 -- The check at run time stays in every case: a proof is what the
 -- checker says, not what the program relies on.
@@ -55,7 +59,7 @@ import Language.Lask.Prover.Smt (briefNumber, decimalValue, rationalValue, realL
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
 import Language.Lask.Runtime.Value (doubleQuotient, formatNumber, remainder)
 import Language.Lask.Span (Span)
-import Language.Lask.Types (Field (..), Type (..))
+import Language.Lask.Types (Field (..), Refinement (..), Type (..))
 
 -- | What became of a crossing.
 data Verdict
@@ -74,8 +78,9 @@ data Verdict
 proveRefinements :: CoreProgram -> ([Diagnostic], [Advisory])
 proveRefinements core =
   let results = concat [proveDecl core cd | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
-   in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results],
-        [Advisory WRefinementUnproven (obSpan ob) (unprovenMessage ob v) | (ob, v) <- results, v /= Proven, v /= Refuted]
+   in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results, obHeld ob == Proved]
+          <> [mkDiagnostic ETypeRefinementUnproven StageStatic (obSpan ob) (unprovenMessage ob v) | (ob, v) <- results, obHeld ob == Proved, v /= Proven, v /= Refuted],
+        [Advisory WRefinementRefuted (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results, obHeld ob == Assumed]
       )
 
 -- | The crossings of one declaration, each with its verdict.
@@ -97,13 +102,12 @@ refutedMessage ob =
 unprovenMessage :: Obligation -> Verdict -> Text
 unprovenMessage ob verdict =
   obWhat ob
-    <> " is not shown to satisfy "
+    <> " is not proven to satisfy "
     <> obPredicates ob
     <> case verdict of
       OutOfLimit -> " within the limit of the prover"
       Unproven (Just shown@(_ : _)) -> ": it does not when " <> T.intercalate " and " [n <> " is " <> v | (n, v) <- shown]
       _ -> ""
-    <> ", so it is left to the check at run time"
 
 -- Obligations -------------------------------------------------------------
 
@@ -115,6 +119,8 @@ data Obligation = Obligation
   { obSpan :: Span,
     obWhat :: Text,
     obPredicates :: Text,
+    -- | How the predicates the crossing is held to are held.
+    obHeld :: Refinement,
     obFacts :: [Term],
     obGoal :: Maybe Term,
     -- | The locals in scope, as terms and as they are shown.
@@ -339,6 +345,8 @@ each2 a b f
 
 data Env = Env
   { eLocals :: Map Text Sym,
+    -- | The predicates a goal is made of: those held so, or all.
+    eHeld :: Maybe Refinement,
     -- | What holds wherever the expression is evaluated.
     ePath :: [Term],
     -- | The locals as they are shown, innermost first.
@@ -346,7 +354,7 @@ data Env = Env
   }
 
 emptyEnv :: Env
-emptyEnv = Env Map.empty [] []
+emptyEnv = Env Map.empty Nothing [] []
 
 data St = St
   { sCore :: CoreProgram,
@@ -677,9 +685,8 @@ tr env c = case coreF c of
       -- Each part of an array or a record literal is its own crossing,
       -- named as the check at run time names it.
       _ -> forM_ (partsOf [] s k) $ \(path, x, pk) -> do
-        g <- contractGoal env x pk
         let at = if null path then "" else " at " <> T.dropWhile (== '.') (T.concat path)
-        obligation env (coreSpan v) (what <> at) pk (d : ePath env) g
+        obligation env (coreSpan v) (what <> at) pk (d : ePath env) (\h -> contractGoal env {eHeld = h} x pk)
     know s k
     pure (conj [d, fromMaybe "true" goal], s)
   CHolds v k -> do
@@ -1004,9 +1011,8 @@ call env callSpan p n pos kws = do
           forM_ (lamChecks lam) $ \pc ->
             case lookup (pcName pc) params of
               Just s -> do
-                goal <- contractGoal penv s (pcContract pc)
                 let sp = maybe callSpan coreSpan (argOf lam pc)
-                obligation env sp ("parameter '" <> pcName pc <> "' of " <> lamName lam) (pcContract pc) (d : ePath env) goal
+                obligation env sp ("parameter '" <> pcName pc <> "' of " <> lamName lam) (pcContract pc) (d : ePath env) (\h -> contractGoal penv {eHeld = h} s (pcContract pc))
               Nothing -> pure ()
           r <- case cdType cd of
             TyFun _ rt -> freshOf ("result of " <> n) rt
@@ -1196,6 +1202,8 @@ contractGoal env s k = do
 -- | 'contractGoal' of a value that is not one of alternatives.
 contractGoal1 :: Env -> Sym -> Contract -> M (Maybe Term)
 contractGoal1 env s k = case k of
+  KWhere held _ _ inner
+    | Just h <- eHeld env, h /= held -> maybe (pure (Just "true")) (contractGoal env s) inner
   KWhere _ _ predicate inner -> do
     (d, v) <- tr env {eLocals = Map.insert "it" s (eLocals env)} predicate
     b <- asBool v
@@ -1231,9 +1239,11 @@ contractGoal1 env s k = case k of
       (TyArray _, SArr _ _) -> True
       _ -> False
 
--- | Record a crossing.
-obligation :: Env -> Span -> Text -> Contract -> [Term] -> Maybe Term -> M ()
-obligation env sp what k facts goal = do
+-- | Record a crossing: one of the predicates of each way they are
+-- held, each with its goal.
+obligation :: Env -> Span -> Text -> Contract -> [Term] -> (Maybe Refinement -> M (Maybe Term)) -> M ()
+obligation env sp what k facts goalOf = forM_ (contractHeld k) $ \held -> do
+  goal <- goalOf (Just held)
   let shownOf x s = case s of
         SNum t -> [(t, x)]
         SStr t -> [(t, x)]
@@ -1245,7 +1255,8 @@ obligation env sp what k facts goal = do
         Obligation
           { obSpan = sp,
             obWhat = what,
-            obPredicates = T.intercalate " and " ["'" <> p <> "'" | p <- nub (contractPredicates k)],
+            obPredicates = T.intercalate " and " ["'" <> p <> "'" | p <- nub (predicatesHeld held k)],
+            obHeld = held,
             obFacts = filter (/= "true") facts,
             obGoal = goal,
             obShown = shown

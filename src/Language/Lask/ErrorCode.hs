@@ -44,6 +44,7 @@ data ErrorCode
   | ETypeBound
   | ETypeInstance
   | ETypeRefinement
+  | ETypeRefinementUnproven
   | EModuleCycle
   | EModuleUnresolved
   | EModuleDeepImport
@@ -91,7 +92,7 @@ data AdvisoryCode
   | WCliParamShadowed
   | WExportInconsistent
   | WBoundRedundant
-  | WRefinementUnproven
+  | WRefinementRefuted
   | WWithinEmpty
   | WWithinRedundant
   | WObsExport
@@ -109,7 +110,7 @@ advisoryText c = case c of
   WCliParamShadowed -> "W-CLI-PARAM-SHADOWED"
   WExportInconsistent -> "W-EXPORT-INCONSISTENT"
   WBoundRedundant -> "W-BOUND-REDUNDANT"
-  WRefinementUnproven -> "W-REFINEMENT-UNPROVEN"
+  WRefinementRefuted -> "W-REFINEMENT-REFUTED"
   WWithinEmpty -> "W-WITHIN-EMPTY"
   WWithinRedundant -> "W-WITHIN-REDUNDANT"
 
@@ -153,6 +154,7 @@ codeText c = case c of
   ETypeBound -> "E-TYPE-BOUND"
   ETypeInstance -> "E-TYPE-INSTANCE"
   ETypeRefinement -> "E-TYPE-REFINEMENT"
+  ETypeRefinementUnproven -> "E-TYPE-REFINEMENT-UNPROVEN"
   EModuleCycle -> "E-MODULE-CYCLE"
   EModuleUnresolved -> "E-MODULE-UNRESOLVED"
   EModuleDeepImport -> "E-MODULE-DEEP-IMPORT"

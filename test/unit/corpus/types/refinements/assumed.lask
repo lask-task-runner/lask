@@ -1,0 +1,18 @@
+// A refinement held assumed (where!!, 4.7): its values are taken to
+// satisfy it, a crossing the prover does not prove is not reported,
+// and one it refutes, or a constant that breaks it, is advised on.
+type Pos = Number where it > 0
+type Reported = Number where!! it > 0
+type Small = Pos where!! it < 10
+
+// Not proven, and not reported: it is checked at run time.
+halved(n: Reported): Reported = n / 2
+decremented(n: Reported): Reported = n - 1
+from_outside(n: Number): Reported = n
+// Taken to hold: a proved crossing may rely on it.
+as_pos(n: Reported): Pos = n
+// Each predicate as its own where says: Pos is proved, it < 10 assumed.
+small(n: Number): Small = n > 0 ? n : 1
+// Refuted: the check fails on every way it is reached.
+negated(n: Reported): Reported = 0 - n // expect: W-REFINEMENT-REFUTED
+zero: Reported = 0 // expect: W-REFINEMENT-REFUTED

@@ -17,6 +17,9 @@ module Language.Lask.Core.AST
     ParamCheck (..),
     substContract,
     contractPredicates,
+    contractHeld,
+    predicatesHeld,
+    onlyHeld,
     coreChildren,
     transformCore,
     substCoreTypes,
@@ -145,6 +148,40 @@ contractPredicates k = case k of
   KMap c -> contractPredicates c
   KRecord fs -> concatMap (contractPredicates . snd) fs
   KUnion ms -> concat [contractPredicates c | (_, Just c) <- ms]
+
+-- | How the predicates of a contract are held (spec 4.7), each way
+-- once, proved first.
+contractHeld :: Contract -> [Refinement]
+contractHeld k = [r | r <- [Proved, Assumed], any ((== r) . fst) (heldPredicates k)]
+
+-- | The predicates of a contract held a way, as written.
+predicatesHeld :: Refinement -> Contract -> [Text]
+predicatesHeld r k = [p | (r', p) <- heldPredicates k, r' == r]
+
+heldPredicates :: Contract -> [(Refinement, Text)]
+heldPredicates k = case k of
+  KWhere r p _ inner -> maybe [] heldPredicates inner <> [(r, p)]
+  KArray c -> heldPredicates c
+  KMap c -> heldPredicates c
+  KRecord fs -> concatMap (heldPredicates . snd) fs
+  KUnion ms -> concat [heldPredicates c | (_, Just c) <- ms]
+
+-- | A contract of only the predicates held a way; Nothing when none
+-- is. A member of a union keeps its place, unrefined, so that the
+-- values the union holds are the same.
+onlyHeld :: Refinement -> Contract -> Maybe Contract
+onlyHeld r k = case k of
+  KWhere r' p c inner
+    | r' == r -> Just (KWhere r' p c (onlyHeld r =<< inner))
+    | otherwise -> onlyHeld r =<< inner
+  KArray c -> KArray <$> onlyHeld r c
+  KMap c -> KMap <$> onlyHeld r c
+  KRecord fs -> case [(f, c') | (f, c) <- fs, Just c' <- [onlyHeld r c]] of
+    [] -> Nothing
+    fs' -> Just (KRecord fs')
+  KUnion ms
+    | any (\(_, c) -> (onlyHeld r =<< c) /= Nothing) ms -> Just (KUnion [(t, onlyHeld r =<< c) | (t, c) <- ms])
+    | otherwise -> Nothing
 
 data CorePart = CPText Text | CPExpr Core
   deriving (Show, Eq)

@@ -128,15 +128,17 @@ checkResolved constrained elaborate prog nameDs scopes =
       -- A constant that breaks the refinement it is held to (spec 4.7)
       -- is found in the declarations that elaborated, as an error
       -- independent of those of the others (14.3).
-      refineDs = refinementDiagnostics core
+      (refineDs, refineAdvs) = refinementDiagnostics core
       -- Every crossing into a refined type is put to the prover (spec
-      -- 4.7) once the program elaborated: one it refutes is an error,
-      -- unless a constant already broke it there, and one it does not
-      -- prove is advised on.
-      (refutedDs, unproven)
+      -- 4.7) once the program elaborated: of a predicate held proved,
+      -- one it refutes or does not prove is an error, and of one held
+      -- assumed, one it refutes is advised on; where a constant already
+      -- broke it, that is what is said.
+      (provedDs, refutedAdvs)
         | null (nameDs <> typeDs <> specDs) = proveRefinements core
         | otherwise = ([], [])
-      proveDs = [d | d <- refutedDs, diagSpan d `notElem` map diagSpan refineDs]
+      proveDs = [d | d <- provedDs, diagSpan d `notElem` map diagSpan refineDs]
+      unproven = refineAdvs <> [a | a <- refutedAdvs, advSpan a `notElem` map advSpan refineAdvs]
       -- Where secrets are given is advised on whether or not a
       -- constraint covers them (spec 10.11).
       advised

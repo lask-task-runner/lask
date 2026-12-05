@@ -68,6 +68,7 @@ trigger c = case c of
   ETypeBound -> check "f() = sort([true, false])\n"
   ETypeInstance -> check "class pretty<T> {\n  show(x: T): String\n}\ninstance pretty<Number> {}\n"
   ETypeRefinement -> check "type Pos = Number where it > 0\nx: Pos = 0\n"
+  ETypeRefinementUnproven -> check "type Pos = Number where it > 0\nhalf(n: Pos): Pos = n - 1\n"
   EModuleCycle ->
     Check
       [ ("main.lask", "import { a } from \"./a.lask\"\nx = a\n"),
@@ -271,7 +272,7 @@ advises c lask = withProject [("main.lask", src)] $ \dir -> do
       WCliParamShadowed -> ("show(--help: Bool = false): Bool = help\n", ["check"])
       WExportInconsistent -> ("export a() = 1\nb() = 2\n", ["check"])
       WBoundRedundant -> ("f<T: orderable + orderable>(x: T): T = x\n", ["check"])
-      WRefinementUnproven -> ("type Pos = Number where it > 0\nhalf(n: Pos): Pos = n - 1\n", ["check"])
+      WRefinementRefuted -> ("type Pos = Number where!! it > 0\nneg(n: Pos): Pos = 0 - n\n", ["check"])
       WWithinEmpty -> ("f(): String within { runs: [\"local\"] } & { outbound: false } = \"x\"\n", ["check"])
       WWithinRedundant -> ("f(): String within { outbound: false, inbound: false } & { outbound: false } = \"x\"\n", ["check"])
       -- Nothing listens on the discard port.
