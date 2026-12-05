@@ -576,11 +576,12 @@ typeParams tps = do
 -- several or puts a comment in it.
 ty :: SType -> P Doc
 -- A refinement (spec 4.7): its type, and its predicate as an
--- expression is printed.
+-- expression is printed, with the line broken before and after the
+-- @where@ where the source breaks it, as around a binary operator.
 ty (SType _ (SRefined t e)) = do
   dt <- ty t
-  de <- expr e
-  pure (dt <> " where " <> de)
+  whereStart <- lastTokStart (startOf (exprSpan e))
+  infixJoin False dt "where" whereStart e
 ty t = do
   let a = startOf (stypeSpan t)
       b = endOf (stypeSpan t)

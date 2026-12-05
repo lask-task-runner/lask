@@ -27,6 +27,9 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import qualified Data.Aeson as A
+import qualified Data.ByteString.Lazy as BL
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, RtHooks (..), callBuiltin)
 import Language.Lask.Obs.ExecLog (LogSink)
@@ -38,7 +41,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Obs.Events
 import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Value
-import Language.Lask.Serialize (functionRefJson)
+import Language.Lask.Serialize (functionRefJson, valueToJson)
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Types (Field (..), Type (..), renderType, requiredNames)
 
@@ -394,7 +397,7 @@ checkContractShown secret ctx scope what k v = do
           <> (if T.null p then "any member of its type" else "'" <> p <> "'")
 
 -- | A value in a refinement failure: a string as a literal writes it,
--- anything else as interpolation does, cut short.
+-- a scalar as interpolation does, and anything else as JSON, cut short.
 renderRefuted :: Value -> Text
 renderRefuted v
   | T.length t > 60 = T.take 57 t <> "..."
@@ -402,7 +405,10 @@ renderRefuted v
   where
     t = case v of
       VString s -> quoteString s
-      _ -> stringify v
+      VNumber _ -> stringify v
+      VBool _ -> stringify v
+      VNull -> stringify v
+      _ -> TE.decodeUtf8 (BL.toStrict (A.encode (valueToJson v)))
 
 -- | The first part of a value that breaks a contract: where it is in
 -- the value, the predicate it breaks, and the part itself. A

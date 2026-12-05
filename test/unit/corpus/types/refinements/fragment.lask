@@ -1,12 +1,20 @@
 // A predicate is written in a fragment (4.7): literals, it, the
-// parameters declared before it, arithmetic, comparison, logic, ? :,
-// and a few built-ins.
+// parameters declared before it, fields of records, arithmetic,
+// comparison, logic, ? :, and a few built-ins.
 limit = 10
 type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
 type Name = String where length(it) > 0 && !contains(it, " ")
 type Env = String where contains_array(["dev", "prod"], it)
 type Slug = String where regex_test(it, "^[a-z-]+$")
 type Small = Array<Number> where size(it) < 3 ? true : false
+type File = Record<kind: String, "path": String> where it.kind == "file" && length(it["path"]) > 0
+type Long = Record<name: String>
+  where length(it.name) > 0
+    && length(it.name) < 64
+type Trailing = Number where
+  it > 0
+where = 1
+nested(r: Record<inner: Record<n: Number>> where it.inner.n > 0): Number = r.inner.n
 
 within_range(lo: Number, hi: Number where it >= lo, --step: Number where it > 0 && it <= hi - lo = 1): Number = step
 
@@ -19,3 +27,5 @@ pattern(p: String, x: String where regex_test(it, p)): String = x // expect: E-T
 listed(xs: Array<String>, x: String where contains_array(xs, it)): String = x // expect: E-TYPE-REFINEMENT
 lambda(x: Number where (\(y) -> y)(it) > 0): Number = x // expect: E-TYPE-REFINEMENT
 type Alias = Number where it > limit // expect: E-TYPE-REFINEMENT
+indexed(xs: Array<Number> where it[0] > 0): Number = 0 // expect: E-TYPE-REFINEMENT
+mapped(m: Map<Number> where it["a"] > 0): Number = 0 // expect: E-TYPE-REFINEMENT

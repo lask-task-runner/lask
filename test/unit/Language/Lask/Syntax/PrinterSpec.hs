@@ -118,6 +118,17 @@ spec = do
       ]
         `formatsTo` ["f(x: Bool) = if (x) {", "  1", "} else {", "  2", "}"]
 
+    it "breaks a refinement before and after its where where the source does" $ do
+      unchanged
+        [ "type Config = Record<kind: String, path: String>",
+          "  where it.kind == \"file\"",
+          "    && length(it.path) > 0",
+          "type Positive = Number where",
+          "  it > 0",
+          "type Small = Number where it < 10"
+        ]
+      ["type Small = Number", "    where   it < 10"] `formatsTo` ["type Small = Number", "  where it < 10"]
+
     it "breaks a list where the source breaks it" $
       unchanged
         [ "x = run(image,",
