@@ -11,6 +11,7 @@ module Language.Lask.Prover.Smt
     renderValue,
     shownNumber,
     rationalValue,
+    decimalValue,
     simpler,
     briefNumber,
     SExp (..),
@@ -115,19 +116,40 @@ renderValue t = case T.unpack t of
     -- A number that does not end is cut to 16 significant digits.
     number :: Rational -> Text
     number r
-      | terminates (denominator r) = shownNumber (either fst fst (fromRationalRepetend Nothing r))
+      | Just n <- decimalOf r = shownNumber n
       | otherwise =
           let a = abs r
               d0 = digits (numerator a) - digits (denominator a)
               d = if a < 10 ^^ d0 then d0 - 1 else d0
               m = round (a * 10 ^^ (15 - d)) :: Integer
            in shownNumber (scientific (if r < 0 then negate m else m) (d - 15))
+    digits :: Integer -> Int
+    digits = length . show
+
+-- | A number of a model as the decimal it is, when it ends: Nothing
+-- for one that repeats, whose repetend, of a denominator of hundreds of
+-- digits as Z3 gives of the exact range of a Number, would take far too
+-- long to find.
+--
+-- >>> decimalValue "(- (/ 1.0 4.0))"
+-- Just (-0.25)
+-- >>> decimalValue "(/ 1.0 3.0)"
+-- Nothing
+-- >>> decimalValue "(/ 1.0 170141183460469231731687303715884105727.0)"
+-- Nothing
+decimalValue :: Text -> Maybe Scientific
+decimalValue t = decimalOf =<< rationalValue t
+
+-- | A rational as the decimal it is, when it ends.
+decimalOf :: Rational -> Maybe Scientific
+decimalOf r
+  | terminates (denominator r) = either (const Nothing) (Just . fst) (fromRationalRepetend Nothing r)
+  | otherwise = Nothing
+  where
     terminates n
       | n `mod` 2 == 0 = terminates (n `div` 2)
       | n `mod` 5 == 0 = terminates (n `div` 5)
       | otherwise = n == 1
-    digits :: Integer -> Int
-    digits = length . show
 
 -- | A number of a model as a rational: Z3 writes reals as decimals,
 -- negations and quotients of them. Nothing for anything else.

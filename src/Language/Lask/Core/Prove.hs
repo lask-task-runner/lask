@@ -42,7 +42,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Maybe (catMaybes, fromMaybe)
 import Text.Read (readMaybe)
-import Data.Scientific (fromRationalRepetend, scientific)
+import Data.Scientific (scientific)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Core.AST
@@ -51,7 +51,7 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (.
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Integral (integral)
 import Language.Lask.Prover.Regex (searchRegex)
-import Language.Lask.Prover.Smt (briefNumber, rationalValue, realLit, renderValue, simpler, strLit)
+import Language.Lask.Prover.Smt (briefNumber, decimalValue, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
 import Language.Lask.Runtime.Value (doubleQuotient, formatNumber, remainder)
 import Language.Lask.Span (Span)
@@ -245,9 +245,7 @@ decide st ob = case obGoal ob of
           let at = ["(= " <> x <> " " <> realLit a <> ")", "(= " <> y <> " " <> realLit b <> ")"]
               is = "(= " <> v <> " " <> realLit q <> ")"
           pure (at <> [is], ["(=> (and " <> T.unwords at <> ") " <> is <> ")"])
-    numberAt m t = case fromRationalRepetend Nothing <$> (rationalValue =<< lookup t m) of
-      Just (Right (n, Nothing)) -> Just n
-      _ -> Nothing
+    numberAt m t = decimalValue =<< lookup t m
 
 -- | The resource limit of a query with the exact range of a Number,
 -- which looks only for values to show: a tenth of the limit of the
