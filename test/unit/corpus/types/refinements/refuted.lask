@@ -12,6 +12,8 @@ too_big(n: Number): String = n > 65535 ? serve(n) : "no" // expect: E-TYPE-REFIN
 fraction(n: Number): String = serve(floor(n) + 0.5) // expect: E-TYPE-REFINEMENT
 emptied(s: String): Pos = length(s) - length(s) // expect: E-TYPE-REFINEMENT
 prefixed(s: String): Short = "abc#{s}" // expect: E-TYPE-REFINEMENT
+type FileEntry = Record<kind: String, path: String> where it.kind == "file"
+dir_entry(p: String): FileEntry = {kind: "dir", path: p} // expect: E-TYPE-REFINEMENT
 // Unreachable: no way reaches it, so it is not refuted.
 failed(n: Number): String = do {
   if (n == n) { fail(error(1, "always")) }

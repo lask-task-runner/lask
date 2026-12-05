@@ -104,6 +104,27 @@ spec = do
     it "drops a newline after >=, whose = half continues the line" $
       dropped [a, TColon, TUpperId "T", TOp OpGe] [b]
 
+  describe "Layout: the where of a refinement (spec 4.7)" $ do
+    let w = TLowerId "where"
+        it' = TLowerId "it"
+    it "drops a newline before a where that follows a type" $ do
+      dropped [TUpperId "Number"] [w, it', TOp OpGt, TNumber 0]
+      dropped [TUpperId "Array", TOp OpLt, TUpperId "T", TOp OpGt] [w, it', TOp OpGt, TNumber 0]
+      dropped [TUpperId "Number"] [w, TLParen, it', TRParen]
+
+    it "drops a newline after a where that follows a type" $ do
+      dropped [TUpperId "Number", w] [it', TOp OpGt, TNumber 0]
+      dropped [TUpperId "Array", TOp OpLt, TUpperId "T", TOp OpGt, w] [it']
+
+    it "keeps a newline before a value named where" $ do
+      kept [TUpperId "Number"] [w, TAssign, TNumber 1]
+      kept [TUpperId "Number"] [w, TColon, TUpperId "Number"]
+      kept [a] [w, TLParen, b, TRParen]
+
+    it "keeps a newline after where read as a name" $ do
+      kept [a, TAssign, w] [b]
+      kept [a, TOp OpGt, w] [b]
+
   describe "Layout: any token list" $ do
     prop "keeps every token but newlines, in order" $
       forAll genTokens $ \ts -> filter (/= nl) (lay ts) === filter (/= nl) ts

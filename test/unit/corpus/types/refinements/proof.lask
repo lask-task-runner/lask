@@ -116,3 +116,10 @@ even_next(n: WholeInt): OddNumber = mod(n, 2) == 0 ? n + 1 : n
 consecutive(n: WholeInt): EvenNumber = n * (n + 1)
 // Not proven: the remainder of a fraction is a fraction.
 last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: W-REFINEMENT-UNPROVEN
+// A predicate on a field of a record: what a record literal gives the
+// field is known, as is a field of a refined record.
+type FileEntry = Record<kind: String, "path": String> where it.kind == "file" && length(it["path"]) > 0
+file_entry(p: String): FileEntry = length(p) > 0 ? {kind: "file", path: p} : {kind: "file", path: "."}
+entry_kind(e: FileEntry): String where it == "file" = e.kind
+// Not proven: the kind is the caller's.
+any_entry(k: String): FileEntry = {kind: k, path: "."} // expect: W-REFINEMENT-UNPROVEN
