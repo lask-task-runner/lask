@@ -62,7 +62,7 @@ import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes, schemeType)
 import qualified Language.Lask.Diagnostic as D
 import Language.Lask.Doc (docBlockAbove)
 import Language.Lask.CommandSchema (Offer (..), OfferKind (..), Schema (..), Spec (..), Walk (..), describeRole, offersAfter, valuesOf, walkCommand)
-import Language.Lask.Core.Refine (renderContracted)
+import Language.Lask.Core.AST (renderRefinedType)
 import Language.Lask.Elaborate (CommandUse (..), CoreDecl (..), CoreProgram (..), HoverInfo (..), SchemaUse (..), declContract, dockerRunOptions, imageOptionNames, readFieldType)
 import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleCommand (..), readShell)
 import Language.Lask.ErrorCode (advisoryText, codeText)
