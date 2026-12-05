@@ -128,14 +128,15 @@ decide st ob = case obGoal ob of
     case solve (script Loose [failing]) (map fst shown) of
       Unsat -> Proven
       Unknown why
-        -- Of reals and integers mixed, Z3 may not find what it finds of
-        -- the whole numbers alone ("Language.Lask.Prover.Integral").
-        | solve (integral (script Loose [failing])) [] == Unsat -> Proven
+        | weaker [failing] -> Proven
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
+      -- The facts hold together, so the crossing is reached: one that
+      -- breaks the goal wherever it is reached is refuted.
       Sat model ->
         case solve (script Loose [goal]) [] of
           Unsat -> Refuted
+          _ | weaker [goal] -> Refuted
           _ ->
             -- Values found loosely may break the goal only in a range
             -- of numbers other than the true one, as a product that is
@@ -149,6 +150,21 @@ decide st ob = case obGoal ob of
     where
       failing = "(not " <> goal <> ")"
       solveExactly = solveLimited exactLimit
+      -- Whether assertions cannot hold with what is known, asked of
+      -- less than all of it when all of it is not decided: of the
+      -- whole numbers alone ("Language.Lask.Prover.Integral"), and of
+      -- only the facts that share a value with the goal, those of a
+      -- parameter it does not read left out. Each knows less than the
+      -- script, so what it cannot hold with, the script cannot either.
+      weaker extra =
+        any
+          ((== Unsat) . (`solve` []))
+          ( integral (script Loose extra)
+              : if length related < length pool then [related' extra, integral (related' extra)] else []
+          )
+      pool = sAxioms st <> obFacts ob
+      related = relatedTo (symbols goal) pool
+      related' extra = T.unlines (boundsOf Loose <> Map.elems (sDecls st) <> ["(assert " <> a <> ")" | a <- related <> extra])
       -- The values of a model, made brief, when they break the goal
       -- exactly.
       shownValues bounds ask model =
@@ -252,6 +268,17 @@ decide st ob = case obGoal ob of
 -- others, since its steps can be far slower (the comment of 'Bounds').
 exactLimit :: Int
 exactLimit = resourceLimit `div` 10
+
+-- | The assertions that share a symbol with those given, or with one
+-- that does, and so on.
+relatedTo :: Set.Set Text -> [Term] -> [Term]
+relatedTo known0 pool = [a | (a, ss) <- withSymbols, not (Set.disjoint ss closure)]
+  where
+    withSymbols = [(a, symbols a) | a <- pool]
+    closure = grow known0
+    grow known =
+      let known' = Set.unions (known : [ss | (_, ss) <- withSymbols, not (Set.disjoint ss known)])
+       in if Set.size known' == Set.size known then known else grow known'
 
 -- | The quoted symbols of a term.
 symbols :: Term -> Set.Set Text
