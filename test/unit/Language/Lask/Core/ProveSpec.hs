@@ -39,6 +39,17 @@ spec = describe "proveDecl" $ do
         [Refuted] -> Holds `notElem` outcomes
         _ -> True
 
+  it "proves only what holds of every array built, and refutes only what holds of none" $
+    withMaxSuccess 150 . property $ \(Iteration src tried) -> monadicIO $ do
+      verdicts <- run (verdictsOf src)
+      outcomes <- run (mapM (outcome src) tried)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
+      monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
+      assert $ case verdicts of
+        [Proven] -> Broken `notElem` outcomes
+        [Refuted] -> Holds `notElem` outcomes
+        _ -> True
+
   it "shows only values under which the check fails when run" $
     withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
       let src = programOf param body predicate
@@ -149,7 +160,7 @@ verdictsOf src = do
 
 outcome :: Text -> Text -> IO Outcome
 outcome src v = do
-  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Number = f(" <> asLiteral v <> ")\n") "probe"
+  r <- evalWith (\_ _ _ -> fail "no commands") (src <> "probe(): Any = f(" <> asLiteral v <> ")\n") "probe"
   pure $ case r of
     Right _ -> Holds
     Left (Just ERuntimeRefinement, _) -> Broken
@@ -183,6 +194,38 @@ whole :: Text
 whole = "Number where is_integer(it)"
 
 -- Generators --------------------------------------------------------------
+
+-- | A function that builds an array from one it is given, by @map@ or
+-- @filter@, whose result's elements are refined, and the arrays it is
+-- tried at: of the elements of the samples, and empty, unless the
+-- array given must not be.
+data Iteration = Iteration Text [Text]
+  deriving (Show)
+
+instance Arbitrary Iteration where
+  arbitrary = do
+    param <- elements ["Number", whole]
+    nonEmpty <- arbitrary
+    body <- sized (expr . min 2)
+    predicate <- sized (predicateOf . min 2)
+    built <-
+      oneof
+        [ pure ("map(xs, \\(n) -> " <> body <> ")"),
+          (\c -> "filter(xs, \\(n) -> " <> c <> ")") <$> comparison 1
+        ]
+    let src =
+          T.unlines
+            [ "type T = Number where " <> predicate,
+              "type P = " <> param,
+              "type A = Array<P>" <> (if nonEmpty then " where size(it) > 0" else ""),
+              "f(xs: A): Array<T> = " <> built
+            ]
+        values = samplesOf param
+        arrays =
+          ["[]" | not nonEmpty]
+            <> ["[" <> v <> "]" | v <- values]
+            <> ["[" <> v <> ", " <> w <> "]" | (v, w) <- zip values (drop 3 values <> take 3 values)]
+    pure (Iteration src arrays)
 
 data Program = Program Text Text Text
   deriving (Show)
