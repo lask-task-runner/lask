@@ -907,11 +907,21 @@ builtin env b args = do
         case (ms, mt) of
           (Just x, Just y) -> pure (SBool ("(str.contains " <> x <> " " <> y <> ")"))
           _ -> fresh
+      ("starts_with", [s, t], _) -> affix "str.prefixof" s t
+      ("ends_with", [s, t], _) -> affix "str.suffixof" s t
       ("contains_array", [SArr _ (Just es), x], _) -> SBool . disj <$> mapM (equal x) es
       ("regex_test", [s], _ : Core _ (CStrLit pat) : _) -> regex s pat
       ("regex_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex s pat
       _ -> fresh
     one x f = snd <$> each x (fmap ((,) "true") . f)
+    -- That a string begins or ends with another: Z3 names the part
+    -- first.
+    affix f s t = do
+      ms <- asStr s
+      mt <- asStr t
+      case (ms, mt) of
+        (Just x, Just y) -> pure (SBool ("(" <> f <> " " <> y <> " " <> x <> ")"))
+        _ -> fresh
     disj ts = case ts of
       [] -> "false"
       [t] -> t
