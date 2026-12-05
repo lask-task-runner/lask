@@ -112,6 +112,18 @@ spec = describe "proveDecl" $ do
     verdictsOf (parity "mod(n, -3)" "it >= 0") `shouldNotReturn` [Proven]
     verdictsOf (parity "n / 2" "is_integer(it)") `shouldNotReturn` [Proven]
 
+  it "refutes what no value of the parameters it reads satisfies, whatever the others are" $ do
+    let src rest =
+          T.unlines
+            [ "type Even = Number where is_integer(it) && mod(it, 2) == 0",
+              "f(a: Even" <> rest <> "): Even = a + 1"
+            ]
+    verdictsOf (src "") `shouldReturn` [Refuted]
+    verdictsOf (src ", b: Even") `shouldReturn` [Refuted]
+    verdictsOf (src ", b: Even, c: Number where mod(it, 3) == 1") `shouldReturn` [Refuted]
+    -- No way reaches it: a parameter no value satisfies.
+    verdictsOf (src ", b: Number where it > 0 && it < 0") `shouldReturn` [Proven]
+
 -- | That any values shown for @f@ break its check when it runs at them.
 showsOnlyBroken :: Text -> Text -> Expectation
 showsOnlyBroken body predicate = do
