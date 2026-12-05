@@ -500,7 +500,7 @@ lexSemanticTokensIn commandWordSpans fileName src =
         endsType rev = case rev of
           Tok.TUpperId _ : _ -> True
           Tok.TOp Tok.OpGt : rest -> closes (1 :: Int) rest
-          Tok.TOp Tok.OpCompR : rest -> closes 2 rest
+          Tok.TOp Tok.OpCompR : rest -> closes (2 :: Int) rest
           _ -> False
         closes depth rev = case rev of
           [] -> False
