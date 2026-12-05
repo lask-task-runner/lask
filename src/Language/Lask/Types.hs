@@ -5,6 +5,8 @@
 -- well-formedness of @Void@ (4.2).
 module Language.Lask.Types
   ( Type (..),
+    Refinement (..),
+    refinementKeyword,
     Field (..),
     requiredField,
     requiredNames,
@@ -51,6 +53,21 @@ import Data.Set (Set)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
+
+-- | How a refinement is held (spec 4.7): @where@ asks the prover to
+-- prove every crossing into it, and a crossing it does not prove is an
+-- error; @where!!@ takes its values to satisfy it, as a secret is
+-- marked @!!@ for what the author vouches for, and only advises where
+-- the prover shows a crossing to break it. Both are checked at run
+-- time.
+data Refinement = Proved | Assumed
+  deriving (Show, Eq, Ord)
+
+-- | The keyword a refinement is written with.
+refinementKeyword :: Refinement -> Text
+refinementKeyword r = case r of
+  Proved -> "where"
+  Assumed -> "where!!"
 
 data Type
   = TyAny

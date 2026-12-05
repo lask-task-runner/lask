@@ -20,8 +20,9 @@
 --     @catch@ or @finally@;
 --   * it is before or after the @where@ of a refinement (spec 4.7): a
 --     @where@ right after the end of a type, a type name or a closing
---     angle, which begins a line not followed by @=@ or @:@, or ends
---     one;
+--     angle, which begins a line not followed by @=@ or @:@ (after the
+--     @!!@ of an assumed refinement, if any), or ends one, alone or
+--     with that @!!@;
 --   * additionally, as normalization: at start of input and end of
 --     input, right after a block @{@, right before @}@, and right
 --     after @;@ (terminators there are optional per spec 5\/6.5).
@@ -66,7 +67,8 @@ layout = go False False [] Nothing Nothing
   where
     -- @header@: within the header of a class or an instance, whose
     -- brace opens a block. @refining@: the previous token is the
-    -- @where@ of a refinement.
+    -- @where@ of a refinement, or the @!!@ right after it that makes
+    -- the refinement assumed.
     go :: Bool -> Bool -> [Delim] -> Maybe Token -> Maybe Token -> [Spanned Token] -> [Spanned Token]
     go _ _ _ _ _ [] = []
     go header refining stack prev2 prev (t : rest)
@@ -84,7 +86,11 @@ layout = go False False [] Nothing Nothing
                 | null stack, declStart prev, v `elem` [TLowerId "class", TLowerId "instance"] = True
                 | header = inHeader v
                 | otherwise = False
-           in t : go header' (v == whereWord && typeEnd prev2 prev) stack' prev (Just v) rest
+              refining'
+                | v == whereWord = typeEnd prev2 prev
+                | v == TBangBang = refining
+                | otherwise = False
+           in t : go header' refining' stack' prev (Just v) rest
 
     whereWord = TLowerId "where"
 
@@ -98,11 +104,16 @@ layout = go False False [] Nothing Nothing
 
     -- A line that begins with the @where@ of a refinement of the type
     -- the line before ends with: one not followed by @=@ or @:@, which
-    -- would declare a value named @where@.
+    -- would declare a value named @where@. The @!!@ of an assumed
+    -- refinement is passed over, since @where!! = 1@ declares a secret
+    -- value named @where@ (spec 6.10).
     refinementNext :: Maybe Token -> Maybe Token -> [Spanned Token] -> Bool
     refinementNext prev2 prev next = case map spannedValue next of
-      w : after | w == whereWord, typeEnd prev2 prev -> take 1 after `notElem` [[TAssign], [TColon]]
+      w : after | w == whereWord, typeEnd prev2 prev -> take 1 (unmarked after) `notElem` [[TAssign], [TColon]]
       _ -> False
+      where
+        unmarked (TBangBang : ts) = ts
+        unmarked ts = ts
 
     declStart prev = case prev of
       Nothing -> True

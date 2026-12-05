@@ -34,8 +34,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Doc (DocComment (..))
-import Language.Lask.Core.AST (Core (..), CoreF (..), Lam (..), ParamCheck (..))
-import Language.Lask.Core.Refine (renderContracted)
+import Language.Lask.Core.AST (Core (..), CoreF (..), Lam (..), ParamCheck (..), renderRefinedType)
 import Language.Lask.Elaborate (CoreDecl (..), StaticParams (..), declContract)
 import Language.Lask.Span (Position (..), Span (..), spanText)
 import qualified Language.Lask.Syntax.AST as AST
@@ -150,10 +149,10 @@ buildFunctionHelp path src decl mCore doc envs =
       _ -> Nothing
 
     returnType = case cdType <$> mCore of
-      Just (TyFun _ r) -> Just (renderContracted r resultContract)
+      Just (TyFun _ r) -> Just (renderRefinedType r resultContract)
       -- A plain value binding is callable with no arguments
       -- (spec 11.2), so its own type is what the call returns.
-      Just t | null (declParams decl) -> Just (renderContracted t (declContract =<< mCore))
+      Just t | null (declParams decl) -> Just (renderRefinedType t (declContract =<< mCore))
       Just _ -> Nothing
       -- A declaration that did not elaborate still shows the type it
       -- was annotated with (spec 11.6: only a type that cannot be
@@ -188,7 +187,7 @@ buildFunctionHelp path src decl mCore doc envs =
     -- The elaborated type, or the annotation as written when the
     -- declaration did not elaborate.
     typeOf field n ann = case params of
-      Just sp -> (`renderContracted` paramContract n) <$> lookup n (field sp)
+      Just sp -> (`renderRefinedType` paramContract n) <$> lookup n (field sp)
       Nothing -> AST.renderSType <$> ann
 
     plainTypeOf field n ann = case params of
@@ -196,13 +195,13 @@ buildFunctionHelp path src decl mCore doc envs =
       Nothing -> AST.renderSType . unrefined <$> ann
 
     unrefined t = case AST.stypeF t of
-      AST.SRefined b _ -> b
+      AST.SRefined _ b _ -> b
       _ -> t
 
     variadicType n ann = case params of
       Just sp -> do
         (_, elemTy) <- spVariadic sp
-        pure (renderContracted (TyArray elemTy) (paramContract n))
+        pure (renderRefinedType (TyArray elemTy) (paramContract n))
       Nothing -> AST.renderSType <$> ann
 
     -- Shown as written, never evaluated (spec 11.6); a secret binding

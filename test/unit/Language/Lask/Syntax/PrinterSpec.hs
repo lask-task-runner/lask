@@ -129,6 +129,21 @@ spec = do
         ]
       ["type Small = Number", "    where   it < 10"] `formatsTo` ["type Small = Number", "  where it < 10"]
 
+    it "keeps where!! and breaks an assumed refinement where the source does" $ do
+      unchanged
+        [ "type Config = Record<kind: String, path: String>",
+          "  where!! it.kind == \"file\"",
+          "    && length(it.path) > 0",
+          "type Positive = Number where!!",
+          "  it > 0",
+          "type Small = Number where!! it < 10",
+          "f(x: Number where!! it > 0, --n: Number where!! it > 1 = 2): Number where!! it > 0 = x"
+        ]
+      ["type Small = Number", "    where!!   it < 10"] `formatsTo` ["type Small = Number", "  where!! it < 10"]
+
+    it "writes where !! with a space as where!!" $
+      ["type Small = Number where !! it < 10"] `formatsTo` ["type Small = Number where!! it < 10"]
+
     it "breaks a list where the source breaks it" $
       unchanged
         [ "x = run(image,",
