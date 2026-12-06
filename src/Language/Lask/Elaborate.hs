@@ -916,7 +916,7 @@ sTypeNames (SType _ f) = case f of
   SNamed Nothing n as -> n : concatMap sTypeNames as
   SNamed (Just _) _ as -> concatMap sTypeNames as
   SUnion ts -> concatMap sTypeNames ts
-  SRefined t _ -> sTypeNames t
+  SRefined _ t _ -> sTypeNames t
   _ -> []
 
 -- | Header type from annotations only (recursion support).
@@ -1126,7 +1126,7 @@ elabDecl ctx0 path (Decl sp f) = case f of
       -- parameters, as a function declaration does (6.1).
       ELambda tps ps rt body -> do
         case ann of
-          Just (SType tsp (SRefined _ _)) ->
+          Just (SType tsp (SRefined {})) ->
             () <$ abort (diag ETypeRefinement tsp "a function value is not refined: refine its parameters and its result")
           _ -> pure ()
         vs <- typeVarsOf ctx path tps
@@ -1258,7 +1258,7 @@ typeFromS ctx path st = do
       SUnion [] -> pure TyAny -- unreachable: the parser builds at least two
       -- A refinement is the type it refines (spec 4.7); its predicate
       -- is the contract 'contractOf' reads.
-      SRefined t _ -> go t
+      SRefined _ t _ -> go t
 
 aliasType :: Ctx -> FilePath -> Span -> Maybe Text -> Text -> [Type] -> TC Type
 aliasType ctx path sp qualifier n args = do
@@ -1383,11 +1383,11 @@ contractIn :: Ctx -> FilePath -> Locals -> Map Text (Type, Maybe Contract) -> ST
 contractIn ctx path scope params = go
   where
     go (SType _ f) = case f of
-      SRefined t e -> do
+      SRefined r t e -> do
         inner <- go t
         base <- typeOfS t
         c <- elabPredicate ctx path scope base e
-        pure (Just (KWhere (predicateText ctx path e) c inner))
+        pure (Just (KWhere r (predicateText ctx path e) c inner))
       SArray t -> fmap KArray <$> go t
       SMap t -> fmap KMap <$> go t
       SRecord fs -> do
@@ -5421,7 +5421,7 @@ checkClassDecl ctx (path, Decl sp f) = case f of
     sequence_
       [ abort (diag ETypeRefinement (stypeSpan t) "the signature of a method is not refined: refine the parameters of an instance's method")
       | ClassMethod _ _ ps _ _ _ <- ms,
-        Param _ (PPositional _ _ (Just t@(SType _ (SRefined _ _)))) <- ps
+        Param _ (PPositional _ _ (Just t@(SType _ (SRefined {})))) <- ps
       ]
     sequence_
       [ do

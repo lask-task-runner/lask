@@ -420,7 +420,7 @@ violation :: RtCtx -> Scope -> Contract -> Value -> IO (Maybe ([Text], Text, Val
 violation ctx scope = go []
   where
     go path k v = case (k, v) of
-      (KWhere p c inner, _) -> do
+      (KWhere _ p c inner, _) -> do
         r <- maybe (pure Nothing) (\i -> go path i v) inner
         case r of
           Just bad -> pure (Just bad)

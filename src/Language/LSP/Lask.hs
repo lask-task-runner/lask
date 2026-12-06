@@ -62,7 +62,7 @@ import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes, schemeType)
 import qualified Language.Lask.Diagnostic as D
 import Language.Lask.Doc (docBlockAbove)
 import Language.Lask.CommandSchema (Offer (..), OfferKind (..), Schema (..), Spec (..), Walk (..), describeRole, offersAfter, valuesOf, walkCommand)
-import Language.Lask.Core.Refine (renderContracted)
+import Language.Lask.Core.AST (renderRefinedType)
 import Language.Lask.Elaborate (CommandUse (..), CoreDecl (..), CoreProgram (..), HoverInfo (..), SchemaUse (..), declContract, dockerRunOptions, imageOptionNames, readFieldType)
 import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleCommand (..), readShell)
 import Language.Lask.ErrorCode (advisoryText, codeText)
@@ -424,12 +424,14 @@ lexSemanticTokensIn commandWordSpans fileName src =
   case lexTokensWithComments fileName src of
     Left e -> Left $ T.pack $ pretty e
     Right (ts, comments) ->
-      let onSpans = commandOnSpans ts <> withinSpans ts <> whereSpans ts
+      let wheres = whereSpans ts
+          onSpans = commandOnSpans ts <> withinSpans ts <> wheres
           keywordOn (sp, typ)
             | sp `elem` onSpans = (sp, SemanticTokenTypes_Keyword)
             | otherwise = (sp, typ)
           atoms =
             map keywordOn (concatMap flattenToken ts)
+              <> [(sp, SemanticTokenTypes_Keyword) | sp <- assumedMarks wheres ts]
               <> [(c, SemanticTokenTypes_Comment) | c <- comments]
           sorted = sortOn (spanStart . fst) atoms
        in Right (join (map toAbsolutes sorted))
@@ -491,16 +493,25 @@ lexSemanticTokensIn commandWordSpans fileName src =
     -- in an expression no identifier follows an upper-case name, and a
     -- @>@ there is a comparison, with no @<@ after an upper-case name to
     -- close. A @>>@ is two closing brackets, as the parser reads it.
+    -- A @where@ that begins the line after a type refines it too,
+    -- unless an @=@ or a @:@ follows it (past a @!!@), which declares
+    -- a value named @where@, as the layout reads it (6.5).
     whereSpans toks =
       [ sp
-      | (before, Tok.Spanned sp (Tok.TLowerId "where")) <- zip (inits (map Tok.spannedValue toks)) toks,
-        endsType (reverse before)
+      | (before, Tok.Spanned sp (Tok.TLowerId "where"), after) <- zip3 (inits vals) toks (drop 1 (tails vals)),
+        refines (reverse before) after
       ]
       where
+        vals = map Tok.spannedValue toks
+        refines rev after = case rev of
+          Tok.TNewline : rest -> endsType (dropWhile (== Tok.TNewline) rest) && take 1 (unmarked after) `notElem` [[Tok.TAssign], [Tok.TColon]]
+          _ -> endsType rev
+        unmarked (Tok.TBangBang : more) = more
+        unmarked more = more
         endsType rev = case rev of
           Tok.TUpperId _ : _ -> True
           Tok.TOp Tok.OpGt : rest -> closes (1 :: Int) rest
-          Tok.TOp Tok.OpCompR : rest -> closes 2 rest
+          Tok.TOp Tok.OpCompR : rest -> closes (2 :: Int) rest
           _ -> False
         closes depth rev = case rev of
           [] -> False
@@ -514,6 +525,15 @@ lexSemanticTokensIn commandWordSpans fileName src =
           t : rest
             | t `elem` [Tok.TAssign, Tok.TLBrace, Tok.TRBrace, Tok.TNewline] -> False
             | otherwise -> closes depth rest
+
+    -- The @!!@ that makes a refinement assumed (spec 4.7) is part of
+    -- its keyword, @where!!@, wherever it follows the @where@.
+    assumedMarks wheres toks =
+      [ sp
+      | (Tok.Spanned w _, next) <- zip toks (drop 1 (tails toks)),
+        w `elem` wheres,
+        Tok.Spanned sp Tok.TBangBang : _ <- [dropWhile ((== Tok.TNewline) . Tok.spannedValue) next]
+      ]
 
     spanStart (S.Span s _) = Just s
     spanStart S.NoSpan = Nothing
@@ -788,7 +808,7 @@ hoverAtChar path src (Position pl pc) = do
               docs <- withConfirmNote compiled (hiDecl hi) <$> declDocs compiled path src (hiDecl hi)
               let shown = hiName hi <> typeParamsOf compiled (hiDecl hi)
               -- A refined type with its predicates as written (spec 4.7).
-              pure (Just (mkHover shown (renderContracted (hiType hi) (hiContract hi)) docs (hiSpan hi)))
+              pure (Just (mkHover shown (renderRefinedType (hiType hi) (hiContract hi)) docs (hiSpan hi)))
   where
     spanContains (S.Span (S.Position f l1 c1) (S.Position _ l2 c2)) line col =
       normalise f == normalise path
@@ -821,7 +841,7 @@ hoverAtChar path src (Position pl pc) = do
             ((sp, n) : _) -> case Map.lookup (entry, n) (cpDecls core) of
               Just cd -> do
                 docs <- withConfirmNote compiled (Just (entry, n)) <$> declDocs compiled docPath docSrc (Just (entry, n))
-                pure (Just (mkHover n (renderContracted (cdType cd) (declContract cd)) docs sp))
+                pure (Just (mkHover n (renderRefinedType (cdType cd) (declContract cd)) docs sp))
               Nothing -> pure Nothing
             [] -> pure Nothing
 

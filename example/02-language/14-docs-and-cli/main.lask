@@ -98,6 +98,8 @@ matrix(): Array<Record<name: String, image: String>> = [
 // `where` puts a condition on a type, with `it` for the value. It is
 // still a Number to the type checker; the condition is checked as the
 // value comes in, so a task never starts with a value that breaks it.
+// Inside the program, `lask check` must prove every value that enters
+// it; `where!!` instead assumes the condition, and is only checked.
 type Replicas = Number where it >= 1 && floor(it) == it
 
 // Scale the service, to show how arguments are decoded.

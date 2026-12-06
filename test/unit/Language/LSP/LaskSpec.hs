@@ -287,6 +287,18 @@ spec = do
       hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
       hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
       hasAtom "f(where: Number): Bool = 1 < 2 > where" (0, 33, 5, SemanticTokenTypes_Variable)
+    it "marks the !! of an assumed refinement with its `where`" $ do
+      hasAtom "type Port = Number where!! it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where!! it >= 1" (0, 24, 2, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where !! it > 0): Number = p" (0, 18, 2, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where\n  !! it >= 1" (1, 2, 2, SemanticTokenTypes_Keyword)
+    it "marks a `where` that begins the line after a type" $ do
+      hasAtom "type Port = Number\n  where it >= 1" (1, 2, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number\n  where!! it >= 1" (1, 7, 2, SemanticTokenTypes_Keyword)
+    it "leaves a value named `where` on the line after a type an identifier" $ do
+      hasAtom "type N = Number\nwhere = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere: Number = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere!! = 1" (1, 0, 5, SemanticTokenTypes_Variable)
 
   describe "command schemas (spec ch. 5)" $ do
     let decl =
@@ -395,6 +407,24 @@ spec = do
       it "shows the predicate on the declaration name" $ do
         t <- refinedText 1 0
         t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where it > 0")
+      it "shows an assumed predicate with where!!" $ do
+        let assumed = "type Pos = Number where!! it > 0\nlimit: Pos = 3\nf(m: Number where!! it < 9): Number = m + limit\n"
+            textAt l c = do
+              h <- hoverAt "test.lask" assumed (Position l c)
+              pure $ case h of
+                Just (Hover (InL (MarkupContent _ t)) _) -> Just t
+                _ -> Nothing
+        t1 <- textAt 1 0
+        t1 `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where!! it > 0")
+        t2 <- textAt 2 38 -- `m` in the body
+        t2 `shouldSatisfy` maybe False (T.isInfixOf "m: Number where!! it < 9")
+      it "shows the predicates of an alias of an alias held differently in order" $ do
+        let mixed = "type Pos = Number where!! it > 0\ntype Small = Pos where it < 10\nlimit: Small = 3\n"
+        h <- hoverAt "test.lask" mixed (Position 2 0)
+        let t = case h of
+              Just (Hover (InL (MarkupContent _ x)) _) -> Just x
+              _ -> Nothing
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Number where!! it > 0 where it < 10")
     it "shows the documentation of a builtin" $ do
       h <- hoverAt "test.lask" "f(xs: Array<Number>) = map(xs, \\(x: Number) -> x + 1)\n" (Position 0 24)
       let t = case h of

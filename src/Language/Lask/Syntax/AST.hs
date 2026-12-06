@@ -54,6 +54,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Lexer.Token (CmdStream, Op (..), Spanned (..))
 import Language.Lask.Span (Span (NoSpan))
+import Language.Lask.Types (Refinement (..), refinementKeyword)
 
 data Module = Module
   { moduleDecls :: [Decl],
@@ -295,7 +296,7 @@ renderSType (SType _ f) = case f of
     maybe n (\ns -> ns <> "." <> n) q
       <> (if null as then "" else "<" <> T.intercalate ", " (map renderSType as) <> ">")
   SUnion ts -> T.intercalate " | " (map renderSType ts)
-  SRefined t e -> renderSType t <> " where " <> renderPredicate e
+  SRefined r t e -> renderSType t <> " " <> refinementKeyword r <> " " <> renderPredicate e
 
 -- | A predicate of a refinement type (spec 4.7) on one line, from its
 -- syntax: the fragment a predicate is written in, each operator
@@ -368,10 +369,11 @@ data STypeF
   | -- | @T1 | T2 | ...@ as written, with at least two members (spec
     -- 4.2). Canonicalization happens when it becomes a semantic type.
     SUnion [SType]
-  | -- | @T where e@ (spec 4.7): the type with the predicate its values
-    -- satisfy, @it@ naming the value. The grammar writes it only as
-    -- the outermost type of an annotation or of a type alias.
-    SRefined SType Expr
+  | -- | @T where e@ or @T where!! e@ (spec 4.7): the type with the
+    -- predicate its values satisfy, @it@ naming the value, proved or
+    -- assumed. The grammar writes it only as the outermost type of an
+    -- annotation or of a type alias.
+    SRefined Refinement SType Expr
   deriving (Show, Eq)
 
 data Expr = Expr {exprSpan :: Span, exprF :: ExprF}
@@ -540,7 +542,7 @@ stripSpansType (SType _ f) = SType NoSpan $ case f of
   SFunction ps r -> SFunction (map stripSpansType ps) (stripSpansType r)
   SUnion ts -> SUnion (map stripSpansType ts)
   SNamed q n as -> SNamed q n (map stripSpansType as)
-  SRefined t e -> SRefined (stripSpansType t) (stripSpansExpr e)
+  SRefined r t e -> SRefined r (stripSpansType t) (stripSpansExpr e)
   other -> other
 
 stripSpansExpr :: Expr -> Expr
