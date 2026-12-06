@@ -31,7 +31,7 @@
       "name": "meta.command.lask",
       "begin": "(\\$[2*]?)",
       "beginCaptures": { "1": { "name": "keyword.operator.command.lask" } },
-      "end": "$",
+      "end": "(?<!\\\\)(?<!\\\\\\n)$",
       "patterns": [
         { "include": "#env-bracket" },
         { "include": "#string-interpreted" },
