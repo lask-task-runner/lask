@@ -267,7 +267,11 @@ data Lam = Lam
     -- | The parameters whose types are refined (spec 4.7), in the
     -- order they are declared, with their contracts: checked once
     -- every parameter is bound, before the body (8.3).
-    lamChecks :: [ParamCheck]
+    lamChecks :: [ParamCheck],
+    -- | The name a block binds a lambda to, as a function declared in
+    -- it (6.5) is: what the messages of its refinements (4.7) call it,
+    -- which its generated 'lamName' does not.
+    lamCalled :: Maybe Text
   }
   deriving (Show, Eq)
 

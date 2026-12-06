@@ -423,6 +423,7 @@ test-suite lask-unit
       Language.Lask.ConfirmSpec
       Language.Lask.Core.LintSpec
       Language.Lask.Core.ProveSpec
+      Language.Lask.Core.RefineMessageSpec
       Language.Lask.CorpusSpec
       Language.Lask.Deps.DepsSpec
       Language.Lask.DocSpec

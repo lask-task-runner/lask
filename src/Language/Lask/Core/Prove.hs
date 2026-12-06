@@ -684,15 +684,10 @@ tr env c = case coreF c of
   CCheck v k what -> do
     (d, s) <- tr env v
     goal <- contractGoal env s k
-    case coreF v of
-      -- A cast is the program's own word that the value is checked
-      -- when it runs (15.8).
-      CCast {} -> pure ()
-      -- Each part of an array or a record literal is its own crossing,
-      -- named as the check at run time names it.
-      _ -> forM_ (partsOf [] s k) $ \(path, x, pk) -> do
-        let at = if null path then "" else " at " <> T.dropWhile (== '.') (T.concat path)
-        obligation env (coreSpan v) (what <> at) pk (d : ePath env) (\h -> contractGoal env {eHeld = h} x pk)
+    -- Each part of an array or a record literal is its own crossing,
+    -- named as the check at run time names it.
+    forM_ (crossingParts v s k) $ \(path, x, pk) ->
+      obligation env (coreSpan v) (what <> pathText path) pk (d : ePath env) (\h -> contractGoal env {eHeld = h} x pk)
     know s k
     pure (conj [d, fromMaybe "true" goal], s)
   CHolds v k -> do
@@ -1004,21 +999,40 @@ call env callSpan p n pos kws = do
   case callee of
     Just cd
       | CLam lam <- coreF (cdCore cd) -> do
-          let given = zip (lamPositional lam) (map snd rp) <> [(k, s) | (k, (_, s)) <- rk]
+          let npos = length (lamPositional lam)
+              -- The arguments past the positional parameters are the
+              -- elements of the variadic one, each a crossing of its own.
+              extra = drop npos (zip pos (map snd rp))
+              variadic = [(x, SArr (T.pack (show (length extra))) (Just (map snd extra))) | Just x <- [lamVariadic lam]]
+              given = zip (lamPositional lam) (map snd rp) <> variadic <> [(k, s) | (k, (_, s)) <- rk]
               typeOf x = lookup x (paramTypes (cdParams cd) lam)
-          -- What a parameter left to its default is given.
+          -- What a parameter left to its default is given. The
+          -- crossings inside a default are the function's own, proven
+          -- where it is declared: not again at each call.
           defaults <- forM [(x, dc) | (x, Just dc) <- lamKeywords lam, x `notElem` map fst given] $ \(x, dc) -> do
-            (_, s) <- tr env {eLocals = Map.fromList given} dc
-            pure (x, s)
-          others <- forM [x | x <- lamPositional lam <> map fst (lamKeywords lam), x `notElem` map fst (given <> defaults)] $ \x ->
+            (_, s) <- unrecorded (tr env {eLocals = Map.fromList given} dc)
+            pure (x, (s, dc))
+          others <- forM [x | x <- lamPositional lam <> map fst (lamKeywords lam), x `notElem` map fst given <> map fst defaults] $ \x ->
             (,) x <$> freshOf x (fromMaybe TyAny (typeOf x))
-          let params = given <> defaults <> others
+          let params = given <> [(x, s) | (x, (s, _)) <- defaults] <> others
               penv = env {eLocals = Map.fromList params}
+              what pc = "parameter '" <> pcName pc <> "' of " <> lamName lam
           forM_ (lamChecks lam) $ \pc ->
             case lookup (pcName pc) params of
-              Just s -> do
-                let sp = maybe callSpan coreSpan (argOf lam pc)
-                obligation env sp ("parameter '" <> pcName pc <> "' of " <> lamName lam) (pcContract pc) (d : ePath env) (\h -> contractGoal penv {eHeld = h} s (pcContract pc))
+              Just s
+                | Just (pcName pc) == lamVariadic lam,
+                  KArray e <- pcContract pc ->
+                    forM_ (zip [0 :: Int ..] extra) $ \(i, (a, x)) ->
+                      forM_ (crossingParts a x e) $ \(path, y, pk) ->
+                        obligation env (coreSpan a) (what pc <> pathText (("[" <> T.pack (show i) <> "]") : path)) pk (d : ePath env) (\h -> contractGoal penv {eHeld = h} y pk)
+                | otherwise -> do
+                    let written = case argOf lam pc of
+                          Just a -> Just a
+                          Nothing -> snd <$> lookup (pcName pc) defaults
+                        sp = maybe callSpan coreSpan (argOf lam pc)
+                        parts = maybe (partsOf [] s (pcContract pc)) (\a -> crossingParts a s (pcContract pc)) written
+                    forM_ parts $ \(path, y, pk) ->
+                      obligation env sp (what pc <> pathText path) pk (d : ePath env) (\h -> contractGoal penv {eHeld = h} y pk)
               Nothing -> pure ()
           r <- case cdType cd of
             TyFun _ rt -> freshOf ("result of " <> n) rt
@@ -1128,6 +1142,38 @@ topValue p n = do
     checkedContract c = case coreF c of
       CCheck _ k _ -> Just k
       _ -> Nothing
+
+-- | The parts of a value that are crossings ('partsOf'), the value as
+-- written given: a part written as a @cast@ is the program's own word
+-- that it is checked when it runs (15.8), and is not one.
+crossingParts :: Core -> Sym -> Contract -> [([Text], Sym, Contract)]
+crossingParts c s k = [part | part@(path, _, _) <- partsOf [] s k, not (maybe False isCast (writtenAt path c))]
+  where
+    isCast x = case coreF x of
+      CCast {} -> True
+      _ -> False
+
+-- | The part of an expression at a path 'partsOf' gives, when it is
+-- written out as array and record literals down to it.
+writtenAt :: [Text] -> Core -> Maybe Core
+writtenAt path c = case path of
+  [] -> Just c
+  p : rest -> case coreF c of
+    CArray es
+      | Just i <- readMaybe . T.unpack =<< (T.stripSuffix "]" =<< T.stripPrefix "[" p),
+        i >= 0,
+        e : _ <- drop i es ->
+          writtenAt rest e
+    CRecordLit fs
+      | Just f <- T.stripPrefix "." p,
+        Just e <- lookup f fs ->
+          writtenAt rest e
+    _ -> Nothing
+
+-- | Where a part is in a value, as the check at run time names it:
+-- @ at [1].port@.
+pathText :: [Text] -> Text
+pathText path = if null path then "" else " at " <> T.dropWhile (== '.') (T.concat path)
 
 -- | The parts of a value a contract is checked on, each with where it
 -- is in the value: the elements of an array literal and the fields of
@@ -1244,6 +1290,14 @@ contractGoal1 env s k = case k of
       (TyNull, SNull) -> True
       (TyArray _, SArr _ _) -> True
       _ -> False
+
+-- | Run a translation keeping none of the crossings it records.
+unrecorded :: M a -> M a
+unrecorded act = do
+  before <- gets sObligations
+  r <- act
+  modify (\st -> st {sObligations = before})
+  pure r
 
 -- | Record a crossing: one of the predicates of each way they are
 -- held, each with its goal.

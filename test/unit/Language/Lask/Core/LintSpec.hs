@@ -49,7 +49,7 @@ spec = describe "Language.Lask.Core.Lint" $ do
   it "reports an unbound local, a missing declaration, a missing built-in and arity errors" $ do
     let core = Core NoSpan
         decl n params body = CoreDecl "m" n [] (error "type") body params Map.empty
-        lam ps body = core (CLam (Lam "f" "m" ps Nothing [] body (error "type") []))
+        lam ps body = core (CLam (Lam "f" "m" ps Nothing [] body (error "type") [] Nothing))
         f = decl "f" Nothing (lam ["x"] (core (CApp (core (CVar (TopRef "m" "f"))) [core (CVar (LocalRef "y"))] [("k", core CNull)])))
         g = decl "g" Nothing (core (CApp (core (CVar (BuiltinRef "trim"))) [] []))
         h = decl "h" Nothing (core (CVar (TopRef "m" "nope")))

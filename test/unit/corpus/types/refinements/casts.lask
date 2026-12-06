@@ -1,0 +1,23 @@
+// A cast is the program's own word that the value is checked when it
+// runs (4.7, 15.8): no proof is asked of it, wherever it is written.
+type Pos = Number where it > 0
+
+need(n: Pos): Number = n
+needs(xs: Array<Pos>): Number = size(xs)
+field(r: Record<a: Pos, b: Number>): Number = r.a
+keyword(--n: Pos = 1): Number = n
+defaulted(--n: Pos = cast(from_json(get_env("N")))): Number = n
+
+// A binding, a result, and an argument.
+bound(s: String): Number = do { x: Pos = cast(from_json(s)); need(x) }
+result(s: String): Pos = cast(from_json(s))
+argument(s: String): Number = need(cast(from_json(s)))
+keyword_argument(s: String): Number = keyword(n = cast(from_json(s)))
+default_argument(): Number = defaulted()
+// An element or a field of a literal.
+element(s: String): Number = needs([cast(from_json(s)), 1])
+record_field(s: String): Number = field({a: cast(from_json(s)), b: 0})
+elements(s: String): Array<Pos> = [cast(from_json(s)), 2]
+// The other parts of the literal are still crossings.
+other_element(s: String): Number = needs([cast(from_json(s)), 0 - 1]) // expect: E-TYPE-REFINEMENT
+other_unproven(s: String, n: Number): Array<Pos> = [cast(from_json(s)), n] // expect: E-TYPE-REFINEMENT-UNPROVEN
