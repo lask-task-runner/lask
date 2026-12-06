@@ -412,13 +412,29 @@ checkContractShown secret ctx scope what k v = do
 --   letter begins with a vowel sound: A E F H I L M N O R S X (an R,
 --   an SSHKey, a URL);
 -- * any other name takes "an" when it begins with a vowel letter,
---   A E I O U (an Email, a Port).
+--   A E I O U (an Email, a Port), except a U read as "you" (a User,
+--   a Unit, a Uuid, a Url: a U before a vowel, before one consonant
+--   and then a vowel, or before "rl", other than the "un" of an
+--   Unknown, which is read as you only in "uni") and a word
+--   that begins with "one" or "eu" (a OneShot, a EuroPrice).
 indefiniteArticle :: Text -> Text
 indefiniteArticle n = case T.unpack n of
   c : rest
     | isUpper c, all (not . isLower) (take 1 rest) -> if c `elem` ("AEFHILMNORSX" :: String) then "an" else "a"
+    | readAsYou (map toLower (c : rest)) -> "a"
     | toLower c `elem` ("aeiou" :: String) -> "an"
   _ -> "a"
+  where
+    vowel = (`elem` ("aeiou" :: String))
+    readAsYou w = case w of
+      'o' : 'n' : 'e' : _ -> True
+      'e' : 'u' : _ -> True
+      'u' : 'n' : 'i' : _ -> True
+      'u' : 'n' : _ -> False
+      'u' : 'r' : 'l' : _ -> True
+      'u' : x : _ | vowel x -> True
+      'u' : x : y : _ -> not (vowel x) && vowel y
+      _ -> False
 
 -- | A value in a refinement failure: a string as a literal writes it,
 -- a scalar as interpolation does, and anything else as JSON, cut short.
@@ -639,13 +655,11 @@ internal msg =
 -- | The stack frame of a function a failure leaves (spec 12.4): its
 -- name and where in it the failure was, @deploy (main.lask:12:3)@. An
 -- anonymous function is named after what made it, @lambda@, @async@ or
--- @try@, rather than by the generated name its position is in.
+-- @try@, and a function a block declares by its name (shownName),
+-- rather than by the generated name its position is in.
 stackFrame :: Lam -> LaskFailure -> Text
-stackFrame lam lf = shown <> " (" <> T.pack (lamModule lam) <> pos <> ")"
+stackFrame lam lf = shownName lam <> " (" <> T.pack (lamModule lam) <> pos <> ")"
   where
-    shown = case T.stripPrefix "<" (lamName lam) of
-      Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
-      Nothing -> lamName lam
     pos = case lfAt lf of
       Just (Span (Position _ l c) _) -> ":" <> T.pack (show l) <> ":" <> T.pack (show c)
       _ -> ""

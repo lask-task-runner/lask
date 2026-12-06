@@ -19,8 +19,11 @@ spec :: Spec
 spec = do
   describe "indefiniteArticle" $ do
     it "takes 'an' before a vowel letter" $
-      map indefiniteArticle ["Email", "Address", "Item", "Order", "Unit", "Port", "Replicas", "Name"]
-        `shouldBe` ["an", "an", "an", "an", "an", "a", "a", "a"]
+      map indefiniteArticle ["Email", "Address", "Item", "Order", "Update", "Unknown", "Port", "Replicas", "Name"]
+        `shouldBe` ["an", "an", "an", "an", "an", "an", "a", "a", "a"]
+    it "takes 'a' before a U read as 'you', and before 'one' and 'eu'" $
+      map indefiniteArticle ["Unit", "User", "Uuid", "Url", "Usage", "OneShot", "EuroPrice"]
+        `shouldBe` ["a", "a", "a", "a", "a", "a", "a"]
     it "reads a single capital letter by its name" $
       map indefiniteArticle ["R", "S", "F", "X", "A", "B", "U", "Y"]
         `shouldBe` ["an", "an", "an", "an", "an", "a", "a", "a"]
