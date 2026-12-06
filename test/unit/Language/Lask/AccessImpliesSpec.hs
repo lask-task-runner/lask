@@ -59,7 +59,7 @@ witnesses :: Constraint -> Constraint -> [AccessSet]
 witnesses a b =
   HostAccess "the host"
     : base
-    : [AccessSet (Just t) none (Just quiet) closed | t <- tables]
+    : [AccessSet (Just t) none (Just quiet) closed | t <- fileTables]
     <> [AccessSet nothing (Just [v]) (Just quiet) closed | v <- vols]
     <> [AccessSet nothing none (Just n) closed | n <- nets]
     <> [AccessSet nothing none (Just quiet) (Just [p]) | p <- pubs]
@@ -70,7 +70,7 @@ witnesses a b =
     closed = Just []
     base = AccessSet nothing none (Just quiet) closed
     cs = [a, b]
-    tables = accessScalar ModeRw : accessScalar ModeRo : [t | c <- cs, Just t <- [conFiles c]]
+    fileTables = accessScalar ModeRw : accessScalar ModeRo : [t | c <- cs, Just t <- [conFiles c]]
     vols =
       [Volume src "/t" m | c <- cs, Just (VolumesListed l) <- [conVolumes c], (src, m) <- l]
         <> [Volume src "/t" ModeRw | src <- [VolumeHost "/elsewhere", VolumeNamed "other", VolumeBase "./cache"]]

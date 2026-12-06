@@ -120,9 +120,9 @@ spec = do
 coversOf :: Text -> Text -> IO [[Text]]
 coversOf src name = do
   Right prog <- loadProgramWith (\p -> pure (if p == "main.lask" then Right src else Left "not found")) "main.lask"
-  let Right scopes = validateProgram prog
-      Right cp = elaborateProgram prog scopes
-      cons = snd (withinConstraints prog)
+  Right scopes <- pure (validateProgram prog)
+  Right cp <- pure (elaborateProgram prog scopes)
+  let cons = snd (withinConstraints prog)
   seen <- newIORef []
   let runner g _ _ = do
         atomicModifyIORef' seen (\xs -> (xs <> [sort (map bdTerm (Set.toList (gdBounds g)))], ()))
@@ -234,11 +234,11 @@ newtype Con = Con Constraint
 
 instance Arbitrary Con where
   arbitrary = do
-    files <- oneof [pure Nothing, Just . accessScalar <$> elements [ModeNone, ModeRo, ModeRw], Just <$> elements tables]
+    files <- oneof [pure Nothing, Just . accessScalar <$> elements [ModeNone, ModeRo, ModeRw], Just <$> elements fileTables]
     vols <- elements [Nothing, Just VolumesAny, Just (VolumesListed []), Just (VolumesListed [(VolumeHost "/data", ModeRw)]), Just (VolumesListed [(VolumeHost "/data", ModeRo), (VolumeNamed "cache", ModeRw), (VolumeHost "/opt", ModeRo)])]
     out <- elements [Nothing, Just (BoundClass NetNone), Just (BoundClass NetDefault), Just (BoundEgress [e | Right e <- [parseEgressEntry "*.npmjs.org:443"]]), Just (BoundEgress [e | t <- ["registry.npmjs.org:443", "api.github.com:443"], Right e <- [parseEgressEntry t]])]
     inb <- elements [Nothing, Just InboundAny, Just (InboundListed []), Just (InboundListed [e | t <- ["127.0.0.1", "::1"], Right e <- [parseInboundEntry t]]), Just (InboundListed [e | t <- ["0.0.0.0", "::"], Right e <- [parseInboundEntry t]])]
     runs <- elements [Nothing, Just [ProfileContainer], Just [ProfileLocal], Just [ProfileLocal, ProfileContainer]]
     pure (Con noConstraint {conFiles = files, conVolumes = vols, conOutbound = out, conInbound = inb, conRuns = runs})
     where
-      tables = [t | Right t <- map accessTable [[(".", "ro"), ("dist", "rw")], [(".", "rw"), (".git", "none")], [(".", "none"), ("src", "ro")]]]
+      fileTables = [t | Right t <- map accessTable [[(".", "ro"), ("dist", "rw")], [(".", "rw"), (".git", "none")], [(".", "none"), ("src", "ro")]]]
