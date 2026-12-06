@@ -386,15 +386,25 @@ checkContractShown secret ctx scope what k v = do
   r <- violation ctx scope k v
   case r of
     Nothing -> pure ()
-    Just (path, p, bad) -> do
+    Just (path, (name, p), bad) -> do
       shown <- if secret then pure "<secret>" else maskSecrets (renderRefuted bad)
       throwIO . runtimeFailure ERuntimeRefinement $
         what
           <> (if null path then "" else " at " <> T.dropWhile (== '.') (T.concat [if "[" `T.isPrefixOf` c then c else "." <> c | c <- path]))
           <> " is "
           <> shown
-          <> ", which does not satisfy "
-          <> (if T.null p then "any member of its type" else "'" <> p <> "'")
+          <> ", which "
+          <> ( case name of
+                 _ | T.null p -> "does not satisfy any member of its type"
+                 Just n -> "is not " <> article n <> " " <> n <> " (it does not satisfy '" <> p <> "')"
+                 Nothing -> "does not satisfy '" <> p <> "'"
+             )
+  where
+    -- An alias is named with the article English gives it by its
+    -- first letter, close enough for the names types are given.
+    article n
+      | T.take 1 (T.toLower n) `elem` ["a", "e", "i", "o", "u"] = "an"
+      | otherwise = "a"
 
 -- | A value in a refinement failure: a string as a literal writes it,
 -- a scalar as interpolation does, and anything else as JSON, cut short.
@@ -416,11 +426,11 @@ renderRefuted v
 -- the value (spec 4.7). A part of a shape the contract does not
 -- describe, which only a value of another type can be, is not checked
 -- here: what checks the type says so.
-violation :: RtCtx -> Scope -> Contract -> Value -> IO (Maybe ([Text], Text, Value))
+violation :: RtCtx -> Scope -> Contract -> Value -> IO (Maybe ([Text], (Maybe Text, Text), Value))
 violation ctx scope = go []
   where
     go path k v = case (k, v) of
-      (KWhere _ p c inner, _) -> do
+      (KWhere _ p c inner name, _) -> do
         r <- maybe (pure Nothing) (\i -> go path i v) inner
         case r of
           Just bad -> pure (Just bad)
@@ -428,7 +438,7 @@ violation ctx scope = go []
             b <- evalCore ctx (Map.insert "it" v scope) c
             pure $ case b of
               VBool True -> Nothing
-              _ -> Just (path, p, v)
+              _ -> Just (path, (name, p), v)
       (KArray e, VArray xs) -> firstOf [(path <> [T.pack ("[" <> show i <> "]")], e, x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
       (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
       (KMap e, VRecord m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
@@ -440,7 +450,7 @@ violation ctx scope = go []
         pure $ case (candidates, rs) of
           (_, _) | any isNothing rs && not (null rs) -> Nothing
           (_, Just bad : _) -> Just bad
-          _ -> Just (path, "", v)
+          _ -> Just (path, (Nothing, ""), v)
       _ -> pure Nothing
     firstOf [] = pure Nothing
     firstOf ((p, e, x) : rest) = go p e x >>= maybe (firstOf rest) (pure . Just)

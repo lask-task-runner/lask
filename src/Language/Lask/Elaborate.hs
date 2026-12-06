@@ -1350,7 +1350,7 @@ tryAliasBody ctx key@(defPath, defName) = do
             -- Its predicates are checked once, where it is declared,
             -- whether or not a type refers to it (spec 4.7).
             k <- loud (contractIn ctx' defPath Map.empty (Map.fromList [(v, (TyVar v, Nothing)) | (v, _) <- vs]) rhs)
-            pure ((vs, t), k)
+            pure ((vs, t), namedContract defName <$> k)
           case r of
             Right (pb, k) -> do
               modify (\s -> s {stAliases = Map.insert key pb (stAliases s), stAliasContracts = Map.insert key k (stAliasContracts s)})
@@ -1387,7 +1387,7 @@ contractIn ctx path scope params = go
         inner <- go t
         base <- typeOfS t
         c <- elabPredicate ctx path scope base e
-        pure (Just (KWhere r (predicateText ctx path e) c inner))
+        pure (Just (KWhere r (predicateText ctx path e) c inner Nothing))
       SArray t -> fmap KArray <$> go t
       SMap t -> fmap KMap <$> go t
       SRecord fs -> do
@@ -1432,7 +1432,7 @@ aliasContract ctx path qualifier n args =
         else -- An argument with a contract of its own puts it where
         -- the parameter stands. The predicates were checked, and
         -- recorded for tooling, where the alias is declared.
-          quietly (contractIn (withTypeVars [(v, Nothing) | v <- names] ctx) defPath Map.empty (Map.fromList (zip names args)) rhs)
+          fmap (namedContract defName) <$> quietly (contractIn (withTypeVars [(v, Nothing) | v <- names] ctx) defPath Map.empty (Map.fromList (zip names args)) rhs)
     _ -> pure Nothing
   where
     searchPath = case qualifier of
@@ -1442,6 +1442,14 @@ aliasContract ctx path qualifier n args =
     aliasDecl defPath defName = do
       lm <- Map.lookup defPath (progModules (ctxProg ctx))
       listToMaybe [(tps, t) | Decl _ (DTypeAlias a tps t) <- moduleDecls (lmModule lm), a == defName]
+
+-- | The contract of an alias's body, its own predicate named by the
+-- alias, so that a failure says which type the value is not. A
+-- predicate that came from another alias keeps that alias's name.
+namedContract :: Text -> Contract -> Contract
+namedContract n k = case k of
+  KWhere r p c inner Nothing -> KWhere r p c inner (Just n)
+  _ -> k
 
 -- | Elaborate @act@ recording nothing for tooling ('stQuiet').
 quietly :: TC a -> TC a
