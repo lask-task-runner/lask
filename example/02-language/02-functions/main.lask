@@ -11,8 +11,8 @@
 // Greet someone by name.
 //
 // Positional parameters are required and take no default. Keyword
-// parameters are written `--name`, must have a default, and are bound
-// only by name.
+// parameters are written `--name`, are bound only by name, and are
+// optional when they have a default.
 //
 // @param name    Who to greet. Positional, so `lask eval greet alice`.
 // @param prefix  The greeting itself.

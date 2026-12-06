@@ -118,3 +118,27 @@ head_number(): Number = first_or([], 0)
 
 // Instantiate `first_or` at String.
 head_name(): String = first_or(["lask"], "none")
+
+// A type can carry a condition after `where`, with `it` for the value.
+// It is still a Number to the type checker. `lask check` proves the
+// condition wherever the file gives a value of the type: a call that
+// might break it is refused before anything runs, with values that
+// break it. A value from outside, an argument on the command line or
+// what `cast` reads, is checked as it arrives.
+type Percent = Number where it >= 0 && it <= 100
+
+// A percentage from a number of any size.
+//
+// The result is proved: under 0 gives 0, and `min` keeps the rest at
+// most 100. Without the guard, `lask check` reports
+// `E-TYPE-REFINEMENT-UNPROVEN: the result of percent is not proven to
+// satisfy 'it >= 0 && it <= 100': it does not when n is -1`.
+percent(n: Number): Percent = n < 0 ? 0 : min(n, 100)
+
+// Write `where!!` to assume a condition instead: the file vouches for it,
+// `lask check` takes it as known, and it is checked only as the program
+// runs. For what the prover cannot follow, like the text a command prints.
+type Sha = String where!! regex_test(it, "^[0-9a-f]{40}$")
+
+// The length of a commit hash, which is known from its type.
+sha_length(s: Sha): Number = length(s)

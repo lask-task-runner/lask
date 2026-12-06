@@ -99,6 +99,21 @@ deploy() within { secrets: [aws_access_key_id, aws_secret_access_key] } = do { .
 
 Pass an AWS key to a test, or run any command on `#local`, and `lask check` reports `E-TYPE-WITHIN-EXCEEDED` at that command.
 
+A type can carry a condition. `Email` is a string that looks like an address:
+
+```lask
+type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
+```
+
+`create_user` and `test_e2e` take one, so a value that is not an address stops the task before any AWS call, or before the browser starts and fails to sign in:
+
+```console
+$ lask run create_user bad pw
+E-CLI-USAGE: the argument 'email' is "bad", which is not an Email (it does not satisfy 'regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")')
+```
+
+`test_e2e` reads its default from `E2E_EMAIL`, which is checked the same way when the task is called. A value the file computes itself is proved instead: `lask check` refuses a call that might pass something that is not an address.
+
 ## What you're building
 
 A cheap, disposable AWS stack.

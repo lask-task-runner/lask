@@ -4,7 +4,7 @@ How to build, test and release Lask. For the language itself, see the [specifica
 
 ## Setup
 
-You need [Stack](https://docs.haskellstack.org/) (through [GHCup](https://www.haskell.org/ghcup/) or `brew install haskell-stack`), Docker, and a `lask` binary to run the tasks in [main.lask](../main.lask). The first `lask run install` below gives you one from this checkout; until then, `stack --local-bin-path ~/.local/bin install` does the same.
+You need [Stack](https://docs.haskellstack.org/) (through [GHCup](https://www.haskell.org/ghcup/) or `brew install haskell-stack`), Docker, and a `lask` binary to run the tasks in [main.lask](../main.lask). The first `lask run install` below gives you one from this checkout; until then, `stack --local-bin-path ~/.local/bin install`, after building Z3 as below, does the same.
 
 lask links [Z3](https://github.com/Z3Prover/z3) statically: it proves refinements (spec 4.7). Build it once before the first `stack build`, and again whenever [tools/z3/build.sh](../tools/z3/build.sh) pins a new version:
 
