@@ -65,21 +65,23 @@ type Arch = String where contains_array(["amd64", "arm64"], it)
 type Platform = Record<os: Os, arch: Arch>
 ```
 
+`Severity`, `Os` and `Arch` list the values a string may be; `Version` describes its form.
+
 A value from the command line is checked before the task starts, so nothing is built:
 
 ```console
 $ lask eval release --version 1.0
-E-CLI-USAGE: the argument --version is "1.0", which does not satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")'
+E-CLI-USAGE: the argument --version is "1.0", which is not a Version (it does not satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")')
 ```
 
-A value the file makes itself is proven by `lask check`, without running anything. It proves that every entry of `platforms` is an `Os` and an `Arch`, and that `build_all` passes `build` a `Version`. A typo in the list, or a version the file changes, is an error, with a value that breaks the condition:
+A value the file makes itself is proven by `lask check`, without running anything. It proves that every entry of `platforms` is an `Os` and an `Arch`, and that `build_all` passes `build` a `Version`. So a typo in the list is an error. So is a version the file builds from the one it was given: `"#{version}-rc"` is no `Version`, and `lask check` shows a value for which it is not, as `dev` gives `dev-rc`:
 
 ```console
 $ lask check     # with { os: "macos", arch: "arm64" } in platforms
-main.lask:46:30-51:2: E-TYPE-REFINEMENT [static]: the value of 'platforms' at [2].os is "macos", which does not satisfy 'contains_array(["linux", "darwin", "windows"], it)'
+main.lask:46:30-51:2: E-TYPE-REFINEMENT [static]: the value of 'platforms' at [2].os is "macos", which is not an Os (it does not satisfy 'contains_array(["linux", "darwin", "windows"], it)')
 
 $ lask check     # with build_all(version = "#{version}-rc") in release
-main.lask:159:34-159:49: E-TYPE-REFINEMENT-UNPROVEN [static]: parameter 'version' of build_all is not proven to satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")': it does not when fail_on is "negligible" and version is "dev"
+main.lask:159:34-159:49: E-TYPE-REFINEMENT-UNPROVEN [static]: parameter 'version' of build_all is not proven to satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")': it does not when version is "dev"
 ```
 
 ## Running the scan alongside

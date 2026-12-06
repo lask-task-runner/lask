@@ -120,8 +120,9 @@ data Contract
   = -- | A predicate: how it is held, proved or assumed; as written,
     -- for messages, help and hover; as core, in which the local @it@
     -- is the value; and the contract of the type it refines, when that
-    -- has one, as an alias of another refined alias does.
-    KWhere Refinement Text Core (Maybe Contract)
+    -- has one, as an alias of another refined alias does; and the
+    -- name of the alias it is the predicate of, which a failure names.
+    KWhere Refinement Text Core (Maybe Contract) (Maybe Text)
   | -- | Every element.
     KArray Contract
   | -- | Every value of a map.
@@ -147,7 +148,7 @@ data ParamCheck = ParamCheck
 -- | The predicates of a contract, as written.
 contractPredicates :: Contract -> [Text]
 contractPredicates k = case k of
-  KWhere _ p _ inner -> maybe [] contractPredicates inner <> [p]
+  KWhere _ p _ inner _ -> maybe [] contractPredicates inner <> [p]
   KArray c -> contractPredicates c
   KMap c -> contractPredicates c
   KRecord fs -> concatMap (contractPredicates . snd) fs
@@ -164,7 +165,7 @@ predicatesHeld r k = [p | (r', p) <- heldPredicates k, r' == r]
 
 heldPredicates :: Contract -> [(Refinement, Text)]
 heldPredicates k = case k of
-  KWhere r p _ inner -> maybe [] heldPredicates inner <> [(r, p)]
+  KWhere r p _ inner _ -> maybe [] heldPredicates inner <> [(r, p)]
   KArray c -> heldPredicates c
   KMap c -> heldPredicates c
   KRecord fs -> concatMap (heldPredicates . snd) fs
@@ -175,8 +176,8 @@ heldPredicates k = case k of
 -- values the union holds are the same.
 onlyHeld :: Refinement -> Contract -> Maybe Contract
 onlyHeld r k = case k of
-  KWhere r' p c inner
-    | r' == r -> Just (KWhere r' p c (onlyHeld r =<< inner))
+  KWhere r' p c inner n
+    | r' == r -> Just (KWhere r' p c (onlyHeld r =<< inner) n)
     | otherwise -> onlyHeld r =<< inner
   KArray c -> KArray <$> onlyHeld r c
   KMap c -> KMap <$> onlyHeld r c
@@ -213,7 +214,7 @@ renderRefinedType t (Just k) = case (k, t) of
   _ -> renderType t
   where
     predicates c = case c of
-      KWhere r p _ inner -> maybe [] predicates inner <> [(r, p)]
+      KWhere r p _ inner _ -> maybe [] predicates inner <> [(r, p)]
       _ -> []
     -- Runs of predicates held alike, in order.
     groups :: [(Refinement, Text)] -> [(Refinement, [Text])]
@@ -359,7 +360,7 @@ substCoreTypes pairs = transformCore one
 -- | Put types in for type variables in the member types of a contract.
 substContract :: Map.Map Text Type -> Contract -> Contract
 substContract m k = case k of
-  KWhere r p c inner -> KWhere r p c (fmap (substContract m) inner)
+  KWhere r p c inner n -> KWhere r p c (fmap (substContract m) inner) n
   KArray c -> KArray (substContract m c)
   KMap c -> KMap (substContract m c)
   KRecord fs -> KRecord [(f, substContract m c) | (f, c) <- fs]

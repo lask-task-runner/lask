@@ -148,7 +148,7 @@ decide st ob = case obGoal ob of
             -- of numbers other than the true one, as a product that is
             -- zero there: then they are looked for exactly, within a
             -- smaller limit (the comment of 'Bounds').
-            Unproven $ case shownValues Loose solve model of
+            Unproven . fmap (filter ((`elem` relevant) . fst)) $ case shownValues Loose solve model of
               Just vs -> Just vs
               Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
                 Sat model' -> shownValues Exact solveExactly model'
@@ -170,6 +170,12 @@ decide st ob = case obGoal ob of
           )
       pool = sAxioms st <> obFacts ob
       related = relatedTo (symbols goal) pool
+      -- The locals a value found is shown for: those the goal reads,
+      -- and those a fact ties to them. What no fact ties to the goal
+      -- can be anything at all, and naming it only misleads.
+      relevant =
+        let tied = Set.unions (symbols goal : map symbols related)
+         in [n | (t, n) <- shown, not (Set.disjoint (symbols t) tied)]
       related' extra = T.unlines (boundsOf Loose <> Map.elems (sDecls st) <> ["(assert " <> a <> ")" | a <- related <> extra])
       -- The values of a model, made brief, when they break the goal
       -- exactly.
@@ -1158,7 +1164,7 @@ valueOf s = case s of
 -- | A contract and those of the types it refines.
 within :: Contract -> [Contract]
 within k = case k of
-  KWhere _ _ _ (Just inner) -> k : within inner
+  KWhere _ _ _ (Just inner) _ -> k : within inner
   _ -> [k]
 
 -- | Take a contract as holding of a value.
@@ -1202,9 +1208,9 @@ contractGoal env s k = do
 -- | 'contractGoal' of a value that is not one of alternatives.
 contractGoal1 :: Env -> Sym -> Contract -> M (Maybe Term)
 contractGoal1 env s k = case k of
-  KWhere held _ _ inner
+  KWhere held _ _ inner _
     | Just h <- eHeld env, h /= held -> maybe (pure (Just "true")) (contractGoal env s) inner
-  KWhere _ _ predicate inner -> do
+  KWhere _ _ predicate inner _ -> do
     (d, v) <- tr env {eLocals = Map.insert "it" s (eLocals env)} predicate
     b <- asBool v
     rest <- maybe (pure (Just "true")) (contractGoal env s) inner

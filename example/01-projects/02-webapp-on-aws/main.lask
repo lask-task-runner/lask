@@ -58,9 +58,10 @@ test() within NoSecrets = do {
   test_web()
 }
 
-// An address a sign-in user can have. One from the command line or the
-// environment is checked before the task starts, and one this file
-// makes is proven by `lask check`.
+// The address of a sign-in user. One that is not an address, from the
+// command line or from E2E_EMAIL, stops the task before it starts:
+// before any AWS call, or before the browser starts and fails to sign
+// in.
 type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
 
 // Browser end-to-end test against the deployed site (e2e/): opens the

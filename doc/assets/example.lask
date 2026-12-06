@@ -30,14 +30,16 @@ deploy() within { secrets: [aws_access_key_id, aws_secret_access_key] } = do {
   $ aws s3 sync web/dist "s3://#{output.frontend_bucket}" --delete
 }
 
-// An address a sign-in user can have: one from the command line is
-// checked before the task starts, and `lask check` proves the rest.
+// The address the browser test signs in with. One that is not an
+// address stops the test before the browser starts, not at sign-in.
 type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
 
-// Creates a Cognito sign-in user.
-create_user(email: Email, password!!: String) = do {
-  pool = tf_output().user_pool_id
-  $ aws cognito-idp admin-create-user --user-pool-id "#{pool}" \
-    --username "#{email}" --message-action SUPPRESS
-  // ...then sets the password, which `!!` keeps out of the logs.
+// Signs in to the deployed site in a real browser and walks through an
+// order. `!!` keeps the password out of the logs.
+test_e2e(
+  --email: Email = get_env("E2E_EMAIL"),
+  --password!!: String = get_env("E2E_PASSWORD")
+) = do {
+  e2e = playwright({ "E2E_EMAIL": email, "E2E_PASSWORD": password })
+  $[e2e] cd e2e && npm ci && npx playwright test
 }
