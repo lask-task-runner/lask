@@ -29,11 +29,27 @@ The excerpt below comes from [example/01-projects/02-webapp-on-aws](example/01-p
 ## Why Lask
 
 - **Tasks are functions**: tasks take typed arguments, call each other, and handle errors and concurrency in the language, and each one is a command with its own `--help`.
-- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type.
+- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type. A type can carry a condition, and `lask check` proves that every value the file makes satisfies it; a value from the command line is checked before the task starts (see below).
 - **Nothing else to install**: a project is one `main.lask`, and every command runs in a container image pinned by digest, so Lask and a container engine are all a laptop or a CI runner needs, and both run the same thing.
 - **Bounds you can check**: nothing runs on the host unless the file says so, and `within` states what a task may reach, from files and the network to secrets; `lask check` refuses any command that could reach more, in a library too.
 - **See what ran**: every command is logged, secrets masked; `--summary` ends a run with what ran and how it ended, and its trace and logs go to any OpenTelemetry backend, or to Grafana on your machine with `lask otel serve`.
 - **Reusable**: tasks, and the environments they run in, are imported from other projects and pinned in a lock file.
+
+For example, a release task whose version and scan threshold must have the right form, from [example/01-projects/05-go-supply-chain](example/01-projects/05-go-supply-chain):
+
+```lask
+type Version = String where it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type Severity = String where contains_array(["negligible", "low", "medium", "high", "critical"], it)
+
+release(--version: Version = "dev", --fail_on: Severity = "high"): Array<String> = ...
+```
+
+```console
+$ lask run release --version 1.0
+E-CLI-USAGE: the argument --version is "1.0", which does not satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")'
+```
+
+Nothing is built: the release fails in a moment instead of minutes in, and a version the file makes itself, such as `"#{version}-rc"`, is an error from `lask check`.
 
 Lask is a task runner, not a build system or a CI platform: it replaces what your CI jobs run, not the CI itself. [Why Lask](https://lask-task-runner.github.io/guide/why-lask) covers all of this, with a [comparison to make, Taskfile and Dagger](https://lask-task-runner.github.io/guide/why-lask#how-lask-compares).
 

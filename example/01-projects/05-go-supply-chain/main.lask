@@ -31,7 +31,16 @@ cosign_image = #./tools/cosign.Dockerfile
 internal cosign_with(password!!: String): Runnable =
   runnable(cosign_image, env = { "COSIGN_PASSWORD": password })
 
-type Platform = Record<os: String, arch: String>
+// Types with a condition after `where`. `lask check` proves that every
+// value the file makes satisfies it, and a value from the command line
+// is checked before the task starts: `--version 1.0` is refused before
+// anything is built, and so is `--fail-on hihg`.
+type Version = String where it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type Severity = String where contains_array(["negligible", "low", "medium", "high", "critical"], it)
+type Os = String where contains_array(["linux", "darwin", "windows"], it)
+type Arch = String where contains_array(["amd64", "arm64"], it)
+
+type Platform = Record<os: Os, arch: Arch>
 
 // Every platform a release is built for.
 platforms: Array<Platform> = [
@@ -60,7 +69,7 @@ test() = do {
 // @param version  Stamped into the binary as main.version.
 // @return The path of the binary, under dist/.
 // @example lask eval build linux arm64 --version v1.0.0
-build(os: String, arch: String, --version: String = "dev"): String = do {
+build(os: Os, arch: Arch, --version: Version = "dev"): String = do {
   ext = os == "windows" ? ".exe" : ""
   out = "dist/hello_#{version}_#{os}_#{arch}#{ext}"
   target = tools.go.env(goos = os, goarch = arch, cgo_enabled = "0", cache_dir = go_cache)
@@ -72,7 +81,7 @@ build(os: String, arch: String, --version: String = "dev"): String = do {
 //
 // @param version  Stamped into each binary as main.version.
 // @return The paths of the binaries, in the order of `platforms`.
-build_all(--version: String = "dev"): Array<String> =
+build_all(--version: Version = "dev"): Array<String> =
   all(map(platforms, \(p: Platform) -> async build(p.os, p.arch, version = version)))
 
 // Write the software bill of materials of the release.
@@ -82,7 +91,7 @@ build_all(--version: String = "dev"): Array<String> =
 //
 // @param version  The release the SBOM is for.
 // @return The path of the SBOM.
-sbom(--version: String = "dev"): String = do {
+sbom(--version: Version = "dev"): String = do {
   out = "dist/hello_#{version}.spdx.json"
   $ syft scan dir:dist --source-name hello --source-version #{version} -o spdx-json=#{out}
   out
@@ -93,7 +102,7 @@ sbom(--version: String = "dev"): String = do {
 // @param sbom_file  The SBOM to check.
 // @param fail_on    The lowest severity that fails the release.
 // @example lask run scan dist/hello_dev.spdx.json --fail-on critical
-scan(sbom_file: String, --fail_on: String = "high") =
+scan(sbom_file: String, --fail_on: Severity = "high") =
   $ grype sbom:#{sbom_file} --fail-on #{fail_on}
 
 // Write dist/checksums.txt over every file in dist/.
@@ -141,8 +150,8 @@ verify() = do {
 // @return The files of the release.
 // @example lask eval release --version v1.0.0
 release(
-  --version: String = "dev",
-  --fail_on: String = "high",
+  --version: Version = "dev",
+  --fail_on: Severity = "high",
   --password!!: String = get_env("COSIGN_PASSWORD")
 ): Array<String> = do {
   test()

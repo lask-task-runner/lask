@@ -40,7 +40,7 @@ The first release takes a couple of minutes, mostly Grype downloading its vulner
 The cross-compilation target belongs to the environment, not the command. `build` asks the tools module for a Go environment with GOOS and GOARCH set, and `build_all` starts one per platform with `async`:
 
 ```lask
-build(os: String, arch: String, --version: String = "dev"): String = do {
+build(os: Os, arch: Arch, --version: Version = "dev"): String = do {
   ext = os == "windows" ? ".exe" : ""
   out = "dist/hello_#{version}_#{os}_#{arch}#{ext}"
   target = tools.go.env(goos = os, goarch = arch, cgo_enabled = "0", cache_dir = go_cache)
@@ -48,9 +48,41 @@ build(os: String, arch: String, --version: String = "dev"): String = do {
   out
 }
 
-build_all(--version: String = "dev"): Array<String> =
+build_all(--version: Version = "dev"): Array<String> =
   all(map(platforms, \(p: Platform) -> async build(p.os, p.arch, version = version)))
 ```
+
+## Arguments that are checked before anything runs
+
+A release named `1.0` instead of `v1.0.0`, or a scan told to fail on `hihg`, would otherwise be found minutes in, or never: Grype would reject the typo only after the build, and a wrong version would end up in every file name. The arguments have types with a condition after `where` instead:
+
+```lask
+type Version = String where it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type Severity = String where contains_array(["negligible", "low", "medium", "high", "critical"], it)
+type Os = String where contains_array(["linux", "darwin", "windows"], it)
+type Arch = String where contains_array(["amd64", "arm64"], it)
+
+type Platform = Record<os: Os, arch: Arch>
+```
+
+A value from the command line is checked before the task starts, so nothing is built:
+
+```console
+$ lask eval release --version 1.0
+E-CLI-USAGE: the argument --version is "1.0", which does not satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")'
+```
+
+A value the file makes itself is proven by `lask check`, without running anything. It proves that every entry of `platforms` is an `Os` and an `Arch`, and that `build_all` passes `build` a `Version`. A typo in the list, or a version the file changes, is an error, with a value that breaks the condition:
+
+```console
+$ lask check     # with { os: "macos", arch: "arm64" } in platforms
+main.lask:46:30-51:2: E-TYPE-REFINEMENT [static]: the value of 'platforms' at [2].os is "macos", which does not satisfy 'contains_array(["linux", "darwin", "windows"], it)'
+
+$ lask check     # with build_all(version = "#{version}-rc") in release
+main.lask:159:34-159:49: E-TYPE-REFINEMENT-UNPROVEN [static]: parameter 'version' of build_all is not proven to satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")': it does not when fail_on is "negligible" and version is "dev"
+```
+
+## Running the scan alongside
 
 The scan does not hold up signing. It is started with `async` and awaited before `verify`, so a vulnerability still fails the release:
 
@@ -80,7 +112,7 @@ To run offline and without an account, `sign` keeps the signature local (`--tlog
 ## Check it without running anything
 
 ```bash
-lask check          # names, arguments and types; nothing runs
+lask check          # names, arguments, types and their conditions; nothing runs
 lask envs list      # every image, what requires it, and its pin
 lask run --help     # every task, from its own comments
 ```
