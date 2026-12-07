@@ -3996,7 +3996,8 @@ Rules (`add`):
 - `<name>` must conform to `lower_id` (3.2). If an entry with the same name already exists, it is replaced.
 - Before recording, `add` presents the images the dependency uses. In an interactive session it requires confirmation.
 - The recorded hash follows the trust-on-first-use model: the content trusted at recording time is pinned, and any subsequent change to the published source is detected by `sync` (11.7).
-- `--git` accepts `--rev` (a tag or a full commit SHA); when omitted, the repository's default branch head is resolved once and pinned. `--url` accepts an archive or a single `.lask` file (Chapter 5).
+- `--git` accepts `--rev` (a tag or a full commit SHA). When it is omitted, `add` lists the repository's tags and takes the latest release tag: a tag of the form `MAJOR.MINOR.PATCH` in decimal, optionally prefixed with `v`, the highest by numeric comparison of its three parts. A pre-release (`v2.0.0-rc1`) or any other tag is not a release tag. The tag chosen is written to stderr and recorded as `rev`, so the entry names a tag, as one written by hand does, and is pinned like any other. A repository with no release tag is a failure, and the message asks for `--rev`.
+- `--url` accepts an archive or a single `.lask` file (Chapter 5).
 
 Rules (`rm`):
 
@@ -4010,7 +4011,7 @@ Output and exit codes:
 - `list` and `graph` write a table and a tree to stdout; with `--output json`, an array and a nested object.
 - `0`: the operation completed successfully.
 - `1`: the project file or the lock file is malformed or violates the schema (Chapter 5); or a policy violation was detected before fetching.
-- `3`: a fetch or verification failure in `add` (network failure, `E-IO-MODULE-HASH-MISMATCH`, `E-IO-MODULE-REV-MOVED`).
+- `3`: a fetch or verification failure in `add` (network failure, `E-IO-MODULE-HASH-MISMATCH`, `E-IO-MODULE-REV-MOVED`), or a repository without `--rev` whose tags cannot be listed or include no release tag.
 - `4`: CLI usage error, including `rm` of a dependency still imported or not declared, and `graph` of a name the lock does not hold.
 
 ### 11.6 Help Display (`--help`)

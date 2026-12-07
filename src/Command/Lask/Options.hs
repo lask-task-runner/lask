@@ -148,7 +148,9 @@ data RootCommand
   | CmdVersion
 
 -- | The source of a @deps add@ entry (spec 11.5).
-data DepsAddSource = AddGit Text Text | AddUrl Text
+-- | A @deps add@ source. A git source without a @--rev@ takes the
+-- repository's latest release tag (spec 11.5).
+data DepsAddSource = AddGit Text (Maybe Text) | AddUrl Text
 
 -- | optparse-applicative consumes a bare @--@ itself, which would
 -- erase the boundary spec 11.2 gives it (everything after @--@ is an
@@ -525,6 +527,6 @@ pDepsCommand =
     pAddSource =
       ( AddGit
           <$> (T.pack <$> strOption (long "git" <> metavar "URL" <> help "Git repository URL"))
-          <*> (T.pack <$> strOption (long "rev" <> metavar "REV" <> help "Tag or commit"))
+          <*> optional (T.pack <$> strOption (long "rev" <> metavar "REV" <> help "Tag or commit (default: the latest release tag)"))
       )
         <|> (AddUrl . T.pack <$> strOption (long "url" <> metavar "URL" <> help "Archive or single .lask file URL"))

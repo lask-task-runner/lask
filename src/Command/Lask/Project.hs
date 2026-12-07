@@ -48,11 +48,11 @@ import qualified Data.Text.IO as TIO
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Language.Lask (Compiled (..), compileFile, compileFileUnconstrained)
 import Language.Lask.Deps.Cache (cacheDirFor, cachePathFor, holdsPinned)
-import Language.Lask.Deps.Fetch (Pinned (..), syncAll)
+import Language.Lask.Deps.Fetch (Pinned (..), latestGitTag, syncAll)
 import Language.Lask.Deps.File
 import Language.Lask.Deps.Lock
 import Language.Lask.Access (AccessTable, Channel (..), Constraint (..), Finding (..), channelText, exposedChannel, Mode (..), NetClass (..), Volume (..), VolumeSource (..), accessScalar, accessTable, checkAccess, hostEquivalent, classifyNetwork, defaultBaseMount, modeText, netClassText, parseMode, parseVolume, volumeSourceText)
-import Language.Lask.Diagnostic (Diagnostic (..))
+import Language.Lask.Diagnostic (Diagnostic (..), mkDiagnostic)
 import Language.Lask.Core.AST (Core (..))
 import Language.Lask.Elaborate (CommandUse (..), CoreProgram (..))
 import Language.Lask.Lexer.Token (Spanned (..))
@@ -497,9 +497,20 @@ cmdDepsAdd opts name source = do
   unless (isLowerIdent name) $
     usageError opts ("dependency name must be a lower-case identifier: '" <> name <> "'")
   paths <- projectPaths opts
-  let entry = case source of
-        AddGit url rev -> DepGit url rev
-        AddUrl url -> DepUrl url
+  entry <- case source of
+    AddGit url (Just rev) -> pure (DepGit url rev)
+    AddGit url Nothing -> do
+      -- The URL is checked before git sees it; the tag found is
+      -- checked with the entry below.
+      either (\d -> diagExit opts d 1) pure (validateSource name (DepGit url "latest"))
+      found <- latestGitTag url
+      case found of
+        Left e -> diagExit opts (mkDiagnostic EIoEnvResolve StageIo NoSpan e) 3
+        Right tag -> do
+          unless (optLogJson opts) $
+            TIO.hPutStrLn stderr (name <> ": resolved the latest release tag " <> tag)
+          pure (DepGit url tag)
+    AddUrl url -> pure (DepUrl url)
   -- The entry reaches git and curl without passing through the project
   -- file's parser, so it is checked the same way here.
   either (\d -> diagExit opts d 1) pure (validateSource name entry)
