@@ -32,7 +32,7 @@ One directory per topic, in reading order. The whole of the [Quick Reference](ht
 
 | Topic | Covers |
 | --- | --- |
-| [01-values-and-types](02-language/01-values-and-types) | Bindings, annotations, type aliases, records, maps, unions, optional fields, generics, `cast` |
+| [01-values-and-types](02-language/01-values-and-types) | Bindings, annotations, type aliases, records, maps, unions, optional fields, generics, `cast`, conditions on a type with `where` and `where!!` |
 | [02-functions](02-language/02-functions) | Positional, variadic and keyword parameters, lambdas, higher-order functions, `\|>` and `>>`, functions declared in a block |
 | [03-control-flow](02-language/03-control-flow) | `do`, `if` with and without `else`, `c ? a : b`, all three forms of `case`, `for` |
 | [04-environments](02-language/04-environments) | `#local`, tags, digests, run options and `runnable`, a Dockerfile recipe, environments as values, `access` and `within` joined with `&`, on a function and on a value |
