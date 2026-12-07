@@ -160,8 +160,10 @@ decide st ob = case obGoal ob of
       -- What holds loosely holds exactly, but not the other way: a sum
       -- of numbers up to 1e20 may be beyond a range that is only above
       -- 1e15. What is neither proven nor refuted loosely is asked again
-      -- of the range itself, within the smaller limit.
-      provenExactly = solveExactly (script Exact [failing]) [] == Unsat
+      -- of the range itself, within the smaller limit, and of the whole
+      -- numbers alone: that a square is within the range bounds what is
+      -- squared, which Z3 finds of whole numbers only so.
+      provenExactly = any ((== Unsat) . (`solveExactly` [])) [script Exact [failing], integral (script Exact [failing])]
       solveExactly = solveLimited exactLimit
       -- Whether assertions cannot hold with what is known, asked of
       -- less than all of it when all of it is not decided: of the
