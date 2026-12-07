@@ -22,6 +22,7 @@ module Language.Lask.Syntax.AST
     typeParamNames,
     renderTypeParams,
     renderSType,
+    renderPredicate,
     builtinTypeNames,
     ImportSpec (..),
     Secrecy (..),
@@ -47,12 +48,13 @@ module Language.Lask.Syntax.AST
   )
 where
 
-import Data.Scientific (Scientific)
+import Data.Scientific (FPFormat (Generic), Scientific, floatingOrInteger, formatScientific)
 import Data.Set (Set)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Language.Lask.Lexer.Token (CmdStream, Op, Spanned (..))
+import Language.Lask.Lexer.Token (CmdStream, Op (..), Spanned (..))
 import Language.Lask.Span (Span (NoSpan))
+import Language.Lask.Types (Refinement (..), refinementKeyword)
 
 data Module = Module
   { moduleDecls :: [Decl],
@@ -294,6 +296,49 @@ renderSType (SType _ f) = case f of
     maybe n (\ns -> ns <> "." <> n) q
       <> (if null as then "" else "<" <> T.intercalate ", " (map renderSType as) <> ">")
   SUnion ts -> T.intercalate " | " (map renderSType ts)
+  SRefined r t e -> renderSType t <> " " <> refinementKeyword r <> " " <> renderPredicate e
+
+-- | A predicate of a refinement type (spec 4.7) on one line, from its
+-- syntax: the fragment a predicate is written in, each operator
+-- spaced and parenthesized only where precedence needs it. What lies
+-- outside the fragment, which the checker rejects, is shown as @...@.
+renderPredicate :: Expr -> Text
+renderPredicate = go 0
+  where
+    go :: Int -> Expr -> Text
+    go ctx (Expr _ f) = case f of
+      ENull -> "null"
+      EBool b -> if b then "true" else "false"
+      ENumber n -> T.pack (showNumber n)
+      EString ps -> "\"" <> T.concat [escape c | TPChunk _ c <- ps] <> "\""
+      EVar v -> v
+      EArray es -> "[" <> T.intercalate ", " (map (go 0) es) <> "]"
+      ECall fn as -> go 9 fn <> "(" <> T.intercalate ", " [go 0 a | Arg _ (APos a) <- as] <> ")"
+      ENot e -> "!" <> go 8 e
+      ENeg e -> "-" <> go 8 e
+      ECond c a b -> paren (ctx > 0) (go 1 c <> " ? " <> go 0 a <> " : " <> go 0 b)
+      EBin o a b
+        | Just (p, sym') <- binOp o -> paren (ctx > p) (go p a <> " " <> sym' <> " " <> go (p + 1) b)
+      _ -> "..."
+    paren b t = if b then "(" <> t <> ")" else t
+    binOp o = case o of
+      OpOr -> Just (2, "||")
+      OpAnd -> Just (3, "&&")
+      OpEq -> Just (4, "==")
+      OpNe -> Just (4, "!=")
+      OpLt -> Just (5, "<")
+      OpLe -> Just (5, "<=")
+      OpGt -> Just (5, ">")
+      OpGe -> Just (5, ">=")
+      OpAdd -> Just (6, "+")
+      OpSub -> Just (6, "-")
+      OpMul -> Just (7, "*")
+      OpDiv -> Just (7, "/")
+      _ -> Nothing
+    escape = T.concatMap (\c -> case c of '"' -> "\\\""; '\\' -> "\\\\"; _ -> T.singleton c)
+    showNumber n = case floatingOrInteger n :: Either Double Integer of
+      Right i -> show i
+      Left _ -> formatScientific Generic Nothing n
 
 data SType = SType {stypeSpan :: Span, stypeF :: STypeF}
   deriving (Show, Eq)
@@ -324,6 +369,11 @@ data STypeF
   | -- | @T1 | T2 | ...@ as written, with at least two members (spec
     -- 4.2). Canonicalization happens when it becomes a semantic type.
     SUnion [SType]
+  | -- | @T where e@ or @T where!! e@ (spec 4.7): the type with the
+    -- predicate its values satisfy, @it@ naming the value, proved or
+    -- assumed. The grammar writes it only as the outermost type of an
+    -- annotation or of a type alias.
+    SRefined Refinement SType Expr
   deriving (Show, Eq)
 
 data Expr = Expr {exprSpan :: Span, exprF :: ExprF}
@@ -492,6 +542,7 @@ stripSpansType (SType _ f) = SType NoSpan $ case f of
   SFunction ps r -> SFunction (map stripSpansType ps) (stripSpansType r)
   SUnion ts -> SUnion (map stripSpansType ts)
   SNamed q n as -> SNamed q n (map stripSpansType as)
+  SRefined r t e -> SRefined r (stripSpansType t) (stripSpansExpr e)
   other -> other
 
 stripSpansExpr :: Expr -> Expr

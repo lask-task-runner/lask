@@ -21,7 +21,7 @@ module Language.Lask.Repl
   )
 where
 
-import Control.Exception (try)
+import Control.Exception (catch, try)
 import qualified Data.Map.Strict as Map
 import Control.Monad.IO.Class (liftIO)
 import Data.Text (Text)
@@ -36,6 +36,8 @@ import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Module.Loader (fileReader)
 import Language.Lask.Obs.CommandLog (newLineWriter, textCommandLog)
 import Language.Lask.Builtins.Impl (RtHooks (..))
+import Language.Lask.Runtime.Guard (WithinMissed (..), noGuard)
+import Language.Lask.Core.Access (boundsTable, withinConstraints)
 import Language.Lask.SecretStore.Resolve (newSecretResolver, readEnvVar)
 import Language.Lask.Obs.ExecLog (textLogSink)
 import Language.Lask.Deps.Lock (LockFile (..), defaultLockFileName, loadLockFile)
@@ -43,7 +45,7 @@ import Language.Lask.Runtime.Container (resolveBackend)
 import Language.Lask.Runtime.Environment (mkCommandRunner, mkFileRunner, mkSessionOpener)
 import Language.Lask.Runtime.Image (lockPins, unlockedPins)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
-import Language.Lask.Runtime.Eval (mkRtCtx, topValue)
+import Language.Lask.Runtime.Eval (RtCtx (..), mkRtCtx, topValue)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue, failureMessage)
@@ -265,8 +267,12 @@ evalSession modulePath base source = do
       fileRunner <- mkFileRunner backend pins baseDir
       sessions <- mkSessionOpener backend pins baseDir
       secrets <- newSecretResolver
-      ctx <- mkRtCtx core "" (RtHooks runner fileRunner sessions (textLogSink writeErr) noAsyncTracker (readEnvVar secrets))
-      result <- try (topValue ctx (cpEntry core, resultName))
+      ctx0 <- mkRtCtx core "" (RtHooks runner fileRunner sessions (textLogSink writeErr) noAsyncTracker (readEnvVar secrets) noGuard)
+      -- Each use is held at run time to the constraints that cover it
+      -- (spec 10.11), and one that is not within them ends the line.
+      let cons = snd (withinConstraints (compiledProgram compiled))
+          ctx = ctx0 {rtBounds = boundsTable cons core}
+      result <- try (topValue ctx (cpEntry core, resultName)) `catch` \(WithinMissed lf) -> pure (Left lf)
       pure (Right result)
 
 renderFailure :: LaskFailure -> String

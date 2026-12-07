@@ -70,6 +70,7 @@ builtinSchemes =
       ("mul", mono [TyNumber, TyNumber] TyNumber),
       ("div", mono [TyNumber, TyNumber] TyNumber),
       ("mod", mono [TyNumber, TyNumber] TyNumber),
+      ("is_integer", mono [TyNumber] TyBool),
       ("abs", mono [TyNumber] TyNumber),
       ("floor", mono [TyNumber] TyNumber),
       ("ceil", mono [TyNumber] TyNumber),

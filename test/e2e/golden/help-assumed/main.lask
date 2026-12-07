@@ -1,0 +1,9 @@
+type Port = Number where!! it >= 1 && it <= 65535
+type Low = Port where!! it < 1024
+type Big = Low where it > 10
+
+// Serves the site.
+//
+// @param name  What it is called.
+serve(name: String where!! length(it) > 0, --port: Low = 80, --ports: Array<Port> = [], --big: Big = 80): String where!! length(it) > 0 =
+  "#{name} on #{port}"

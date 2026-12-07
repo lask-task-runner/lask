@@ -23,6 +23,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog (noCommandLog)
 import Language.Lask.Runtime.Container
 import Language.Lask.Runtime.Environment
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Runtime.Image (lockedPins, unlockedPins)
 import Language.Lask.Runtime.Value
 import System.Directory (doesFileExist)
@@ -92,14 +93,14 @@ inBase act = withSystemTempDirectory "container-run" $ \dir -> do
 -- | Open a session on the environment and run the body with it.
 session :: ContainerBackend -> FilePath -> EnvValue -> (EnvValue -> IO Value) -> IO Value
 session b dir e body = do
-  opener <- mkSessionOpener b (unlockedPins Map.empty) dir
+  opener <- ($ noGuard) <$> mkSessionOpener b (unlockedPins Map.empty) dir
   opener (const (pure ())) e body
 
 spec :: Spec
 spec = do
   describe "the filesystem functions in a container (spec 15.11)" $ do
     it "reads, writes, tests, lists, globs, makes and removes through the container's shell" $ inBase $ \dir b _ -> do
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       r1 <- files alpine (FileWrite "out.txt" "héllo\n")
       r1 `shouldSatisfy` isVoid
       files alpine (FileRead "out.txt") `shouldReturn` Right (VString "héllo\n")
@@ -117,44 +118,44 @@ spec = do
       -- Removing what is not there is not a failure, as rm -f says.
       files alpine (FileRemove "out.txt") >>= (`shouldSatisfy` isVoid)
     it "keeps a quote in a path one word" $ inBase $ \dir b _ -> do
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       files alpine (FileWrite "it's here.txt" "x") >>= (`shouldSatisfy` isVoid)
       doesFileExist (dir </> "it's here.txt") `shouldReturn` True
     it "reports a file it cannot read as E-IO-FS, naming the path, the environment and the shell's reason" $ inBase $ \dir b _ -> do
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       r <- files alpine (FileRead "missing.txt")
       failsWith EIoFs r
       either (\lf -> messageOf lf `shouldSatisfy` (\m -> "cannot access 'missing.txt' in #alpine:3.20: " `T.isPrefixOf` m && "No such file" `T.isInfixOf` m)) (const (pure ())) r
       files alpine (FileListDir "missing") >>= failsWith EIoFs
     it "reports a file that is not UTF-8 as E-IO-DATA-DECODE" $ inBase $ \dir b _ -> do
       BS.writeFile (dir </> "bin.dat") "\xff\xfe"
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       r <- files alpine (FileRead "bin.dat")
       failsWith EIoDataDecode r
       either (\lf -> messageOf lf `shouldBe` "file is not valid UTF-8: 'bin.dat' in #alpine:3.20") (const (pure ())) r
     it "reports the engine's own failure, and a client it cannot launch, as E-IO-ENV-RESOLVE" $ inBase $ \dir b _ -> do
       let refusing = b {cbRunProcess = \_ -> pure (proc "sh" ["-c", "echo 'no such image' >&2; exit 125"], pure ())}
-      files <- mkFileRunner refusing (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner refusing (unlockedPins Map.empty) dir
       r <- files alpine (FileExists "x")
       failsWith EIoEnvResolve r
       either (\lf -> messageOf lf `shouldBe` "no such image") (const (pure ())) r
       let unlaunchable = b {cbRunProcess = \_ -> throwIO (userError "no client")}
-      files' <- mkFileRunner unlaunchable (unlockedPins Map.empty) dir
+      files' <- ($ noGuard) <$> mkFileRunner unlaunchable (unlockedPins Map.empty) dir
       r' <- files' alpine (FileRead "x")
       failsWith EIoEnvResolve r'
       either (\lf -> messageOf lf `shouldSatisfy` T.isPrefixOf "cannot launch docker: ") (const (pure ())) r'
     it "stops the container of a filesystem function that is abandoned (spec 8.7)" $ inBase $ \dir b seen -> do
       -- Reading a FIFO no one writes to blocks until the read is stopped.
       createNamedPipe (dir </> "fifo") 0o600
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       r <- timeout 200000 (files alpine (FileRead "fifo"))
       maybe "abandoned" (const "a result") r `shouldBe` ("abandoned" :: String)
       length <$> readIORef (seenStops seen) `shouldReturn` 1
     it "refuses an environment whose image is not pinned, or whose mount is not one, before running anything" $ inBase $ \dir b _ -> do
       locked <- lockedPins Map.empty
-      files <- mkFileRunner b locked dir
+      files <- ($ noGuard) <$> mkFileRunner b locked dir
       files alpine (FileRead "x") >>= failsWith EIoImageMissing
-      files' <- mkFileRunner b (unlockedPins Map.empty) dir
+      files' <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       files' (withOptions [("base_access", VMap (Map.fromList [(".", VString "rw"), ("nope", VString "ro")]))]) (FileRead "x") >>= failsWith EIoEnvResolve
       files' (withOptions [("base_access", VString "sometimes")]) (FileRead "x") >>= failsWith ERuntimeValue
       files' (withOptions [("egress", VString "x")]) (FileRead "x") >>= failsWith ERuntimeValue
@@ -163,10 +164,10 @@ spec = do
 
   describe "sessions of with_container (spec 15.5)" $ do
     it "runs commands and filesystem functions in the session's container, and removes it after the body" $ inBase $ \dir b seen -> do
-      runner <- mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
-      files <- mkFileRunner b (unlockedPins Map.empty) dir
+      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       said <- newIORef []
-      opener <- mkSessionOpener b (unlockedPins Map.empty) dir
+      opener <- ($ noGuard) <$> mkSessionOpener b (unlockedPins Map.empty) dir
       saved <- newIORef Nothing
       v <- opener (\t -> atomicModifyIORef' said (\ts -> (ts <> [t], ()))) alpine $ \s -> do
         atomicModifyIORef' saved (const (Just s, ()))
@@ -184,7 +185,7 @@ spec = do
       runner s "echo late" >>= failsWith ERuntimeSessionClosed
       files s (FileRead "s.txt") >>= failsWith ERuntimeSessionClosed
     it "stops a command abandoned in a session, and only that command" $ inBase $ \dir b _ -> do
-      runner <- mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
       v <- session b dir alpine $ \s -> do
         start <- getMonotonicTime
         (other, abandoned) <-
@@ -221,7 +222,7 @@ spec = do
       r <- try (session b dir (EnvValue "vm" Map.empty) (const (pure VNull)))
       either (\lf -> lfCode lf `shouldBe` Just EIoEnvResolve) (const (expectationFailure "opened")) r
       locked <- lockedPins Map.empty
-      opener <- mkSessionOpener b locked dir
+      opener <- ($ noGuard) <$> mkSessionOpener b locked dir
       r' <- try (opener (const (pure ())) alpine (const (pure VNull)))
       either (\lf -> lfCode lf `shouldBe` Just EIoImageMissing) (const (expectationFailure "opened")) r'
     it "removes the container when the body fails" $ inBase $ \dir b seen -> do
@@ -231,21 +232,21 @@ spec = do
 
   describe "commands in a container (spec 8.7, 10.4)" $ do
     it "runs a command string the container's shell reads from its stdin" $ inBase $ \dir b _ -> do
-      runner <- mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
       r <- runner alpine "printf '%s' \"$(pwd)\" | wc -c >/dev/null; echo 'quoted \"words\"'; exit 4"
       fmap (\(c, out, _) -> (c, out)) r `shouldBe` Right (4, "quoted \"words\"\n")
     it "reports the engine's own failure and a client it cannot launch as E-IO-ENV-RESOLVE" $ inBase $ \dir b _ -> do
       let refusing = b {cbRunProcess = \_ -> pure (proc "sh" ["-c", "cat >/dev/null; echo 'pull access denied' >&2; exit 125"], pure ())}
-      runner <- mkCommandRunner refusing (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> mkCommandRunner refusing (unlockedPins Map.empty) dir noCommandLog
       r <- runner alpine "true"
       failsWith EIoEnvResolve r
       either (\lf -> messageOf lf `shouldBe` "pull access denied") (const (pure ())) r
       let throwing = b {cbRunProcess = \_ -> ioError (userError "no client")}
-      runner' <- mkCommandRunner throwing (unlockedPins Map.empty) dir noCommandLog
+      runner' <- ($ noGuard) <$> mkCommandRunner throwing (unlockedPins Map.empty) dir noCommandLog
       runner' alpine "true" >>= failsWith EIoEnvResolve
 
   describe "lask cmd in a container (spec 11.8)" $ do
-    let declared b pins dir e prog args = runDeclaredCommand b pins dir noCommandLog True e prog args
+    let declared b pins dir e prog args = runDeclaredCommand b pins dir noCommandLog True noGuard e prog args
     it "runs the program with its argument vector, and gives back its exit code" $ inBase $ \dir b _ -> do
       declared b (unlockedPins Map.empty) dir alpine "sh" ["-c", "exit 3"] `shouldReturn` Right 3
       declared b (unlockedPins Map.empty) dir (EnvValue "local" Map.empty) "sh" ["-c", "exit 5"] `shouldReturn` Right 5

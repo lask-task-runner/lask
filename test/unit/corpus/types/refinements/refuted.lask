@@ -1,0 +1,31 @@
+// A crossing the prover refutes is a static error (spec 4.7): the
+// check at run time would fail on every way it is reached.
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Pos = Number where it > 0
+type Short = String where length(it) <= 2
+type Even = Number where mod(it, 2) == 0
+
+serve(port: Port): String = "on #{port}"
+
+negated(n: Pos): String = serve(0 - n) // expect: E-TYPE-REFINEMENT
+too_big(n: Number): String = n > 65535 ? serve(n) : "no" // expect: E-TYPE-REFINEMENT
+fraction(n: Number): String = serve(floor(n) + 0.5) // expect: E-TYPE-REFINEMENT
+emptied(s: String): Pos = length(s) - length(s) // expect: E-TYPE-REFINEMENT
+prefixed(s: String): Short = "abc#{s}" // expect: E-TYPE-REFINEMENT
+type NonEmpty = Array<Number> where size(it) > 0
+negated_some(xs: NonEmpty): Array<Pos> = map(xs, \(x) -> -1) // expect: E-TYPE-REFINEMENT
+type FileEntry = Record<kind: String, path: String> where it.kind == "file"
+dir_entry(p: String): FileEntry = {kind: "dir", path: p} // expect: E-TYPE-REFINEMENT
+// Unreachable: no way reaches it, so it is not refuted.
+failed(n: Number): String = do {
+  if (n == n) { fail(error(1, "always")) }
+  serve(n - n)
+}
+dead(n: Number): String = n > 1 && n < 0 ? serve(n) : "no"
+// Reachable only when the guard holds, and then it is proven.
+guarded(n: Pos): String = n <= 0 ? "no" : serve(clamp(floor(n), 1, 80))
+// An odd number is never even: whole of whole numbers, and mod by 2.
+type Whole = Number where is_integer(it)
+odd(n: Whole): Even = n * 2 + 1 // expect: E-TYPE-REFINEMENT
+// Refuted whatever a parameter it does not read is.
+add_one(a: Even, b: Even): Even = a + 1 // expect: E-TYPE-REFINEMENT

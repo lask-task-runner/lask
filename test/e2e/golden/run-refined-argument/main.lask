@@ -1,0 +1,4 @@
+type Replicas = Number where it > 0
+
+// Nothing runs: the argument breaks the refinement of its parameter.
+deploy(--replicas: Replicas = 1): String = $[#local] echo "deploying #{replicas}"

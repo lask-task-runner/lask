@@ -26,6 +26,7 @@ This document is the language specification of Lask that satisfies the requireme
     - [4.4 Type Semantics](#44-type-semantics)
     - [4.5 Serializable and Non-serializable Types](#45-serializable-and-non-serializable-types)
     - [4.6 Classes and Instances](#46-classes-and-instances)
+    - [4.7 Refinement Types](#47-refinement-types)
   - [5. Declarations and Modules](#5-declarations-and-modules)
   - [6. Expressions](#6-expressions)
     - [6.1 Function Parameters, Lambda Expressions, and Higher-Order Functions](#61-function-parameters-lambda-expressions-and-higher-order-functions)
@@ -353,6 +354,7 @@ Reserved words:
 - `within` is not a reserved word either. It is a contextual keyword recognized in two positions only (Chapter 5): at the start of a top-level declaration, directly followed by `{`, by an `upper_id`, or by a `lower_id` and `.`, and in a function declaration, after its parameter list and return type and before its `=`. Neither position admits an identifier, so `within` remains usable as an identifier everywhere else.
 - `access` is a contextual keyword of the same kind, recognized only at the start of a top-level declaration, after its visibility marker if it has one, directly followed by an `upper_id` (Chapter 5). No declaration named `access` is followed by one, so `access` remains usable as an identifier everywhere else.
 - `class` and `instance` are contextual keywords of the same kind, recognized only at the start of a top-level declaration directly followed by a `lower_id` (4.6). No declaration named `class` or `instance` is followed by one, so both remain usable as identifiers everywhere else.
+- `where` is a contextual keyword recognized only directly after the type of an annotation or of a type alias (4.7), where no identifier can follow, and remains usable as an identifier everywhere else. A `!!` directly after it makes it `where!!`, an assumed refinement (4.7). `it` is a keyword inside the predicate that follows it, and an ordinary identifier everywhere else.
 - `stdin` is not a reserved word but is a reserved identifier (9.3), and must not be declared or rebound in user code.
 
 String interpolation:
@@ -421,8 +423,10 @@ TypeParam         = upper_id [ ":" Bound ] .
 Bound             = BoundPart { "+" BoundPart } | Type .
 BoundPart         = NamedBound | ClassName .
 NamedBound        = "comparable" | "orderable" | "stringifiable" .
-TypeAliasDecl     = "type" upper_id [ TypeParams ] "=" Type .
+TypeAliasDecl     = "type" upper_id [ TypeParams ] "=" RefinedType .
 ```
+
+`RefinedType`, a type with a predicate on its values, is defined in 4.7.
 
 Representation of Function types:
 
@@ -857,6 +861,109 @@ Using a class:
 - A declaration generic over a class behaves as if written again for each type it is instantiated at, with the methods of that type's instances in place of its class's: so it is checked against the access constraints that cover it (10.11) at each of those types, and a recursive call of it stays at the types it was called with (4.3).
 - The CLI instantiates a class-bounded type parameter from the values it decodes (11.2).
 
+### 4.7 Refinement Types
+
+A **refinement type** is a type with a condition on its values, written `Type where Expression`, or `Type where!! Expression`. The expression is the **predicate**, in which `it` names the value. It is checked as a contract when a value crosses into the type. Written with `where`, it is **proved**: every crossing into it in the program must be proven to satisfy it. Written with `where!!`, it is **assumed**: the author vouches for it, and its values are taken to satisfy it whether or not a crossing is proven.
+
+```ebnf
+RefinedType = Type [ "where" [ "!!" ] Expression ] .
+```
+
+```lask
+type Port     = Number where it >= 1 && it <= 65535 && floor(it) == it
+type NonEmpty = String where length(it) > 0
+type Replicas = Number where it > 0
+
+deploy(--replicas: Replicas = 1, --port: Port = 8080): String = "#{replicas} replicas on #{port}"
+
+// The predicate may read the parameters declared before it.
+window(xs: Array<String>, start: Number where it >= 0 && it <= size(xs)): Array<String> = drop(xs, start)
+
+// A result may be refined, in terms of the parameters.
+bounded(x: Number, lo: Number, hi: Number where it >= lo): Number where it >= lo && it <= hi = clamp(x, lo, hi)
+
+ports: Array<Port> = [80, 443]   // refined parts are nested through an alias
+
+// Assumed: the author vouches for it, and the prover takes it as known.
+type Digest = String where!! length(it) == 64 && regex_test(it, "^[0-9a-f]+$")
+```
+
+Where it is written:
+
+- A `RefinedType` is the outermost type of an annotation — of a `ValueDecl` and the result of a `FunctionDecl` (5), of a positional or keyword parameter (6.1), and of a `BindStmt` and the result of a `FunctionStmt` (6.5) — and the right-hand side of a `TypeAliasDecl` (4.2). Nowhere else: `Array<Number where it > 0>` is not written, since the `>` of a comparison and the one closing the type arguments would clash. A refined part of a type is written through an alias, `Array<Pos>` with `type Pos = Number where it > 0`.
+- `where` refines the whole type before it: `Number | Null where it != 0` refines the union. A refined member of a union is written through an alias, `Pos | Null`.
+- `where!!` is `where` followed by the `!!` token (6.10), and is written wherever `where` is. What this section says of `where` holds of `where!!` unless it says otherwise. Since `!!` is one token, a predicate that begins with a double negation is written `where !(!x)`: `where !!x` is the assumed refinement `x`.
+- `where` is a contextual keyword (3.3): it is read as one only after the type of such an annotation, where no identifier can follow, and remains usable as an identifier everywhere else.
+- The predicate is an expression, and ends where an expression ends: at a `)`, a `,`, a `=`, a `within` (5) or the end of the line. A newline before a line-leading `where` or `where!!`, and after a line-final `where` or `where!!`, continues the refinement (6.5), so a long predicate may begin a line of its own and continue over more by the continuation rules:
+
+```lask
+type Config = Record<kind: String, path: String>
+  where it.kind == "file"
+    && length(it.path) > 0
+```
+
+- A variadic parameter and the result of a lambda (6.1) take no `where`. The element type of a variadic parameter may still name a refined alias, `...ports: Array<Port>`, and is checked as its contract says (below); so may a `case` type head (6.4). A bound (4.2) that names a refined alias bounds by the type it refines, and checks nothing.
+- The signature of a method (4.6) is not refined: one written with a refined parameter is `E-TYPE-REFINEMENT`, and the method of an instance refines its own parameters, as a function declaration does. Nor is a function value: a `ValueDecl` that binds a lambda and writes a refined type is `E-TYPE-REFINEMENT`, and its parameters and result are refined instead.
+
+The predicate:
+
+- A predicate is pure and cheap to decide, and is written in a fragment a prover can later take: literals, and array and record literals and interpolated strings (6.6) of the fragment; `it`; the parameters declared before it, for a parameter, and every parameter, for a result; a field of a record, `e.f` or `e["f"]` (6.8); `+ - * /`; the comparisons `== != < <= > >=`; `&& || !`; unary `-`; `? :`, and an `if` with an `else` whose branches are each one expression (6.4); `|>` and `<|` (6.2) into the name of one of the built-ins below; and calls, with positional arguments in the fragment, of the built-ins `length`, `size`, `is_empty`, `floor`, `ceil`, `abs`, `min`, `max`, `clamp`, `is_integer`, `mod`, `contains`, `starts_with` and `ends_with` (15.2, 15.3, 15.4), of `contains_array` whose array is a literal array, and of `regex_test` whose pattern is a string literal. Anything else — a name of the module, an index of an array or a map, a block of more than one expression, another operator or function — is `E-TYPE-REFINEMENT`, as is a call of one of those names when a declaration of the program takes it (15.1).
+- The predicate has type `Bool`, with `it` of the type it refines; it is type-checked as an expression is (`E-TYPE-MISMATCH`).
+- `it` is a keyword inside a predicate only: there it names the value, and a binding named `it`, a parameter included, is not visible. Elsewhere `it` is an ordinary identifier.
+- A predicate in a type alias reads only `it`. The predicates of an alias are checked where it is declared, whether or not a type refers to it.
+
+Meaning:
+
+- A refinement type is the type it refines: `Port` is `Number` for conformance (4.4), inference and every other rule of this chapter, and `Port` conforms to `Number` and `Number` to `Port`. What the predicate says is a **contract**, checked at run time where a value crosses into the type, in either mode. Each crossing in the program is also put to a prover (below). A proved predicate holds only of what is shown to hold it, as a constraint of `within` does (10.11): a crossing the prover does not prove is an error. An assumed predicate is the author's word, as `!!` marks a value the author vouches is secret (6.10): it is known of every value of the type, and the prover only advises of a crossing it refutes.
+- The contract of a type is the predicate written on it and those of the refined aliases it names: of each element of an `Array`, each value of a `Map`, each field of a `Record` that is present, and the member of a union the value is of. A value of a union satisfies the contract when it is of a member whose contract it satisfies. A `Function` or an `AsyncHandle` type checks nothing of what it describes: a function checks its own parameters and result.
+- A contract may hold predicates of both modes, and each is held as its own `where` says: in `Array<Port> where!! size(it) > 0`, with `Port` proved, the size is assumed and each element is proved, so a crossing must prove every element a `Port` and only advises when the array is shown empty. An alias of a proved type named in an assumed one stays proved, and one of an assumed type in a proved one stays assumed.
+
+| Where | Check |
+|---|---|
+| binding a parameter | at the call, once every parameter is bound, keyword defaults included (8.3) |
+| the result of a function, an annotated value or binding | once it has its value |
+| an argument of `run` / `eval` on the command line | before anything runs: `E-CLI-USAGE` (11.2) |
+| `cast` (15.8) at a refined type | the annotation that gives `cast` its target checks the predicate too |
+| a `case` type head that names a refined alias (6.4) | the arm is taken only when the predicate holds |
+
+- A value that breaks a contract is the runtime error `E-RUNTIME-REFINEMENT`, which `try` catches as any other (6.9). Its message names the predicate as written, the value, as a string literal writes a string, as interpolation writes another scalar (6.6) and as JSON anything else (15.8), cut short and masked as every diagnostic is (12.8), and what was checked: the parameter or the result of a function, named as it is declared, a function declared in a block (6.5) included, or the value, and the position inside it, `the value of 'ports' at [1] is 0, which does not satisfy 'it >= 1 && ...'`. When the predicate broken is the one a type alias declares, the message names the alias too, `the argument --port is 0, which is not a Port (it does not satisfy 'it >= 1 && ...')`, after the article it is read with: `an Email`, `a User`, and, for a single capital letter or an acronym, read by the names of its letters, `an R`, `an SSHKey`, `a URL`; a predicate an alias takes from another alias it refines is named by that one. The value of a parameter marked `!!` (6.10) is not shown.
+- A predicate that fails, as a division by zero does, fails the check with its own error.
+- A constant that only computes (10.11) and breaks the contract it is held to is a static error (`E-TYPE-REFINEMENT`) when the predicate it breaks is proved, and the advisory `W-REFINEMENT-REFUTED` (14.2) when it is assumed: an annotated value or a result, the argument of a call of a declared function, `deploy(replicas = 0)`, and the default of a refined keyword parameter. A predicate that reads a parameter is checked statically when what the call gives that parameter is static as well. Anything else is left to the check at run time, and to the prover.
+- Help (11.6), hover and listings show a refined type with its predicates as written, each after its `where` or `where!!`, and a refined alias by its name before them: `--port : Port (Number where it >= 1 && it <= 65535 && floor(it) == it) = 8080`.
+
+Proof:
+
+```lask fragment
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+
+serve(port: Port): String = "on #{port}"
+
+a(n: Number): String = n >= 1 && n <= 100 && floor(n) == n ? serve(n) : "no"   // proven
+b(n: Number): String = serve(n)          // E-TYPE-REFINEMENT-UNPROVEN: it does not when n is 0
+c(n: Port): String = serve(0 - n)        // E-TYPE-REFINEMENT: never a port
+
+type Listen = Number where!! it >= 1 && it <= 65535 && floor(it) == it
+
+listen(port: Listen): String = "on #{port}"
+
+d(n: Number): String = listen(n)         // not proven, and assumed: nothing is reported
+e(n: Listen): String = serve(n)          // proven: a Listen is taken to satisfy its predicate
+f(n: Listen): String = listen(0 - n)     // W-REFINEMENT-REFUTED: never a port
+```
+
+- A **crossing** is where a value is held to a contract: the value of an annotated declaration or binding, the result of a function, and an argument of a call of a declared function, a refined keyword parameter left to its default included, and each argument a variadic parameter collects, as the element of it at its position. What enters from outside the program is not: an argument on the command line (11.2), a `cast` (15.8), wherever it is written — the value itself, an argument, or an element or a field of an array or record literal — and so what `from_json` and `decode` read, which reaches a type through it, and a `case` type head (6.4). Each is the program's own word that the value is checked when it runs, and no proof is asked of it in either mode.
+- At each crossing, the prover asks whether the contract holds whenever the crossing is reached. What it knows there is what holds of every way it is reached: the conditions of the `?:`, `if`, `&&` and `||` that lead to it; that what was evaluated before it in its block did not fail; the contracts of the parameters in scope, of the values and bindings checked before it, and of the results of the declared functions called, an assumed contract among them whether or not its crossing was proven; and what is computed of these by literals, interpolated strings (6.6), fields of records, `+ - * /`, the comparisons, `&& || !`, `?:` and the built-ins `length`, `size`, `is_empty`, `floor`, `ceil`, `abs`, `is_integer`, `mod`, `min`, `max`, `clamp`, `add`, `sub`, `mul`, `div`, `contains`, `starts_with`, `ends_with`, `contains_array` of a literal array, and `regex_test` of a literal pattern. Of any other value it knows nothing but its type.
+- Numbers are exact (4.1), and so is what the prover reasons with: `+ - *` are exact within the range of `Number`, with a result beyond it failing and one below its least magnitude being `0`. To prove or refute, it knows of that range only that its largest magnitude is above `1e15` and its least below `1e-15`, which is true of the range and keeps its work off numbers of hundreds of digits; what holds of every such range holds of the range itself. The values it shows (below) break the contract in the range itself. A sum, a difference and a product of whole numbers are known to be whole. `mod(a, b)` is known to be `0` or of the sign of `b` and below it in magnitude, whole when `a` and `b` are, and, when `b` is a literal, to be `a - b * floor(a / b)`. `/`, which rounds through doubles, is known only not to divide by zero. `length` counts code points as 15.3 does. An interpolated string is its parts joined: a string as it is, a boolean or `null` as it is written, a whole number as its digits, after a minus sign when it is negative, and any other number as a text of at least one character. A pattern of `regex_test` is the strings it matches in, read as 15.3 reads it, when its only anchors are a `^` that begins an alternative of the whole pattern and a `$` that ends one, its only named classes `[:digit:]` and `[:xdigit:]`, and no bracket expression in it holds a backslash; of any other pattern it is known only that it gives one answer of one string. The order of strings is not known.
+- The contract of a part of a value, an element of an array or a field of a record, is known of what is written out as an array or a record literal, of a value checked against the same contract before, or against one that refines its type (`Array<Pos> where size(it) > 0` is known of every element to satisfy that of `Pos`), and of an array built as below; the contract of any other part is not proven. An element of an array whose elements are known to satisfy a contract satisfies it where it is taken out: by indexing, and as the parameter of a lambda given to `map`, `filter`, `for_each`, `sort_by`, `find`, `any`, `flat_map` or `reduce` (and so in the body of a `for` over it); so does a value of a map by indexing. An array that `map` builds with a lambda, and so a `for`, is as long as the one it iterates and each of its elements is what the body gives for one of that one's; one that `filter` builds is no longer, and each of its elements is one of that one's for which the body is true; one that `sort_by` builds is as long, and of the same elements. A contract of every element holds of an empty array, so such an array is refuted only when it cannot be empty. The fields of a record are known as its type gives them, a field that may be absent excepted, and a value a `case` type head narrows (6.4) is the value it was, so the arm of a refined head knows its predicate of it. `fail` (15.7) does not return, so what follows an `if` whose branch fails is reached only when its condition does not hold.
+- A crossing is then one of three, and what is reported of it depends on the mode of the predicate:
+  - **proven**: the contract holds whenever it is reached. Nothing is reported, in either mode.
+  - **refuted**: the contract holds on no way it is reached, so the check at run time fails wherever it runs. Of a proved predicate it is a static error, `E-TYPE-REFINEMENT`; of an assumed one, the advisory `W-REFINEMENT-REFUTED` (14.2), `<what> can never satisfy '<predicate>': the check at run time fails on every way it is reached`, and evaluation proceeds. Neither is reported where a constant already breaks it (above).
+  - otherwise **not proven**: the prover neither proves nor refutes it: the contract may break on some ways the crossing is reached and not on others, what the crossing needs cannot be stated in what the prover knows, or the prover gave up at its bound (below). Of a proved predicate it is a static error, `E-TYPE-REFINEMENT-UNPROVEN`, `<what> is not proven to satisfy '<predicate>'`; of an assumed one nothing is reported. The error ends ` within the limit of the prover` when the prover gave up at its bound, and otherwise, when the prover finds values of the locals in scope at which the crossing is reached and the contract breaks whatever it does not know (the text of a number, the result of a function called), it ends by giving them, `: it does not when n is 0`; a quotient is taken there to be what `/` gives of its operands (6.2) and a remainder what `mod` gives (15.2), and the values are those shown, so that each value it gives breaks the check when it runs. A number is shown as briefly as one it finds (0, a whole number, then as few decimal places, then as few significant digits, as it can), and one that stays longer than 40 digits is shown cut in the middle, with the count of its digits.
+- A crossing that holds predicates of both modes is decided for each mode: the proved ones are proven or reported as above, and the assumed ones are only refuted or not.
+- A crossing of an array or a record written out as a literal is a crossing of each element and field, named by where it is as the check at run time names it: `the result of f at [1]`, `at port`.
+- The check at run time stays at every crossing, proven or not and in either mode: what the prover shows is what the checker reports, not what evaluation relies on. A value that breaks an assumed predicate is `E-RUNTIME-REFINEMENT` as one that breaks a proved one is.
+- The prover is Z3, linked into `lask` at a version each release fixes, and bounded by Z3's count of the work it does rather than by time: the same program gets the same answers on every machine. A crossing the prover cannot decide within the bound is not proven. Before giving up, it asks again of less than all it knows, so that what it proves or refutes so holds of the crossing itself: of the whole numbers alone, the numbers it knows to be whole taken as integers and what is known of the rest of the crossing left out, since Z3 proves of integers alone what it does not of numbers of both kinds, as the parity of a product; and of only what shares a value with the contract, so that a parameter the contract does not read, whose facts can only hold alongside, does not keep it from being decided. It refutes so only a crossing that all it knows shows to be reached.
+
 ## 5. Declarations and Modules
 
 This chapter defines modules, declarations, public symbols, and imports.
@@ -868,10 +975,10 @@ TopLevelDecl  = ( ImportDecl | ExportDecl | ModuleWithin
                 | [ Visibility ] ( CommandDecl | TypeAliasDecl | AccessDecl | ClassDecl | Declaration ) ) decl_end .
 decl_end      = newline | ";" .
 Visibility    = "export" | "internal" .
-TypeAliasDecl = "type" upper_id [ TypeParams ] "=" Type .
+TypeAliasDecl = "type" upper_id [ TypeParams ] "=" RefinedType .
 Declaration = ValueDecl | FunctionDecl .
-ValueDecl   = lower_id [ "!!" ] [ ":" Type ] [ WithinClause ] "=" Expression .
-FunctionDecl = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ]
+ValueDecl   = lower_id [ "!!" ] [ ":" RefinedType ] [ WithinClause ] "=" Expression .
+FunctionDecl = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" RefinedType ]
                [ WithinClause ] "=" Expression .
 
 ModuleWithin  = "within" AccessBound .
@@ -1230,10 +1337,10 @@ FunctionParameterList = PositionalParameters [ "," VariadicParameter ] [ "," Key
                       | VariadicParameter [ "," KeywordParameters ]
                       | KeywordParameters .
 PositionalParameters  = PositionalParameter { "," PositionalParameter } .
-PositionalParameter   = lower_id [ "!!" ] [ ":" Type ] .
+PositionalParameter   = lower_id [ "!!" ] [ ":" RefinedType ] .
 VariadicParameter     = "..." lower_id [ ":" ArrayType ] .
 KeywordParameters     = KeywordParameter { "," KeywordParameter } .
-KeywordParameter      = "--" lower_id [ "!!" ] [ ":" Type ] [ "=" Expression ] .
+KeywordParameter      = "--" lower_id [ "!!" ] [ ":" RefinedType ] [ "=" Expression ] .
 LambdaExpr            = "\\" [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ] "->" Expression .
 ```
 
@@ -1248,6 +1355,7 @@ Meaning of the parameter notation:
 - `--` is a lexeme that appears only as the declaration marker of a keyword parameter, and is not interpreted as a sequence of the operator `-`.
 - Parameter names are used for references within the function body and for the binding interface of keyword parameters (references within the body use `name` for every kind).
 - A positional or keyword parameter name may be marked `!!` to declare it a secret binding (6.10). A variadic parameter cannot be marked `!!`.
+- The type of a positional or keyword parameter may be refined (4.7). Its predicate may read the parameters declared before it, and is checked at each call once every parameter is bound (8.3).
 
 Keyword arguments:
 
@@ -1514,6 +1622,7 @@ Typing rules:
 - `T | Null` must be a type, so `T` must be a data type (4.2) when the value is used, as for every join with `Null` (4.3); a block of a function type or of `AsyncHandle<T>` is `E-TYPE-ILLFORMED`, and wants an `else`. A statement that is not the last of its block discards its value (6.5), and there the block may have any type, as the branches of every join may (4.3).
 - A `CaseExpr` with a scrutinee is well-typed only when every value head's type conforms (4.4) to the type `S` of the scrutinee, and, when the expression has at least one value head, `S` is a comparable type (6.2). These are exactly the rules of `==`, because the expansion of a value head is a chain of `==`. A scrutinee of type `Any` is therefore a type error in a `case` having any value head, because `Any` is not comparable: dispatch on its type with type heads (below), or move to a concrete type with `cast` (15.8) first.
 - A type head is well-typed only when `S` is a union and the head is one of its members, or when `S` is `Any` and the head is a type `cast` may target (a data type; 4.2, 15.8). `E-TYPE-MISMATCH` for a head that is not a member of the union, and `E-TYPE-ILLFORMED` for a head that is not a data type. Dispatching on the type of a value of any other type decides nothing statically — the answer is already known — so it is rejected rather than being allowed as dead code.
+- A type head may name a refined alias (4.7). It is the type it refines for the rules above, and matches a value of that type only when the value satisfies the contract: the arm with `Port` takes a number that is a port, and a later `Number` arm the other numbers. Since it matches only some of its type's values, a refined head subtracts nothing for the `else` arm, and is no duplicate of a head of the type it refines.
 - The two admissible scrutinees are exactly the two types whose runtime kind is not settled statically. `Any` admits every data type as a head, because nothing is known about it; a union admits only its own members, because everything else is known not to occur.
 - A `case` all of whose heads are type heads does not require `S` to be comparable, since it performs no equality test. This is what makes `case` usable on an `Any`: `Any` is not comparable (6.2), so a value head on an `Any` scrutinee stays a type error while a type head is well-typed.
 - A `CaseExpr` without a scrutinee is well-typed only when every arm head has type `Bool`.
@@ -1629,8 +1738,8 @@ summarize(): String = do {
 ```ebnf
 DoExpr     = "do" Block .
 DoStmt     = ( BindStmt | FunctionStmt | ExprStmt ) stmt_end .
-BindStmt   = lower_id [ "!!" ] [ ":" Type ] "=" Expression .
-FunctionStmt = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" Type ] "=" Expression .
+BindStmt   = lower_id [ "!!" ] [ ":" RefinedType ] "=" Expression .
+FunctionStmt = lower_id [ TypeParams ] "(" [ FunctionParameterList ] ")" [ ":" RefinedType ] "=" Expression .
 ExprStmt   = Expression .
 stmt_end   = newline | ";" .
 ```
@@ -1670,6 +1779,7 @@ Statement termination rules:
   - A newline where the leading token of the next line is a binary operator (`|>`, `+`, `==`, etc.), or the `?` or `:` of a conditional expression (6.2)
   - A newline where the leading token of the next line is `else` (continuation after the closing `}` of the then block of an `IfExpr`). Inside a `case` block the same rule is what lets an `else` arm begin a line (6.4)
   - A newline where the leading token of the next line is `catch` or `finally` (continuation after the closing `}` of a block of a `TryExpr`)
+  - A newline before or after the `where` or `where!!` of a refinement (4.7): a `where` right after the end of a type — a type name or the `>` closing its type arguments — that leads the next line and is not followed by `=` or `:`, which would declare a value named `where`, or a `where` or `where!!` that ends the line
 - `as` and `from` are neither continuation tokens nor leading tokens of continuation. A line-leading `as` or `from` does not continue the preceding statement or declaration (see the constraints on `import` declarations in Chapter 5).
 - A line-leading `(` or `[` is interpreted as the start of a new statement. The call argument list or index access of the preceding statement must not begin with a line-leading `(` or `[`.
 - Because numeric literals do not include a sign (3.3), a line-leading `-` or `+` is always uniquely interpreted as continuation of the preceding statement (a binary operator).
@@ -2115,9 +2225,9 @@ A secret binding is a `ValueDecl` (5), `BindStmt` (6.5), positional parameter, o
 
 Semantics:
 
-- `!!` is a single lexeme that appears only as the secret marker of a binding, and is not interpreted as a sequence of the operator `!` (mirroring the rule for `--` in 6.1). Consequently `!!e` is not a double negation; write `! !e` for that.
+- `!!` is a single lexeme that appears only as the secret marker of a binding and after the `where` of an assumed refinement (4.7), and is not interpreted as a sequence of the operator `!` (mirroring the rule for `--` in 6.1). Consequently `!!e` is not a double negation; write `! !e` for that.
 
-- `!!` carries no meaning in the static type system. `a!!: String` gives `a` the type `String`, exactly as `a: String` would; there is no distinct "secret" type, and secrecy is not part of any function type or unified during type checking.
+- As a secret marker, `!!` carries no meaning in the static type system. `a!!: String` gives `a` the type `String`, exactly as `a: String` would; there is no distinct "secret" type, and secrecy is not part of any function type or unified during type checking.
 - `!!` is a marker on the *binding*, evaluated as a side effect when the value is bound: for a `ValueDecl` or `BindStmt`, at evaluation of its right-hand side; for a parameter, at argument binding (8.3), regardless of whether the bound value came from a caller-supplied argument or a keyword parameter's default-value expression.
 - The effect of binding a value to a `!!`-marked name is to register that value with the masking mechanism of 12.8. Registration is by value, not by name or source: once a value is registered, every future occurrence of that exact value in observation data is masked, however it got there (12.8).
 
@@ -2367,7 +2477,8 @@ The evaluation procedure for `f(a1, ..., an)` is as follows.
 2. Evaluate the arguments from left to right in written order (positional arguments, followed by keyword arguments in written order).
 3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5).
 4. The default-value expression of a keyword parameter is evaluated only when the corresponding argument is not given.
-5. Evaluate the function body in the extended environment and return the result.
+5. Check each parameter whose type is refined against its contract (4.7), in declaration order. A value that breaks one fails the call (`E-RUNTIME-REFINEMENT`) before the body is evaluated.
+6. Evaluate the function body in the extended environment, check the result against the contract of a refined result type, and return it.
 
 Default argument rules:
 
@@ -3038,6 +3149,7 @@ Candidates:
 - A command word is a **candidate** when it contains no quotation character, no `\`, no interpolation hole, and no nested region, and contains no `/`. A path such as `/usr/bin/npm` is therefore never a candidate: matching is on the word as written and never on a basename.
 - No further restriction is placed on its text. Command words are declared as string literals (Chapter 5), so candidacy need not anticipate what a program may be called.
 - A candidate **matches** when its text is identical to a command word of the module — one it declares or one it imports (Chapter 5). Matching is exact; no normalization is applied. A word matching none is neutral: it neither selects nor prevents selection.
+- A neutral word in a command string whose environment is selected runs in that environment, where it must be a program of its own. Where its text lies close to a command word of the module (the distance of 14.3's correction candidates), it is likely that word misspelt, and the advisory `W-COMMAND-MISSPELT` (14.2) names it with the candidates: `$ pyhton -m venv .venv && pip install -r req.txt`, given the Python image's declaration below, runs, but is reported. It changes nothing about selection.
 
 Selection:
 
@@ -3095,7 +3207,7 @@ Engines:
 
 ### 10.11 Access Constraints
 
-An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a declaration, a function or a value, or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected.
+An access constraint bounds the host files and the networks that the commands of what it covers may reach, the connections they may accept, the secrets they may be given, and the kinds of environment they may run in. It is written on a declaration, a function or a value, or on a module (Chapter 5), by its fields or by the name of an access declaration, and is checked statically: a program that might exceed one is rejected before anything runs, and a program with no constraint is unaffected. What static verification lets run is held to it once more as it runs (Run-time cross-check, below).
 
 ```lask
 within { outbound: false, volumes: false }
@@ -3252,6 +3364,27 @@ leak(--key!!: String = get_env("AWS_SECRET_ACCESS_KEY")): String within { secret
 - `cmd` checks the environment of the command word it runs against the module constraint of the module that declares the word, before it runs; declaring the word is not a use, so `check` does not.
 - A constraint bounds the commands of a program. It does not bound `sync` (11.7), which runs no task: what a build of a recipe reaches is fixed by 10.3, and its probe runs only `command -v`.
 - What is not covered by a constraint is checked by nothing here, and any expression may give its options, as 10.2 allows.
+
+Implication:
+
+- A constraint **implies** another when every access set within the first is within the second, and every secret it admits the second admits. It is decided component by component, each a small order or a list compared by coverage:
+  - `files`: for `"."` and every key of either, the mode the first gives the path is no wider than the second gives it, a constraint without `files` giving `"rw"` to every path;
+  - `volumes`, `outbound` and `inbound`: each entry the first lists is covered by one entry of the second, as an entry of a use would be (Constraints, above); `true`, or the field left out, admits what any list does, except that `outbound` left out admits the host's network, which `true` does not;
+  - `secrets` and `runs`: what the first admits is among what the second admits, secrets compared by the names they give.
+  - A use that reaches the host (Access sets, above) is within a constraint only when it gives none of `files`, `volumes`, `outbound` and `inbound` and its `runs` admits `local`; so the first implies the second only when, if the first admits such a use, the second does as well. A constraint that admits no use implies every constraint.
+- The terms a declaration is checked against **admit no use** together when neither every term admits a use that reaches the host nor every term admits a use in a container, since a container that reaches nothing is within every term that admits a container.
+- Each is advised, without reading what the constraints cover (14.2):
+  - `W-WITHIN-EMPTY`: the terms a declaration is checked against admit no use together, and none gives `runs: false`, which says so on purpose. It is placed at the declaration's own constraint, or at the module's when that alone admits none. `{ runs: ["local"] } & { outbound: false }` is one: the host is within no constraint that gives `outbound`.
+  - `W-WITHIN-REDUNDANT`: a term is implied by another term the same declaration is checked against, the module's included, so it adds nothing. Of two that imply each other, the later is reported. A term written by the name of an access declaration that is a conjunction is one term. It is placed at the term, and is not reported where the terms admit no use.
+
+Run-time cross-check:
+
+- Static verification shows that every use stays within the constraints that cover it. Each use is held to them once more as it runs, by what it is actually given, so that a fault of that verification refuses a use rather than lets it run.
+- The constraints that **cover a use at run time** are those of each top-level declaration whose code is being evaluated when it starts: each function call in progress, a top-level value being evaluated, and the declaration that writes the lambda being run, wherever the lambda was passed or stored. A computation started with `async` (6.3) is covered as the code that started it. What `cmd` runs is covered by the module constraint of the module that declares the word (Checking, above). Each of these declarations reaches the use (Resolution, above), so a use is within every constraint that covers it at run time when static verification has shown it within those that cover it.
+- The access set of a use is read from what it is given as it starts: for a use in `#local`, the whole host; for a container, the arguments the engine client is given to start it (10.10), read with no regard to the run options they were made from. The mounts of the base directory give `files`; any other bind mount, and each volume, gives `volumes`; the network the container is placed on gives `outbound`, the entries of `egress` for one placed beside the proxy (10.12); and each published port gives `inbound`. An argument that reaches past the container in a way no access set has a place for is within no constraint. A command run in a `with_container` session (15.5) is read as the container of the session was when it started.
+- `secrets` is not checked again: what reaches a use is not followed at run time (Secret flow, above).
+- A use that is not within a constraint that covers it at run time does not start, and is `E-RUNTIME-WITHIN-MISSED`. The diagnostic names what the use reaches, the constraint as it is written and what it covers, the component, and the declared functions through which the use is reached, and says that static verification should have refused it: it reports a fault of this implementation. Neither `try` (6.9) nor a function that catches or waits through failures (15.7) sees it, and the run ends with it.
+- A use that no constraint covers at run time is not checked.
 
 ### 10.12 Egress
 
@@ -3477,6 +3610,7 @@ Type conformance rules:
 - In `auto` mode, when ambiguous, `String` takes precedence.
 - A parameter whose type is a union is bound when the decoded value conforms to one of its members (4.4); no member is preferred over another, and the decoding mode alone decides what the token becomes. So for a parameter of type `Number | Null`, `--n 8080` binds a `Number` and `--n null` binds `Null` under `auto` or `json`, while under `text` both are `String` and neither conforms.
 - Decoding failure or type mismatch must be reported as an error before function evaluation begins.
+- An argument given for a parameter whose type is refined (4.7) is checked against its contract once it is decoded, before anything runs: before the access check, the confirmation and the reading of stdin. One that breaks it is a usage error (`E-CLI-USAGE`) naming the argument, its value and the predicate. A predicate that reads a parameter the command line leaves to its default is checked at the call instead (8.3). `cmd` decodes no argument (11.8), so nothing of this applies to it.
 - A function that declares type parameters (4.2), or whose parameters' inferred types have them (4.3), is invoked with each type parameter instantiated as follows, and its arguments are decoded and checked against the resulting types.
   - An unbounded one is instantiated at `Any`. This is sound because it is opaque within the body (4.4): whatever the CLI hands over, the body can only pass it along.
   - One with a type bound `B` is instantiated at `B`, the widest type it admits.
@@ -3916,6 +4050,7 @@ Rendering rules:
 - Function and parameter names are displayed in the kebab-case form of 11.2, the form the command line is written in: the parameter `out_dir` is shown as `--out-dir`. A function in a namespace is displayed by its function path as words, `db tools run-it` for `db.tools.run_it`; a completion candidate is the next word of the path (`db`, then `migrate`), or the qualified name once the word being typed has a `.`. An `_` that leads a name is kept, since a word on the command line that begins with `-` is read as an option: the function `_build_all` is shown as `_build-all`, and its parameter `_dry_run` as `--_dry-run`. The name as declared remains accepted (11.2). This holds wherever the CLI writes a name for a person to read or type — the help, the function list, usage errors and their suggestions (14.3), and completion candidates, except that a candidate for a word already typed with `_` keeps that form. JSON output carries names as declared (3.2), since a tool reads it against the declarations.
 - In the usage line, a positional parameter is rendered `<name>`, a variadic parameter `[<name> ...]`, and a keyword parameter `[--name <Type>]`. A required keyword parameter (6.1) is rendered without the brackets, `--name <Type>`, and a flag (11.2) without the type, `[--name]`.
 - In the parameter list, a required keyword parameter is marked `(required)` after its type, in place of a default value.
+- A refined type (4.7) is shown as the type it refines with its predicates as written, each after its `where` or `where!!`, `--replicas : Number where it > 0 = 1`, a refined part of a composite type parenthesized, `Array<(Number where it > 0)>`. A type, or a part of one, that is a refined alias is shown by the alias's name, followed by what it stands for in parentheses: `--port : Port (Number where it >= 1 && it <= 65535) = 8080`, `Array<Port (Number where ...)>`. The usage line shows the type alone, a refined alias by its name: `[--port <Port>]`, `[--ports <Array<Port>>]`.
 - A section with no content is omitted (no summary, no parameters, `#local` only, and so on).
 - The function list holds the module's functions — declarations written as functions, and bindings whose value is a function — whether it declares them or re-exports them (Chapter 5). Plain value bindings are not functions the command line calls (11.2), and are not listed.
 - A re-exported function is listed and described under the name the module publishes, from the declaration it names: the documentation comment, parameters and location are those of the file that declares it.
@@ -4261,7 +4396,7 @@ What changes, and what does not:
 - Spacing is normalized: one space around binary operators, `=` and `->`, after `,` and `:`, and none inside brackets, except the braces of a record literal, an import list, a command word list or the run options of an environment expression, which take one space inside unless they are empty (`{ "a": 1 }`, `import { a, b } from "lib"`, `command { "go" } on #golang:1.25`, `#alpine:3.22.2{ network: "none" }`).
 - Indentation is two spaces per level. `else`, `catch` and `finally` follow the closing brace of the block before them on its line.
 - Each statement, declaration and `case` arm is on a line of its own. A block or a `case` whose content the source writes on the line of its braces keeps it there.
-- Line breaks inside an expression stay where the source has them, and only there: between the items of a bracketed list, before its closing bracket, and around a binary operator, `?`, `:`, `=` and `->`. No line is broken or joined for its length. A continuation line that begins with an operator is indented one level, unless the expression starts a line of its own, whose indentation it then keeps:
+- Line breaks inside an expression stay where the source has them, and only there: between the items of a bracketed list, before its closing bracket, and around a binary operator, `?`, `:`, `=`, `->` and the `where` or `where!!` of a refinement. No line is broken or joined for its length. A continuation line that begins with an operator is indented one level, unless the expression starts a line of its own, whose indentation it then keeps:
 
   ```lask
   greet(name: String): String =
@@ -4449,7 +4584,7 @@ Implementations must be able to generate and record stack traces at all times up
 - Contain at least function names, call order, and, where possible, source positions (line/column or span).
 - When crossing asynchronous boundaries (`spawn` / `await`), the parent-child relationship must be traceable.
 - Failures involving command execution (`run`) may include the environment kind and a summary of the executed command.
-- This implementation writes one frame per function the failure leaves, innermost first, as `at <name> (<module>:<line>:<column>)`. The position is where in that function the failure was: the expression that failed in the innermost frame, and the call the failure came out of in each frame after it. A function the language makes rather than the user names is shown by what made it: `lambda` for `\(x) -> e`, `async` for the computation of `async e` (6.3), and `try` and `finally` for the blocks of `try` (6.9). Its generated name, such as `<async@4:7>`, is what names it in a `FunctionRef` (13.2).
+- This implementation writes one frame per function the failure leaves, innermost first, as `at <name> (<module>:<line>:<column>)`. The position is where in that function the failure was: the expression that failed in the innermost frame, and the call the failure came out of in each frame after it. A function the language makes rather than the user names is shown by what made it: `lambda` for `\(x) -> e`, `async` for the computation of `async e` (6.3), and `try` and `finally` for the blocks of `try` (6.9). A function a block declares (6.5) is shown by its name. Its generated name, such as `<async@4:7>`, is what names it in a `FunctionRef` (13.2).
 
 Omission rules:
 
@@ -4848,6 +4983,8 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-TYPE-SECRET-NON-STRING` | static | `1` | `!!` applied to a binding whose type is not `String` (6.10) |
 | `E-TYPE-BOUND` | static | `1` | a type variable instantiated at a type that does not satisfy its bound, at a call, a reference, or a type alias application; or an operand of `==` / `!=`, a `case` scrutinee with value heads, or an interpolation outside the predicate it needs (4.2, 4.4, 4.6, 6.2, 6.4, 6.6) |
 | `E-TYPE-INSTANCE` | static | `1` | an instance declaration that leaves a method without a default undefined, is for a type outside its class's superclass, is of a closed class, or is declared in a dependency for a class of another module (4.6) |
+| `E-TYPE-REFINEMENT` | static | `1` | a predicate outside the fragment a refinement is written in, a refined method signature or function value, a constant that only computes and breaks a proved refinement (`where`) it is held to, or a crossing of a proved refinement the prover refutes (4.7) |
+| `E-TYPE-REFINEMENT-UNPROVEN` | static | `1` | a value that crosses into a type refined with `where` is not proven to satisfy its predicate: the prover neither proves nor refutes it, and gives values at which it breaks when it finds them; the crossing cannot be stated; or the prover gives up at its bound (4.7) |
 | `E-MODULE-CYCLE` | static | `1` | module circular dependency |
 | `E-MODULE-UNRESOLVED` | static | `1` | unresolvable import (undeclared dependency name, or a declared dependency not present or not verified in the cache; Chapter 5) |
 | `E-MODULE-DEEP-IMPORT` | static | `1` | an external import naming a path inside a dependency tree rather than its entry module (Chapter 5) |
@@ -4857,11 +4994,13 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-RUNTIME-COMMAND-NONZERO` | runtime | `2`¹ | failure caused by a non-zero exit of a command execution expression (`$`, `$1`, `$2`; 6.6) |
 | `E-RUNTIME-ACCESS` | runtime | `2`¹ | index out of range or missing key (8.9), and the failure of a `get_`-family built-in asked for something that is not there (15.1, 15.4, 15.9) |
 | `E-RUNTIME-CAST` | runtime | `2`¹ | failure of the runtime type check of `cast` (15.8) |
+| `E-RUNTIME-REFINEMENT` | runtime | `2`¹ | a value that breaks the contract of a refined type: a parameter at a call, a result, an annotated value (4.7, 8.3) |
 | `E-RUNTIME-VALUE` | runtime | `2`¹ | a built-in function received an argument outside its domain, or was asked for a value its result format cannot represent (15.2, 15.3, 15.4, 15.8, 15.13); an arithmetic result is beyond the range of `Number` (4.1, 6.2); or `runnable` was given a run option for a `local` environment (8.8, 15.5) |
 | `E-RUNTIME-REGEX` | runtime | `2`¹ | a malformed regular expression pattern (15.3) |
 | `E-RUNTIME-TIMEOUT` | runtime | `2`¹ | the limit of a `timeout` passed before its body finished (15.7). Its `Error` has `code` `124` (8.10). |
 | `E-RUNTIME-UNTIL-EXHAUSTED` | runtime | `2`¹ | the delays of an `until` ran out before its condition held (15.7). Its `Error` has `code` `124` (8.10). |
 | `E-RUNTIME-SESSION-CLOSED` | runtime | `2`¹ | a command was run with the session of a `with_container` whose body had returned, or was running in it when it did (15.5). |
+| `E-RUNTIME-WITHIN-MISSED` | runtime | `2`¹ | a use that static verification let run was not within an access constraint that covers it at run time (10.11): a fault of this implementation. No `catch` block sees it. |
 | `E-RUNTIME-INTERRUPTED` | runtime | `2`¹ | a `run` or `eval` was stopped by SIGINT or SIGTERM (11.12). Its `Error` has `code` `128 + n` for the signal `n`. It is an abandonment, not a failure of the program, so no `catch` block sees it. |
 | `E-IO-STDIN-READ` | external I/O | `3`¹ | stdin read failure |
 | `E-IO-ENV-RESOLVE` | external I/O | `3`¹ | execution environment resolution failure, including a container engine that cannot be reached or cannot run the container (10.4, 10.10) |
@@ -4877,17 +5016,21 @@ The table below is the complete list of codes. An implementation reports every o
 | `E-IO-SECRET-UNREACHABLE` | external I/O | `3`¹ | the store of a secret reference cannot be reached (9.8) |
 | `E-IO-SECRET-AUTH` | external I/O | `3`¹ | the store refuses the credentials of a secret reference (9.8) |
 | `E-IO-SECRET-NOT-FOUND` | external I/O | `3`¹ | the store has no secret at the path, version or field a reference names (9.8) |
-| `E-CLI-USAGE` | CLI usage | `4` | a command line `lask` does not accept: an unknown command, option or option value, a missing argument, an argument that does not decode to its parameter's type (11.1-11.3) |
+| `E-CLI-USAGE` | CLI usage | `4` | a command line `lask` does not accept: an unknown command, option or option value, a missing argument, an argument that does not decode to its parameter's type or breaks its refinement (4.7, 11.1-11.3) |
 | `E-CLI-NOT-CONFIRMED` | CLI usage | `4` | the confirmation the project file asks for before a function was refused (11.2) |
 | `W-ASYNC-UNUSED` | advisory | — | a handle is discarded, or bound to a name nothing refers to, so it is never awaited (6.3). Reported statically, with `stage: "static"`. |
 | `W-ASYNC-UNAWAITED` | advisory | — | an asynchronous computation was never awaited, so the execution waited for it at its end (6.3, 8.6); if it failed, the execution fails with its failure. Reported at run time, with `stage: "runtime"`, a `location` for the `async` that started it, and, if it failed, a `failure` object carrying its `code` and `message`. |
 | `W-COMMAND-OPTION` | advisory | — | a command string uses an option or subcommand that a command schema which is not closed does not list (Chapter 5, Appendix A). Reported statically, with `stage: "static"`. |
+| `W-COMMAND-MISSPELT` | advisory | — | a command word that matches no command word of the module, in a command string whose environment dispatch selects from its other words, lies close to one that does, and is likely that word misspelt (10.9). Reported statically, with `stage: "static"`. |
 | `W-SECRET-COMMAND-LINE` | advisory | — | a secret reaches a use in its command string, from which it becomes the arguments of the programs the command runs, or in a run option other than a value of `env`, which is on the engine client's command line (10.11). Reported statically, with `stage: "static"`. |
 | `W-REGEX-PATTERN` | advisory | — | a regular expression written as a string literal with no interpolation (15.3) is malformed, and the call will fail whenever it is reached. |
 | `W-DOC-PARAM-UNKNOWN` | advisory | — | an `@param` in a documentation comment (3.1) names a parameter the declaration does not have. |
 | `W-CLI-PARAM-SHADOWED` | advisory | — | a keyword parameter is named `help`, so it cannot be supplied as `--help` from the CLI (11.6). |
 | `W-EXPORT-INCONSISTENT` | advisory | — | one module writes `export` on some of its declarations and leaves it out on others, so an omitted marker may be misread as non-public (5) |
 | `W-BOUND-REDUNDANT` | advisory | — | a part of a bound joined with `+` is written twice, or is entailed by another part, so it adds nothing (4.4) |
+| `W-REFINEMENT-REFUTED` | advisory | — | a value that crosses into a type refined with `where!!` is shown never to satisfy its predicate, or a constant that only computes breaks it, so the check at run time fails wherever it runs (4.7). Reported statically, with `stage: "static"`. |
+| `W-WITHIN-EMPTY` | advisory | — | the terms of the access constraints a declaration is checked against admit no use together, and none of them gives `runs: false` (10.11). Reported statically, with `stage: "static"`. |
+| `W-WITHIN-REDUNDANT` | advisory | — | a term of an access constraint is implied by another term the same declaration is checked against, so it adds nothing (10.11). Reported statically, with `stage: "static"`. |
 | `W-OBS-EXPORT` | advisory | — | the trace or the logs of the run could not be sent to the collector, in full or in part, or the export is configured in a way this implementation does not support (12.10, 12.11). Reported at run time, with `stage: "runtime"`; the run is otherwise unaffected. |
 
 ¹ The default: a runtime or external I/O error carries the `code` of its `Error` value, which a command failure takes from the process (8.10, 14.8).
@@ -5075,6 +5218,7 @@ The built-in library provides at least the following functions.
 - `mul`: `Function<Number, Number, Number>`
 - `div`: `Function<Number, Number, Number>`
 - `mod`: `Function<Number, Number, Number>`
+- `is_integer`: `Function<Number, Bool>`
 - `abs`: `Function<Number, Number>`
 - `floor`: `Function<Number, Number>`
 - `ceil`: `Function<Number, Number>`
@@ -5088,9 +5232,12 @@ The built-in library provides at least the following functions.
 
 Semantics:
 
-- `add`/`sub`/`mul`/`div`/`mod` have meaning equivalent to the arithmetic operators of 6.2.
+- `add`/`sub`/`mul`/`div` have meaning equivalent to the arithmetic operators `+ - * /` of 6.2.
 - If the divisor of `div` is 0, it is `E-RUNTIME-DIV-BY-ZERO`.
+- `mod(a, b)` is the remainder of `a` divided by `b` rounded down, `a - b * floor(a / b)`, computed exactly as numbers are (4.1): it is `0` or has the sign of `b`, and its magnitude is below that of `b`. `mod(7, 3)` is `1`, `mod(-7, 3)` is `2`, `mod(7, -3)` is `-2` and `mod(7.5, 2)` is `1.5`. There is no operator for it.
 - If the right-hand side of `mod` is 0, it is also `E-RUNTIME-DIV-BY-ZERO`.
+- `is_integer(x)` is whether `x` is an integer, that is, whether `floor(x) == x`.
+- `floor`/`ceil` are of the number itself, and exact: `floor(2.0000000000000001)` is `2` and `ceil(2.0000000000000001)` is `3`, though the double nearest the argument is `2`.
 - `min`/`max` return the smaller and the larger of the two arguments respectively, and return the left argument when they are equal.
 - `sum(xs)` adds the elements from left to right. The sum of an empty array is `0`. A partial sum beyond the range of `Number` (4.1) is `E-RUNTIME-VALUE`, as for `add`.
 - `pow(base, exponent)` raises `base` to `exponent`. The exponent need not be an integer, and `pow(0, 0)` is `1`. A result that is not a real number (for example a negative base with a fractional exponent) is `E-RUNTIME-VALUE`.
@@ -5145,6 +5292,7 @@ Semantics:
 Regular expressions:
 
 - The pattern argument of `regex_test` / `regex_match` / `regex_replace` is a POSIX extended regular expression (ERE): literal characters, `.`, bracket expressions `[...]` including the named classes `[:digit:]` and the like, the anchors `^` and `$`, alternation `|`, groups `(...)`, and the quantifiers `*`, `+`, `?` and `{m,n}`. In addition, the escapes `\d` `\w` `\s` `\D` `\W` `\S`, which POSIX itself does not have, stand for the classes they conventionally denote; `\d` `\w` `\s` may also appear inside a bracket expression, while their negated forms may not, because a bracket expression has no way to express them.
+- A pattern matches anywhere in the string unless anchored. The string is read as lines: `^` matches at its start and after each newline, `$` at its end and before each newline, and `.` and a negated bracket expression `[^...]` do not match a newline. So `regex_test("0\n0.", "^[0-9]+$")` is `true`, its first line matching; to require the whole string to match, rule out a newline as well (`!contains(s, "\n")`).
 - Backreferences, lookaround and the lazy `?` quantifier suffix are deliberately not provided: every one of them requires backtracking. Matching is therefore linear in the length of the input whatever the pattern is. An implementation must not extend the syntax with a construct that makes matching super-linear — a task definition runs unattended, and a pattern that backtracked catastrophically would stall the run rather than report a diagnosable error.
 - Matching is POSIX leftmost-longest, not leftmost-first: among the matches that start at the earliest position, the longest one is chosen, so `a|ab` matches `ab` in the subject `ab`. Quantifiers are greedy for the same reason, and a pattern that relies on a lazy quantifier is written with a negated class instead — `"([^\"]*)"` in place of `"(.*?)"`.
 - `regex_test(s, pattern)` is true when the pattern matches anywhere in `s`.
@@ -5506,6 +5654,7 @@ Runtime type check rules for `cast`:
 - `T1 | T2 | ...`: the value conforms when it conforms to some member. Members are tried in the canonical order of 4.2 and the first that matches decides the result, which matters only where two members can accept one value, as `Record<...>` and `Map<T>` can by the rule above.
 - Positions of `Any` within the target type pass without checking.
 - If the check fails, it is a runtime error (`E-RUNTIME-CAST`). The diagnostics should include the failing position (field path, index).
+- The target is a type, and a refinement is not part of it (4.7): `p: Port = cast(v)` casts to `Number`, and the annotation then checks the predicate of `Port`, a value that breaks it failing with `E-RUNTIME-REFINEMENT`.
 
 Encoding and digests:
 

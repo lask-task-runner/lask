@@ -26,11 +26,12 @@ lask sync           # pull or build them; run and eval never pull images
 
 ## 01-values-and-types
 
-**Pure.** Bindings and annotations, type aliases, records against maps, unions and optional fields, `case` type dispatch, `cast`, and a generic function.
+**Pure.** Bindings and annotations, type aliases, records against maps, unions and optional fields, `case` type dispatch, `cast`, a generic function, and conditions on a type with `where` and `where!!`.
 
 ```bash
 lask eval config-summary
 lask eval describe 42 ; lask eval describe true ; lask eval describe hi
+lask eval percent 130        # 100: the result is proved to be a Percent
 ```
 
 The thing to take away: `a?: T` and `a: T | Null` answer different questions, and neither is ever inferred — each one is something you wrote.
@@ -46,7 +47,7 @@ lask eval compose-demo 3
 lask eval largest '[3, 1, 2]'
 ```
 
-The thing to take away: a keyword parameter must have a default and is bound only by name — and calling through a *function value* loses the parameter list entirely.
+The thing to take away: a keyword parameter is bound only by name, and is optional only when it has a default — and calling through a *function value* loses the parameter list entirely.
 
 ## 03-control-flow
 
@@ -87,7 +88,7 @@ lask eval report
 lask eval shell_users        # grep, checked against its schema
 ```
 
-The thing to take away: a command string swallows the rest of its line. `$ uname -s |> trim` hands `|> trim` to the shell and returns the empty string; the pipe belongs on the next line.
+The thing to take away: a command string swallows the rest of its line. `$ uname -s |> trim` is the error `E-TYPE-COMMAND-SYNTAX`, since `|>` would go to the shell; put the pipe on the next line, or brace the command, `${ uname -s } |> trim`.
 
 ## 06-concurrency
 
@@ -201,13 +202,14 @@ The thing to take away: every filesystem call names the environment it acts in, 
 
 ## 14-docs-and-cli
 
-**Pure.** Doc comments end to end — summary, description, `@param`, `@return`, `@example`, `@complete` in all four forms, `@hidden` — and what the CLI does with a signature.
+**Pure.** Doc comments end to end — summary, description, `@param`, `@return`, `@example`, `@complete` in all four forms, `@hidden` — and what the CLI does with a signature, a refined type (`Number where it >= 1`) included.
 
 ```bash
 lask run --help              # the listing, from the first line of each comment
 lask run publish --help      # one task, from the same comment
 lask eval publish --tag stable
 lask eval --output pretty-json matrix
+lask eval scale --replicas 0 # refused before it runs: 0 is not a Replicas
 ```
 
 The thing to take away: `-` maps to `_`, so `publish(--dry_run = false)` is `--dry-run` on the command line, and the comment above a task is the only place its help is written.

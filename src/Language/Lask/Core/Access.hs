@@ -28,6 +28,8 @@ module Language.Lask.Core.Access
     UseKind (..),
     UseSite (..),
     collectUseSites,
+    staticValue,
+    staticFailure,
     listedOptions,
     targetAccess,
     targetParametric,
@@ -40,6 +42,7 @@ module Language.Lask.Core.Access
     channelFlows,
     secretFindings,
     secretAdvisories,
+    withinAdvisories,
     programMarksSecrets,
 
     -- * Constraints
@@ -50,6 +53,8 @@ module Language.Lask.Core.Access
     Constraints,
     withinConstraints,
     coveringsOf,
+    boundsOf,
+    boundsTable,
     checkWithin,
     checkInvocation,
     checkCommandEnv,
@@ -57,7 +62,7 @@ module Language.Lask.Core.Access
 where
 
 import Control.Applicative ((<|>))
-import Control.Exception (SomeException, evaluate, throwIO, try)
+import Control.Exception (SomeException, evaluate, fromException, throwIO, try)
 import Control.Monad.State.Strict (State, evalState, gets, modify')
 import Data.List (groupBy, nub, sortOn)
 import qualified Data.Map.Lazy as LazyMap
@@ -71,6 +76,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Access
 import Language.Lask.Builtins.Impl (RtHooks (..))
+import Language.Lask.Runtime.Guard (Bound (..), noGuard)
 import Language.Lask.Builtins.Names (effectfulBuiltinNames)
 import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes)
 import Language.Lask.Core.AST
@@ -83,7 +89,7 @@ import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), buildSco
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
 import Language.Lask.Runtime.Image (Recipe (..))
-import Language.Lask.Runtime.Value (Value (..), ioFailure)
+import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure)
 import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Field (..), Type (..))
@@ -666,6 +672,8 @@ scalarResult core c = case coreF c of
   COr _ _ -> True
   CNot _ -> True
   CIsType _ _ -> True
+  CHolds _ _ -> True
+  CCheck a _ _ -> scalarResult core a
   CBin PAdd a b -> scalarResult core a || scalarResult core b
   CBin _ _ _ -> True
   CCast _ t -> scalar t
@@ -793,26 +801,43 @@ reachRaw core here seen binds c = case coreF c of
 -- evaluate it, with hooks that refuse anything else; one that fails,
 -- or takes more than 'staticSteps' steps, is not static.
 staticEval :: CoreProgram -> Map Text AVal -> Core -> Maybe SVal
-staticEval core binds c
+staticEval core binds c = case staticRun core binds c of
+  Just (Right v) -> fromValue v
+  _ -> Nothing
+
+-- | The failure a closed expression that can only compute ends in,
+-- when it ends in one (spec 10.11): Nothing when it is not static, or
+-- has a value.
+staticFailure :: CoreProgram -> Core -> Maybe LaskFailure
+staticFailure core c = case staticRun core Map.empty c of
+  Just (Left e) -> fromException e
+  _ -> Nothing
+
+-- | What evaluating an expression that can only compute comes to: its
+-- value or its failure, or Nothing when it is not static.
+staticRun :: CoreProgram -> Map Text AVal -> Core -> Maybe (Either SomeException Value)
+staticRun core binds c
   | not (computesOnly core c) = Nothing
   | otherwise = do
       scope <- traverse (\x -> knownValue =<< Map.lookup x binds) (Map.fromSet id locals)
       unsafePerformIO $ do
-        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv)
-        r <- try (evaluate . forceValue =<< evalCore ctx scope c)
-        pure $ case r of
-          Right v -> fromValue v
-          Left e -> const Nothing (e :: SomeException)
+        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
+        Just <$> try (evaluate . forceValue =<< evalCore ctx scope c)
   where
     -- The locals the expression reads that the walk has a value for;
     -- any other is bound inside it, by a lambda.
     locals = Set.fromList [x | CVar (LocalRef x) <- map coreF (c : coreDescendants c), Map.member x binds]
-    refuseCommand _ _ = pure (Left refusal)
-    refuseFile _ _ = pure (Left refusal)
-    refuseSession _ _ _ = throwIO refusal
+    refuseCommand _ _ _ = pure (Left refusal)
+    refuseFile _ _ _ = pure (Left refusal)
+    refuseSession _ _ _ _ = throwIO refusal
     refuseEnv _ = throwIO refusal
     refusal = ioFailure EIoEnvResolve "not evaluated statically"
     forceValue v = length (show (fromValue v)) `seq` v
+
+-- | The value of a closed expression that can only compute (spec
+-- 10.11), as 'staticEval' finds it: Nothing when it is not static.
+staticValue :: CoreProgram -> Core -> Maybe SVal
+staticValue core = staticEval core Map.empty
 
 -- | The steps an expression that only computes may take (spec 10.11).
 -- A bound in steps rather than in time, so that whether an expression
@@ -961,6 +986,24 @@ coveringsOf :: Constraints -> Key -> [Covering]
 coveringsOf cons (p, n) = case Map.lookup p cons of
   Nothing -> []
   Just (m, fs) -> filter (bounds . cvConstraint) (m <> Map.findWithDefault [] (T.takeWhile (/= '<') n) fs)
+
+-- | The terms of the constraints a declaration is checked against, as
+-- the run-time cross-check holds a use to them (spec 10.11).
+boundsOf :: Constraints -> Key -> [Bound]
+boundsOf cons key =
+  [ Bound (renderCovering cv) (covered cv) (cvConstraint cv)
+  | cv <- coveringsOf cons key
+  ]
+  where
+    covered cv = maybe ("the module " <> T.pack (cvModule cv)) (\f -> T.pack (cvModule cv) <> ": " <> f) (cvFunction cv)
+
+-- | 'boundsOf' for every declaration of a program, each read once,
+-- when the run first enters it; and a module's own for a key no
+-- declaration has, as @cmd@ asks for.
+boundsTable :: Constraints -> CoreProgram -> Key -> [Bound]
+boundsTable cons core = \key -> fromMaybe (boundsOf cons key) (LazyMap.lookup key table)
+  where
+    table = LazyMap.fromSet (boundsOf cons) (Map.keysSet (cpDecls core))
 
 -- | The constraints that cover a declaration as they are written
 -- (spec 11): the module's, then its own, each the conjuncts it is
@@ -1442,6 +1485,64 @@ secretAdvisories core
                ChOption k -> "in the run option '" <> k <> "', which is given to the engine client on a command line of the host; give it in 'env'"
                _ -> "in the command string, from which the programs the command runs are given it as arguments, which the host's process list shows; give it in 'env' to a program that reads the variable itself"
            )
+
+-- | The advisories of the access constraints themselves (spec 10.11,
+-- 14.2), decided by 'implies' without reading the program:
+--
+-- * @W-WITHIN-EMPTY@: the terms a declaration is checked against admit
+--   no use together, and none of them says so with @runs: false@.
+-- * @W-WITHIN-REDUNDANT@: a term another term of the same check implies,
+--   which adds nothing; of two that imply each other, the later.
+withinAdvisories :: Constraints -> [Advisory]
+withinAdvisories cons = sortOn advSpan (concatMap ofModule (Map.elems cons))
+  where
+    ofModule (m, fs) =
+      let mod' = live m
+       in checked mod' [] <> concat [checked mod' own | f <- Map.elems fs, let own = live f, not (null own)]
+
+    live = filter (bounds . cvConstraint)
+
+    -- The module's terms with a function's, or the module's alone; what
+    -- is reported is placed in the terms that are the function's.
+    checked mod' own =
+      let terms = groupTerms (mod' <> own)
+          ownTerms = if null own then terms else groupTerms own
+          whole = map cvConstraint (mod' <> own)
+          emptyHere =
+            admitsNothing whole
+              && not (any ((== Just []) . conRuns) whole)
+              && (null own || not (admitsNothing (map cvConstraint mod')))
+       in [ Advisory WWithinEmpty (cvSpan first) ("no use fits " <> renderBound (mod' <> own) <> " at once, so what they cover can run no command; write runs: false if that is what is meant")
+          | emptyHere,
+            first : _ <- [own <> mod']
+          ]
+            <> [ Advisory WWithinRedundant (cvSpan t) (term t <> " adds nothing: " <> term o <> placeOf o <> " implies it")
+               | not (admitsNothing whole),
+                 (i, (t, ts)) <- zip [0 :: Int ..] terms,
+                 (t, ts) `elem` ownTerms,
+                 Just (o, _) <- [firstImplying i (t, ts) terms]
+               ]
+
+    -- The terms as written: the conjuncts read from one name, or one
+    -- pair of braces, are one term, placed where it is written.
+    groupTerms cvs = [(cv, [c | c <- cvs, cvSpan c == cvSpan cv]) | (n, cv) <- zip [0 :: Int ..] cvs, cvSpan cv `notElem` map cvSpan (take n cvs)]
+
+    implied ts os = all (\t -> any (\o -> implies (cvConstraint o) (cvConstraint t)) os) ts
+
+    -- Another term that implies this one: an earlier one, or a later one
+    -- this one does not imply in turn.
+    firstImplying i (_, ts) terms =
+      case [ (o, os)
+           | (j, (o, os)) <- zip [0 :: Int ..] terms,
+             j /= i,
+             implied ts os,
+             j < i || not (implied os ts)
+           ] of
+        x : _ -> Just x
+        [] -> Nothing
+
+    term cv = maybe ("within " <> T.drop (T.length "within ") (renderConstraint (cvConstraint cv))) ("within " <>) (cvName cv)
+    placeOf o = maybe " of the module" (\f -> " of '" <> f <> "'") (cvFunction o)
 
 -- | What each entry of a table or record can be: those of a literal,
 -- or of a static value.

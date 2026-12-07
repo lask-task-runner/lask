@@ -34,10 +34,11 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Doc (DocComment (..))
-import Language.Lask.Elaborate (CoreDecl (..), StaticParams (..))
+import Language.Lask.Core.AST (Core (..), CoreF (..), Lam (..), ParamCheck (..), renderAliasedType, renderRefinedType)
+import Language.Lask.Elaborate (CoreDecl (..), StaticParams (..), declContract)
 import Language.Lask.Span (Position (..), Span (..), spanText)
 import qualified Language.Lask.Syntax.AST as AST
-import Language.Lask.Types (Type (..), renderBound, renderType, varDisplay)
+import Language.Lask.Types (Type (..), renderBound, varDisplay)
 import Language.Lask.Utils (cliPath, snakeToKebab)
 
 data ParamKind = ParamPositional | ParamVariadic | ParamKeyword
@@ -49,6 +50,9 @@ data ParamHelp = ParamHelp
     -- | 'Nothing' when the module did not type check far enough to
     -- determine it; rendered as @?@.
     phType :: Maybe Text,
+    -- | The type as the usage line shows it: a refined type (spec 4.7)
+    -- without its predicates.
+    phUsageType :: Maybe Text,
     phDefault :: Maybe Text,
     -- | A keyword parameter without a default, which a call has to
     -- give (spec 7.5).
@@ -134,11 +138,21 @@ buildFunctionHelp path src decl mCore doc envs =
       Just (TyFun _ _) -> True
       _ -> False
 
+    -- A refined type is shown with its predicates as written (spec
+    -- 4.7).
+    lamOf = case coreF . cdCore <$> mCore of
+      Just (CLam lam) -> Just lam
+      _ -> Nothing
+    paramContract n = lamOf >>= \lam -> lookup n [(pcName pc, pcContract pc) | pc <- lamChecks lam]
+    resultContract = case coreF . lamBody <$> lamOf of
+      Just (CCheck _ k _) -> Just k
+      _ -> Nothing
+
     returnType = case cdType <$> mCore of
-      Just (TyFun _ r) -> Just (renderType r)
+      Just (TyFun _ r) -> Just (renderRefinedType r resultContract)
       -- A plain value binding is callable with no arguments
       -- (spec 11.2), so its own type is what the call returns.
-      Just t | null (declParams decl) -> Just (renderType t)
+      Just t | null (declParams decl) -> Just (renderRefinedType t (declContract =<< mCore))
       Just _ -> Nothing
       -- A declaration that did not elaborate still shows the type it
       -- was annotated with (spec 11.6: only a type that cannot be
@@ -150,14 +164,15 @@ buildFunctionHelp path src decl mCore doc envs =
 
     paramHelp p = case AST.paramF p of
       AST.PPositional n sec ann ->
-        ParamHelp n ParamPositional (typeOf spPositional n ann) Nothing False False (isSecret sec) (docOf n)
+        ParamHelp n ParamPositional (typeOf spPositional n ann) (plainTypeOf spPositional n ann) Nothing False False (isSecret sec) (docOf n)
       AST.PVariadic n ann ->
-        ParamHelp n ParamVariadic (variadicType ann) Nothing False False False (docOf n)
+        ParamHelp n ParamVariadic (variadicType n ann) (variadicType n ann) Nothing False False False (docOf n)
       AST.PKeyword n sec ann dflt ->
         ParamHelp
           n
           ParamKeyword
           (typeOf spKeywords n ann)
+          (plainTypeOf spKeywords n ann)
           (defaultOf sec =<< dflt)
           (null dflt)
           (isFlag n ann)
@@ -172,13 +187,21 @@ buildFunctionHelp path src decl mCore doc envs =
     -- The elaborated type, or the annotation as written when the
     -- declaration did not elaborate.
     typeOf field n ann = case params of
-      Just sp -> renderType <$> lookup n (field sp)
+      Just sp -> (`renderRefinedType` paramContract n) <$> lookup n (field sp)
       Nothing -> AST.renderSType <$> ann
 
-    variadicType ann = case params of
+    plainTypeOf field n ann = case params of
+      Just sp -> (`renderAliasedType` paramContract n) <$> lookup n (field sp)
+      Nothing -> AST.renderSType . unrefined <$> ann
+
+    unrefined t = case AST.stypeF t of
+      AST.SRefined _ b _ -> b
+      _ -> t
+
+    variadicType n ann = case params of
       Just sp -> do
         (_, elemTy) <- spVariadic sp
-        pure (renderType (TyArray elemTy))
+        pure (renderRefinedType (TyArray elemTy) (paramContract n))
       Nothing -> AST.renderSType <$> ann
 
     -- Shown as written, never evaluated (spec 11.6); a secret binding
@@ -276,7 +299,7 @@ renderHelpText subcommand fh =
 
     keywordUsage p
       | phFlag p = "--" <> cliName p
-      | otherwise = "--" <> cliName p <> " <" <> typeText p <> ">"
+      | otherwise = "--" <> cliName p <> " <" <> fromMaybe "?" (phUsageType p) <> ">"
 
     cliName = snakeToKebab . phName
 

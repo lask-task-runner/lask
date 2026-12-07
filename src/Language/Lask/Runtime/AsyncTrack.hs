@@ -76,7 +76,7 @@ newAsyncTracker = do
 -- @async e@ builds is named after the position of the @async@ (13.2).
 siteOf :: Value -> AsyncSite
 siteOf v = case v of
-  VClosure (Closure lam _) ->
+  VClosure (Closure lam _ _) ->
     AsyncSite (lamModule lam) (anonymousAt (lamName lam)) (lamName lam)
   VBuiltin n -> AsyncSite "" Nothing n
   _ -> AsyncSite "" Nothing "<async>"

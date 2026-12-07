@@ -1,0 +1,144 @@
+// Each crossing into a refined type is put to the prover (spec 4.7):
+// one it proves is not reported, and one it does not is advised on.
+type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
+type Pos = Number where it > 0
+type Name = String where length(it) > 0 && length(it) <= 8
+type Tier = String where contains_array(["dev", "prod"], it)
+
+serve(port: Port): String = "on #{port}"
+named(name: Name): String = name
+tiered(tier: Tier): String = tier
+positive(): Pos = 1
+
+// Literals, and what arithmetic computes of them.
+literal(): String = serve(8000 + 80)
+// A condition that leads to the crossing.
+guarded(n: Number): String = n >= 1 && n <= 100 && floor(n) == n ? serve(n) : "no"
+in_if(n: Number): String = if (n > 0 && n < 10 && floor(n) == n) { serve(n * 2) } else { "no" }
+// The contract of a parameter in scope.
+from_param(p: Pos): String = serve(floor(p) + 1 <= 65535 ? floor(p) + 1 : 1)
+// The contract of the result of a function called.
+from_result(): Pos = positive() + 1
+// Built-ins the prover computes.
+clamped(n: Number): String = serve(clamp(floor(n), 1, 65535))
+bounded(n: Number): String = serve(max(1, min(floor(n), 65535)))
+absolute(n: Number): Pos = abs(n) + 1
+// A binding checked before the crossing, and what its block evaluated.
+in_block(n: Number): String = do {
+  m: Pos = n // expect: E-TYPE-REFINEMENT-UNPROVEN
+  serve(min(floor(m) + 1, 65535))
+}
+// Strings.
+short(s: String): String = length(s) > 0 && length(s) <= 8 ? named(s) : "?"
+prefixed(s: Name): String = named(s)
+// Interpolated strings: their parts joined, a whole number as its digits.
+joined(s: String): String = length(s) <= 7 ? named("x#{s}") : "?"
+digit(n: Number): String = n >= 0 && n < 10 && floor(n) == n ? named("v#{n}") : "?"
+flag(on: Bool): String = named("#{on}")
+// A literal array, and the same contract checked before.
+ports: Array<Port> = [80, 443]
+again(ps: Array<Port>): Array<Port> = ps
+// Membership of a literal array.
+tier(s: String): String = s == "dev" || s == "prod" ? tiered(s) : "none"
+// A keyword parameter left to its default.
+deploy(--port: Port = 8080): String = serve(port)
+defaulted(): String = deploy()
+// A cast is checked when it runs, and is not put to the prover.
+casted(v: Any): Port = cast(v)
+
+// A branch that fails: what follows is reached only when it is not taken.
+failed(n: Number): String = do {
+  if (n < 1 || n > 100 || floor(n) != n) { fail(error(1, "bad")) }
+  serve(n)
+}
+// Elements of an array of ports, however they are taken out.
+each_port(ps: Array<Port>): Array<String> = map(ps, \(p) -> serve(p))
+for_port(ps: Array<Port>): Array<String> = for (p: ps) { serve(p) }
+first_port(ps: Array<Port>): String = size(ps) > 0 ? serve(ps[0]) : "none"
+first_top(): String = serve(ports[0])
+// A whole number's digits, against a pattern of the whole line.
+type Digits = String where regex_test(it, "^[0-9]+$")
+digits(d: Digits): String = d
+version(a: Number): String = a >= 0 && floor(a) == a ? digits("#{a}") : "?"
+// The fields of a record, and a value a refined case head narrows.
+type Svc = Record<name: String, port: Port>
+field(s: Svc): String = serve(s.port)
+rebuilt(s: Svc): Svc = {name: s.name, port: s.port}
+narrowed(v: Number | String): String = case (v) {
+  Port -> serve(v)
+  else -> "?"
+}
+// Whole numbers stay whole under + - and *.
+type Whole = Number where floor(it) == it
+sum(x: Whole, y: Whole): Whole = x + y - 3 * y
+square(x: Whole, y: Whole): Whole = x * x * y - length("ab") * x
+square_port(x: Number): String = x >= 1 && x <= 200 && floor(x) == x ? serve(x * x) : "no"
+// Not proven: each part of a literal is named on its own.
+next(p: Port): Array<Port> = [p, p + 1] // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: a half of a whole number.
+half_whole(x: Whole): Whole = x * 0.5 // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: nothing is known of n.
+unknown(n: Number): String = serve(n) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: the guard leaves out fractions.
+fraction(n: Number): String = n >= 1 && n <= 100 ? serve(n) : "no" // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: what a built-in outside the prover's gives.
+opaque(s: String): String = serve(to_number(s)) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: the result can be 0.
+twice(x: Pos): Pos = x * 2 - 1 // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: a quotient is known only not to divide by zero.
+halved(x: Pos): Pos = x / 2 // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: s can be too long.
+long_joined(s: String): String = named("x#{s}") // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: the text of a fraction is not known.
+fraction_text(n: Number): String = n > 0 && n < 1 ? named("#{n}") : "?" // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: a negative number has a sign.
+signed(a: Number): String = floor(a) == a ? digits("#{a}") : "?" // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: the elements of an array of numbers are not ports.
+each_number(xs: Array<Number>): Array<String> = map(xs, \(p) -> serve(p)) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: strings are not ordered.
+ordered(s: String): String = s > "" ? named(s) : "?" // expect: E-TYPE-REFINEMENT-UNPROVEN
+// is_integer is is_int, and mod is the remainder (15.2): of a positive
+// divisor in [0, divisor), whole of whole numbers.
+type WholeInt = Number where is_integer(it)
+type OneDigit = Number where it >= 0 && it <= 9 && is_integer(it)
+type EvenNumber = Number where mod(it, 2) == 0
+product_whole(x: WholeInt, y: WholeInt): WholeInt = x * y + 1
+whole_port(x: WholeInt): Port = x >= 1 && x <= 65535 ? x : 1
+digit_of(n: WholeInt): OneDigit = mod(n, 10)
+bucket_of(n: WholeInt, k: WholeInt): WholeInt = k > 0 ? mod(n, k) : 0
+below_of(n: Number, k: Number): Number where it < k = k > 0 ? mod(n, k) : k - 1
+doubled(n: WholeInt): EvenNumber = n * 2
+// Parity: odd and odd make even, and of two whole numbers in a row
+// one is even.
+type OddNumber = Number where is_integer(it) && mod(it, 2) == 1
+odd_sum(a: OddNumber, b: OddNumber): EvenNumber = a + b
+even_next(n: WholeInt): OddNumber = mod(n, 2) == 0 ? n + 1 : n
+consecutive(n: WholeInt): EvenNumber = n * (n + 1)
+// Parity of products, which is asked of whole numbers alone (4.7).
+even_product(a: WholeInt, b: WholeInt): EvenNumber = mod(a, 2) == 0 ? a * b : b * 2
+odd_product(a: OddNumber, b: OddNumber): OddNumber = a * b
+square_parity(n: WholeInt): Number where mod(it, 2) == mod(n, 2) = n * n
+// Not proven: an odd number times a whole number can be even.
+odd_times(a: OddNumber, b: WholeInt): OddNumber = a * b // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven: the remainder of a fraction is a fraction.
+last_digit_of(n: Number): OneDigit = mod(n, 10) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Arrays built by iteration: each element is what the body gives for
+// an element, and the length is the one iterated (4.7).
+type PosList = Array<Pos> where size(it) > 0
+first_pos(xs: PosList): Pos = xs[0]
+doubled_all(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x * 2)
+incremented(xs: PosList): PosList = for (x: xs) { x + 1 }
+positives(xs: Array<Number>): Array<Pos> = filter(xs, \(x) -> x > 0)
+sorted_pos(xs: Array<Pos>): Array<Pos> = sort_by(xs, \(x) -> x)
+pos_of(m: Map<Pos>, k: String): Pos = m[k]
+// Not proven: an element less 1 may be 0.
+decremented(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x - 1) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Not proven, not refuted: an empty array breaks no contract of its elements.
+negated_all(xs: Array<Number>): Array<Pos> = map(xs, \(x) -> -1) // expect: E-TYPE-REFINEMENT-UNPROVEN
+// A predicate on a field of a record: what a record literal gives the
+// field is known, as is a field of a refined record.
+type FileEntry = Record<kind: String, "path": String> where it.kind == "file" && length(it["path"]) > 0
+file_entry(p: String): FileEntry = length(p) > 0 ? {kind: "file", path: p} : {kind: "file", path: "."}
+entry_kind(e: FileEntry): String where it == "file" = e.kind
+// Not proven: the kind is the caller's.
+any_entry(k: String): FileEntry = {kind: k, path: "."} // expect: E-TYPE-REFINEMENT-UNPROVEN

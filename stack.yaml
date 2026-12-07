@@ -57,9 +57,10 @@ packages:
 # arch: i386
 # arch: x86_64
 #
-# Extra directories used by Stack for building
-# extra-include-dirs: [/path/to/dir]
-# extra-lib-dirs: [/path/to/dir]
+# Extra directories used by Stack for building: where tools/z3/build.sh
+# builds the static Z3 lask links (doc/development.md). A relative path
+# is read from this file's directory.
+extra-lib-dirs: [.z3/lib]
 #
 # Allow a newer minor version of GHC than the snapshot specifies
 # compiler-check: newer-minor

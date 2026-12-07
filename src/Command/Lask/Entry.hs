@@ -22,7 +22,7 @@ import Command.Lask.Options
 import Data.Functor.Const (Const (..))
 import Data.Monoid (First (..))
 import System.Directory (doesFileExist)
-import Control.Exception (IOException, SomeException, fromException, toException, try)
+import Control.Exception (IOException, SomeException, catch, fromException, toException, try)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
@@ -40,12 +40,14 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import Data.Version (showVersion)
 import qualified Language.LSP.Lask as LSP
-import Language.Lask (Compiled (..), Partial (..), compileFile, compileFilePartial)
+import Language.Lask (Compiled (..), Partial (..), compileFile, compileFilePartial, compileFileUnconstrained)
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
 import Language.Lask.Module.Resolve (entryPublicValues, internalDeclaredIn)
 import Language.Lask.Diagnostic (Advisory (..))
 import Language.Lask.Doc (DocComment, docBlockAbove, emptyDoc, parseDoc)
-import Language.Lask.Core.Access (SVal (..), checkCommandEnv, checkInvocation, withinConstraints)
+import Language.Lask.Core.Access (SVal (..), boundsOf, boundsTable, checkCommandEnv, checkInvocation, withinConstraints)
+import Language.Lask.Core.Refine (cliRefinementErrors)
+import Language.Lask.Runtime.Guard (WithinMissed (..), guardWith, noGuard)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate, specName)
 import Language.Lask.ErrorCode
 import Language.Lask.Lexer (lexTokensWithComments)
@@ -176,7 +178,8 @@ cmdRunEval printResult runOpts
       cmdHelp (if printResult then "eval" else "run") runOpts
 cmdRunEval printResult runOpts = do
   let opts = runCommon runOpts
-  compiled <- compileOrExit opts
+  skipStatic <- skipStaticWithin
+  compiled <- if skipStatic then compileUnconstrainedOrExit opts else compileOrExit opts
   let core = compiledCore compiled
       baseDir = cpBaseDir core
 
@@ -229,6 +232,12 @@ cmdRunEval printResult runOpts = do
       let key' = (fst key0, specName (snd key0) inst)
        in maybe (usageError opts ("'" <> fnName <> "' has no specialization at " <> T.intercalate ", " (map (renderType . snd) inst))) (pure . (,) key') (Map.lookup key' (cpDecls core))
 
+  -- An argument that breaks the refinement of its parameter is a
+  -- usage error, found before anything runs (spec 4.7, 11.2).
+  let givenArgs = zip (maybe [] (map fst . spPositional) (cdParams cd)) posVals <> kwVals
+  case cliRefinementErrors core cd givenArgs of
+    [] -> pure ()
+    e : _ -> usageError opts e
   -- A declared program its image lacks fails every command that runs
   -- it, so nothing is run (spec ch. 5).
   images <- lockedImages core
@@ -244,7 +253,7 @@ cmdRunEval printResult runOpts = do
   let positionalNames = maybe [] (map fst . spPositional) (cdParams cd)
       given = [(n, sv) | (n, v) <- zip positionalNames posVals <> kwVals, Just sv <- [staticOf v]]
       cons = snd (withinConstraints (compiledProgram compiled))
-  case checkInvocation cons core key given of
+  case if skipStatic then [] else checkInvocation cons core key given of
     [] -> pure ()
     ds -> do
       TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
@@ -290,18 +299,20 @@ cmdRunEval printResult runOpts = do
         logIn = obExecLog ob logSink
     tracker <- newAsyncTracker
     secrets <- newSecretResolver
-    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar secrets))
+    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar secrets) noGuard)
     let sink
           | optLogJson opts = writeErr . encodeEvent
           | otherwise = noSink
-        ctx = ctx0 {rtTraceId = traceId, rtEmit = obEvents ob sink, rtSpan = Just (obRootSpan ob), rtRunnerIn = Just runnerIn, rtLogIn = Just logIn}
+        ctx = ctx0 {rtTraceId = traceId, rtEmit = obEvents ob sink, rtSpan = Just (obRootSpan ob), rtRunnerIn = Just runnerIn, rtLogIn = Just logIn, rtBounds = boundsTable cons core}
     -- A signal abandons the evaluation as a timeout abandons its body:
     -- its commands are stopped and its finally blocks run, and the
     -- computations it started are cancelled with it (spec 11.12). They
     -- all belong to one scope opened here, which is what is cancelled.
     stopped <- withGracefulShutdown . withScope $ \root -> do
       outcome <- try $ do
-        result <- try $ do
+        -- A use the run-time cross-check refuses ends the run, whatever
+        -- would have caught a failure (spec 10.11).
+        result <- (`catch` \(WithinMissed lf) -> pure (Left lf)) . try $ do
           fv <- topValue ctx key
           case fv of
             VClosure _ -> applyValue ctx fv posVals kwVals
@@ -347,6 +358,23 @@ cmdRunEval printResult runOpts = do
           _ -> TIO.putStrLn (encodeResult (outputFormat OutputJson (runCommon runOpts)) v)
         exitSuccess
 
+-- | Whether the access constraints are left to the run-time
+-- cross-check alone (spec 10.11): set only by the tests of that check,
+-- which have no program static verification lets through to break it.
+skipStaticWithin :: IO Bool
+skipStaticWithin = (== Just "1") <$> lookupEnv "LASK_TEST_SKIP_STATIC_WITHIN"
+
+-- | 'compileOrExit' without the static check of the access
+-- constraints, for 'skipStaticWithin'.
+compileUnconstrainedOrExit :: CommonOpts -> IO Compiled
+compileUnconstrainedOrExit opts = do
+  r <- compileFileUnconstrained (optModule opts)
+  case r of
+    Right compiled -> pure compiled
+    Left ds -> do
+      TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
+      exitWith (ExitFailure 1)
+
 -- | A value the command line gave, as the static reading of 10.11
 -- holds it.
 staticOf :: Value -> Maybe SVal
@@ -372,6 +400,8 @@ maskOutcome outcome = pure outcome
 unawaitedFailure :: SomeException -> LaskFailure
 unawaitedFailure ex = case fromException ex of
   Just lf -> lf
+  Nothing
+    | Just (WithinMissed lf) <- fromException ex -> lf
   Nothing -> LaskFailure Nothing (errorValue 1 (T.pack (show ex))) [] Nothing
 
 -- | The advisory @W-ASYNC-UNAWAITED@ (spec 6.3, 14.2) for one
@@ -771,7 +801,8 @@ cmdCmd cmdOpts
                   Span (Position f _ _) _ -> f
                   NoSpan -> cpEntry core
                 cons = snd (withinConstraints (compiledProgram compiled))
-            case checkCommandEnv cons core declaring name envCore of
+            skipStatic <- skipStaticWithin
+            case if skipStatic then [] else checkCommandEnv cons core declaring name envCore of
               [] -> pure ()
               ds -> do
                 TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
@@ -793,7 +824,11 @@ cmdCmd cmdOpts
                       if optLogJson opts then jsonCommandLog traceId writeErr else textCommandLog writeErr
               pins <- loadPins core
               backend <- resolveBackend
-              r <- runDeclaredCommand backend pins (cpBaseDir core) sink (optLogJson opts) envValue name (cmdArgs cmdOpts)
+              -- What the word runs is held to the module constraint at
+              -- run time as well (spec 10.11).
+              let guard = guardWith (boundsOf cons (declaring, "")) (Just ("command \"" <> name <> "\"")) noGuard
+              r <- runDeclaredCommand backend pins (cpBaseDir core) sink (optLogJson opts) guard envValue name (cmdArgs cmdOpts)
+                `catch` \(WithinMissed lf) -> pure (Left lf)
               case r of
                 -- Failures before the program starts keep the existing
                 -- classification (spec 11.8); the program's own exit code

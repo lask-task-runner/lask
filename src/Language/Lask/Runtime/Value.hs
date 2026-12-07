@@ -16,8 +16,11 @@ module Language.Lask.Runtime.Value
     valueEq,
     stringify,
     formatNumber,
+    quoteString,
     arithResult,
     divNumber,
+    doubleQuotient,
+    remainder,
     errorValue,
     runtimeFailure,
     ioFailure,
@@ -39,6 +42,7 @@ import Language.Lask.Core.AST (Lam)
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Span (Span (..))
+import Numeric (showHex)
 
 data Value
   = VNumber !Scientific
@@ -64,7 +68,10 @@ instance Eq Value where
 
 data Closure = Closure
   { cloLam :: Lam,
-    cloScope :: Scope
+    cloScope :: Scope,
+    -- | The top-level declaration whose code wrote the lambda, whose
+    -- access constraints cover what it runs (spec 10.11).
+    cloOwner :: Maybe (FilePath, Text)
   }
   deriving (Show)
 
@@ -129,6 +136,31 @@ valueEq a b = case (a, b) of
       Map.keysSet xs == Map.keysSet ys
         && and (Map.elems (Map.intersectionWith valueEq xs ys))
 
+-- | A string as an interpreted string literal of the program writes it
+-- (spec 3): quotes and backslashes escaped, the escapes the language
+-- has for a newline, a return and a tab, @\\u{...}@ for any other
+-- control character, and a @#@ before a @{@ escaped, so that it does
+-- not read as an interpolation.
+--
+-- >>> quoteString "a\"b\\c\n日\0#{x}"
+-- "\"a\\\"b\\\\c\\n\26085\\u{0}\\u{23}{x}\""
+quoteString :: Text -> Text
+quoteString s = "\"" <> T.concat (go (T.unpack s)) <> "\""
+  where
+    go cs = case cs of
+      [] -> []
+      '#' : rest@('{' : _) -> "\\u{23}" : go rest
+      c : rest -> one c : go rest
+    one c = case c of
+      '"' -> "\\\""
+      '\\' -> "\\\\"
+      '\n' -> "\\n"
+      '\r' -> "\\r"
+      '\t' -> "\\t"
+      _
+        | c < ' ' || c == '\DEL' -> "\\u{" <> T.pack (showHex (fromEnum c) "") <> "}"
+        | otherwise -> T.singleton c
+
 -- | Canonical number formatting: integers without a fraction part.
 formatNumber :: Scientific -> Text
 formatNumber n
@@ -148,9 +180,20 @@ outOfRange what = runtimeFailure ERuntimeValue ("the result of " <> what <> " is
 -- end (@1 / 3@), so it is that of the two doubles, to the shortest
 -- decimal that reads back as the same double.
 divNumber :: Text -> Scientific -> Scientific -> IO Scientific
-divNumber what a b
-  | isInfinite q = throwIO (outOfRange what)
-  | otherwise = pure (fromFloatDigits q)
+divNumber what a b = maybe (throwIO (outOfRange what)) pure (doubleQuotient a b)
+
+-- | @mod(a, b)@ for a nonzero @b@ (spec 15.2): @a - b * floor(a / b)@
+-- of the numbers themselves, exactly.
+remainder :: Scientific -> Scientific -> Scientific
+remainder a b = a - b * fromInteger (floor (toRational a / toRational b))
+
+-- | The quotient @/@ gives of a nonzero divisor, or Nothing when it is
+-- beyond the range of Number; the prover takes a quotient to be it
+-- where it shows a counterexample.
+doubleQuotient :: Scientific -> Scientific -> Maybe Scientific
+doubleQuotient a b
+  | isInfinite q = Nothing
+  | otherwise = Just (fromFloatDigits q)
   where
     q = toRealFloat a / toRealFloat b :: Double
 

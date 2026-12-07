@@ -93,15 +93,25 @@ matrix(): Array<Record<name: String, image: String>> = [
   { name: "web", image: "node:24.22.1-alpine3.24" }
 ]
 
+// A whole number of replicas, at least one.
+//
+// `where` puts a condition on a type, with `it` for the value. It is
+// still a Number to the type checker; the condition is checked as the
+// value comes in, so a task never starts with a value that breaks it.
+// Inside the program, `lask check` must prove every value that enters
+// it; `where!!` instead assumes the condition, and is only checked.
+type Replicas = Number where it >= 1 && floor(it) == it
+
 // Scale the service, to show how arguments are decoded.
 //
 // An argument's type decides how the CLI reads it: `--arg-decode auto`,
 // the default, reads `42` as a Number and `true` as a Bool where the
 // parameter asks for one, and leaves text alone where it asks for a
-// String.
+// String. A refined type is checked too, before anything runs:
+// `--replicas 0` is a usage error, and `--help` prints the condition.
 //
 // @example lask eval scale --replicas 4
-scale(--replicas: Number = 1, --labels: Array<String> = []): String =
+scale(--replicas: Replicas = 1, --labels: Array<String> = []): String =
   "#{replicas} replicas, labels: #{join(labels, ",")}"
 
 // Kept out of listings, still reachable by name.

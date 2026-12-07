@@ -1,0 +1,3 @@
+// A refinement is the outermost type of an annotation; a refined part
+// is written through an alias (4.7).
+xs: Array<Number where it > 0> = [] // expect: E-SYNTAX-UNEXPECTED-TOKEN

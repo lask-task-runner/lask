@@ -20,7 +20,7 @@ The excerpt below comes from [example/01-projects/02-webapp-on-aws](example/01-p
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="doc/assets/example-dark.svg">
-    <img alt="An excerpt of the example's main.lask: Python, Node, Terraform and AWS commands declared on pinned images from an imported tools module, access declarations that name what tasks may reach, a module-wide within that keeps every command off the host, a one-line unit-test task, a test task kept free of secrets, and a deploy task that within limits to the two AWS keys" src="doc/assets/example-light.svg" width="676">
+    <img alt="An excerpt of the example's main.lask: Python, Node, Terraform and AWS commands declared on pinned images from an imported tools module, access declarations that name what tasks may reach, a module-wide within that keeps every command off the host, a test task kept free of secrets, a deploy task that within limits to the two AWS keys, and an Email type that the browser test's address must match before the browser starts" src="doc/assets/example-light.svg" width="676">
   </picture>
 </div>
 
@@ -29,7 +29,7 @@ The excerpt below comes from [example/01-projects/02-webapp-on-aws](example/01-p
 ## Why Lask
 
 - **Tasks are functions**: tasks take typed arguments, call each other, and handle errors and concurrency in the language, and each one is a command with its own `--help`.
-- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type.
+- **Checked before it runs**: `lask check` verifies the whole file, from names and types to where each command runs, before anything runs, and your editor shows the same errors as you type. A type can carry a condition, as `Email` does in the excerpt above: `lask check` proves that the values the file computes meet it, and a value from outside, an argument or a variable of the environment, is checked against it before the task starts.
 - **Nothing else to install**: a project is one `main.lask`, and every command runs in a container image pinned by digest, so Lask and a container engine are all a laptop or a CI runner needs, and both run the same thing.
 - **Bounds you can check**: nothing runs on the host unless the file says so, and `within` states what a task may reach, from files and the network to secrets; `lask check` refuses any command that could reach more, in a library too.
 - **See what ran**: every command is logged, secrets masked; `--summary` ends a run with what ran and how it ended, and its trace and logs go to any OpenTelemetry backend, or to Grafana on your machine with `lask otel serve`.

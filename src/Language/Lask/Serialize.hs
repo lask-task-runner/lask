@@ -47,7 +47,7 @@ valueToJson v = case v of
   VArray xs -> A.Array (V.map valueToJson xs)
   VMap m -> A.Object (KM.fromList [(AK.fromText k, valueToJson x) | (k, x) <- Map.toList m])
   VRecord m -> A.Object (KM.fromList [(AK.fromText k, valueToJson x) | (k, x) <- Map.toList m])
-  VClosure (Closure lam _) -> functionRefJson lam
+  VClosure (Closure lam _ _) -> functionRefJson lam
   VBuiltin name ->
     A.object
       [ ("$type", A.String "FunctionRef"),

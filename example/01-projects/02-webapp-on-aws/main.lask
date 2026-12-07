@@ -58,6 +58,12 @@ test() within NoSecrets = do {
   test_web()
 }
 
+// The address of a sign-in user. One that is not an address, from the
+// command line or from E2E_EMAIL, stops the task before it starts:
+// before any AWS call, or before the browser starts and fails to sign
+// in.
+type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
+
 // Browser end-to-end test against the deployed site (e2e/): opens the
 // site, signs in through the real Cognito Hosted UI, and walks through
 // creating, listing, and deleting an order.
@@ -68,7 +74,7 @@ test() within NoSecrets = do {
 // @param email     The user to sign in as.
 // @param password  That user's password; `!!` masks it in logs.
 test_e2e(
-  --email: String = get_env("E2E_EMAIL"),
+  --email: Email = get_env("E2E_EMAIL"),
   --password!!: String = get_env("E2E_PASSWORD")
 ) = do {
   website = tf_output().website_url
@@ -170,7 +176,7 @@ deploy() within { secrets: [aws_access_key_id, aws_secret_access_key] } = do {
 // Creates a Cognito sign-in user with a permanent password (self sign-up
 // is disabled, so this is the only way to add one).
 create_user(
-  email: String,
+  email: Email,
   password!!: String
 ) = do {
   pool = tf_output().user_pool_id

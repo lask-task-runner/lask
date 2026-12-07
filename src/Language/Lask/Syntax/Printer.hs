@@ -46,6 +46,7 @@ import Language.Lask.Span (Position (Position), Span (..))
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.Parser (parseModule)
 import Language.Lask.Syntax.TokenStream (renderToken)
+import Language.Lask.Types (Refinement (..), refinementKeyword)
 
 data FormatError
   = -- | The source does not parse, and is left as it is.
@@ -575,6 +576,17 @@ typeParams tps = do
 -- | A type on one line, or as written when the source spreads it over
 -- several or puts a comment in it.
 ty :: SType -> P Doc
+-- A refinement (spec 4.7): its type, and its predicate as an
+-- expression is printed, with the line broken before and after the
+-- @where@ where the source breaks it, as around a binary operator.
+ty (SType _ (SRefined r t e)) = do
+  dt <- ty t
+  -- The @where@, before the @!!@ of an assumed refinement.
+  keywordEnd <- lastTokStart (startOf (exprSpan e))
+  whereStart <- case r of
+    Proved -> pure keywordEnd
+    Assumed -> lastTokStart keywordEnd
+  infixJoin False dt (refinementKeyword r) whereStart e
 ty t = do
   let a = startOf (stypeSpan t)
       b = endOf (stypeSpan t)
@@ -606,6 +618,9 @@ tyText (SType _ f) = case f of
       pure (k <> (if opt then "?" else "") <> ": " <> tt)
     pure ("Record<" <> T.intercalate ", " xs <> ">")
   SUnion ts -> T.intercalate " | " <$> mapM tyText ts
+  -- Only the outermost type of an annotation is refined, which 'ty'
+  -- prints; anywhere else it is kept as written.
+  SRefined _ t e -> srcText (startOf (stypeSpan t)) (endOf (exprSpan e))
   where
     generic n ts = (\xs -> n <> "<" <> T.intercalate ", " xs <> ">") <$> mapM tyText ts
 

@@ -1,0 +1,6 @@
+// A word that selects nothing beside one that selects an environment
+// runs there; one close to a declared word is an advisory (10.9).
+command { "python", "pip" } on #python:3.12.14-alpine3.24
+f() = $ pyhton -m venv .venv && pip install -r requirements.txt // expect: W-COMMAND-MISSPELT
+// A word close to no declared word is neutral.
+g() = $ cd app && python -m unittest

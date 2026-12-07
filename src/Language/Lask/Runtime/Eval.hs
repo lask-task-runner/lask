@@ -11,6 +11,7 @@ module Language.Lask.Runtime.Eval
     topValue,
     castValue,
     castValueEither,
+    indefiniteArticle,
     CastMismatch (..),
     renderCastMismatch,
   )
@@ -19,24 +20,30 @@ where
 import Control.Concurrent.Async (waitCatch)
 import Control.Exception (Exception, catch, throwIO)
 import Control.Monad (foldM, when)
+import Data.Char (isLower, isUpper, toLower)
 import Data.Time.Clock (getCurrentTime)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
+import Data.Maybe (isNothing)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import qualified Data.Aeson as A
+import qualified Data.ByteString.Lazy as BL
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, RtHooks (..), callBuiltin)
 import Language.Lask.Obs.ExecLog (LogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker (..))
+import Language.Lask.Runtime.Guard (Bound, guardWith)
 import Language.Lask.Core.AST
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.Events
-import Language.Lask.Runtime.Secrets (maskSecretsJson)
+import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Value
-import Language.Lask.Serialize (functionRefJson)
+import Language.Lask.Serialize (functionRefJson, valueToJson)
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Types (Field (..), Type (..), renderType, requiredNames)
 
@@ -60,7 +67,13 @@ data RtCtx = RtCtx
     -- | The sink of @log@ for each span, so that a line is exported
     -- with the call it was written in (12.11). Nothing leaves
     -- 'hookLog' as it is.
-    rtLogIn :: Maybe (Maybe SpanId -> LogSink)
+    rtLogIn :: Maybe (Maybe SpanId -> LogSink),
+    -- | The terms of the access constraints that cover the code of a
+    -- top-level declaration (spec 10.11): its module's and its own.
+    rtBounds :: (FilePath, Text) -> [Bound],
+    -- | The top-level declaration whose code is being evaluated, which
+    -- owns the lambdas it writes.
+    rtOwner :: Maybe (FilePath, Text)
   }
 
 -- | An evaluation bounded by 'withStepLimit' took more steps than it
@@ -118,7 +131,7 @@ mkRtCtx :: CoreProgram -> Text -> RtHooks -> IO RtCtx
 mkRtCtx prog stdinText hooks = do
   cache <- newIORef Map.empty
   traceId <- newTraceId
-  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing)
+  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing (const []) Nothing)
 
 -- | Top-level values are evaluated once, on first reference.
 topValue :: RtCtx -> (FilePath, Text) -> IO Value
@@ -128,11 +141,30 @@ topValue ctx key = do
     Just v -> pure v
     Nothing -> case Map.lookup key (cpDecls (rtProgram ctx)) of
       Just cd -> do
-        v <- evalCore ctx Map.empty (cdCore cd)
+        v <- evalCore (enterDecl ctx key Nothing) Map.empty (cdCore cd)
         modifyIORef' (rtTopCache ctx) (Map.insert key v)
         pure v
       Nothing ->
         internal ("missing top-level declaration: " <> T.pack (show key))
+
+-- | Enter the code of a top-level declaration (spec 10.11): the access
+-- constraints that cover it join those that cover the code it is
+-- entered from, so that a use is held at run time to every constraint
+-- of a declaration being evaluated when it runs — each call in
+-- progress, and the declaration that wrote the lambda being run.
+enterDecl :: RtCtx -> (FilePath, Text) -> Maybe Text -> RtCtx
+enterDecl ctx key name =
+  ctx
+    { rtOwner = Just key,
+      rtHooks = (rtHooks ctx) {hookGuard = guardWith (rtBounds ctx key) name (hookGuard (rtHooks ctx))}
+    }
+
+-- | The name a declared function is reported by in a guard's trail;
+-- none for an anonymous lambda.
+named :: Lam -> Maybe Text
+named lam
+  | T.isPrefixOf "<" (lamName lam) = Nothing
+  | otherwise = Just (lamName lam)
 
 evalCore :: RtCtx -> Scope -> Core -> IO Value
 evalCore ctx scope c = case rtSteps ctx of
@@ -164,7 +196,7 @@ evalNode ctx scope (Core sp f) = case f of
   CArray es -> VArray . V.fromList <$> mapM (evalCore ctx scope) es
   CMapLit kvs -> VMap . Map.fromList <$> mapM evalKv kvs
   CRecordLit kvs -> VRecord . Map.fromList <$> mapM evalKv kvs
-  CLam lam -> pure (VClosure (Closure lam scope))
+  CLam lam -> pure (VClosure (Closure lam scope (rtOwner ctx)))
   CApp fn pos kw -> at $ do
     fv <- evalCore ctx scope fn
     posVs <- mapM (evalCore ctx scope) pos
@@ -265,6 +297,13 @@ evalNode ctx scope (Core sp f) = case f of
   CIsType c ty -> do
     v <- evalCore ctx scope c
     pure (VBool (matchesType ty v))
+  CCheck c k what -> at $ do
+    v <- evalCore ctx scope c
+    checkContract ctx scope what k v
+    pure v
+  CHolds c k -> do
+    v <- evalCore ctx scope c
+    VBool . isNothing <$> violation ctx scope k v
   where
     evalKv (n, c) = (,) n <$> evalCore ctx scope c
     -- A failure out of this expression is at it, unless it is at an
@@ -277,7 +316,7 @@ evalNode ctx scope (Core sp f) = case f of
 -- the parameters bound so far.
 applyValue :: RtCtx -> Value -> [Value] -> [(Text, Value)] -> IO Value
 applyValue ctx fv pos kw = case fv of
-  VClosure (Closure lam captured) -> instrument ctx lam pos $ \inner -> do
+  VClosure (Closure lam captured owner) -> instrument (maybe ctx (\k -> enterDecl ctx k (named lam)) owner) lam pos $ \inner -> do
     let nPos = length (lamPositional lam)
     when (length pos < nPos) $
       throwIO . runtimeFailure ERuntimeAccess $
@@ -306,6 +345,14 @@ applyValue ctx fv pos kw = case fv of
         )
         scope2
         (lamKeywords lam)
+    -- Every parameter is bound, defaults included, before a refined
+    -- one is checked, so a predicate may read those declared before
+    -- it (spec 4.7, 8.3).
+    sequence_
+      [ checkContractShown (pcSecret pc) inner scope3 ("parameter '" <> pcName pc <> "' of " <> shownName lam) (pcContract pc) v
+      | pc <- lamChecks lam,
+        Just v <- [Map.lookup (pcName pc) scope3]
+      ]
     evalCore inner scope3 (lamBody lam)
   VBuiltin name -> do
     case rtSteps ctx of
@@ -319,6 +366,124 @@ applyValue ctx fv pos kw = case fv of
   other ->
     throwIO . runtimeFailure ERuntimeAccess $
       "cannot call a value of type " <> typeNameOf other
+
+-- | A function as a message names it: one a block binds by that name,
+-- and another anonymous one by what made it.
+shownName :: Lam -> Text
+shownName lam | Just n <- lamCalled lam = n
+shownName lam = case T.stripPrefix "<" (lamName lam) of
+  Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
+  Nothing -> lamName lam
+
+-- | Check a value against a contract (spec 4.7): nothing when it
+-- satisfies it, and otherwise the failure @E-RUNTIME-REFINEMENT@,
+-- naming the predicate, the value, masked (12.8), and what was checked.
+checkContract :: RtCtx -> Scope -> Text -> Contract -> Value -> IO ()
+checkContract = checkContractShown False
+
+-- | 'checkContract', for a value that is a secret (6.10) when the flag
+-- is set: a parameter marked @!!@ is registered only by its body, so
+-- its value is not shown at all.
+checkContractShown :: Bool -> RtCtx -> Scope -> Text -> Contract -> Value -> IO ()
+checkContractShown secret ctx scope what k v = do
+  r <- violation ctx scope k v
+  case r of
+    Nothing -> pure ()
+    Just (path, (name, p), bad) -> do
+      shown <- if secret then pure "<secret>" else maskSecrets (renderRefuted bad)
+      throwIO . runtimeFailure ERuntimeRefinement $
+        what
+          <> (if null path then "" else " at " <> T.dropWhile (== '.') (T.concat [if "[" `T.isPrefixOf` c then c else "." <> c | c <- path]))
+          <> " is "
+          <> shown
+          <> ", which "
+          <> ( case name of
+                 _ | T.null p -> "does not satisfy any member of its type"
+                 Just n -> "is not " <> indefiniteArticle n <> " " <> n <> " (it does not satisfy '" <> p <> "')"
+                 Nothing -> "does not satisfy '" <> p <> "'"
+             )
+
+-- | The article a type's name takes, by how its first letter is read
+-- aloud, close enough for the names types are given:
+--
+-- * a name that begins with a capital letter not followed by a small
+--   one, a single letter (@R@) or an acronym (@URL@, @SSHKey@), is
+--   read letter by letter, and takes "an" when the name of its first
+--   letter begins with a vowel sound: A E F H I L M N O R S X (an R,
+--   an SSHKey, a URL);
+-- * any other name takes "an" when it begins with a vowel letter,
+--   A E I O U (an Email, a Port), except a U read as "you" (a User,
+--   a Unit, a Uuid, a Url: a U before a vowel, before one consonant
+--   and then a vowel, or before "rl", other than the "un" of an
+--   Unknown, which is read as you only in "uni") and a word
+--   that begins with "one" or "eu" (a OneShot, a EuroPrice).
+indefiniteArticle :: Text -> Text
+indefiniteArticle n = case T.unpack n of
+  c : rest
+    | isUpper c, all (not . isLower) (take 1 rest) -> if c `elem` ("AEFHILMNORSX" :: String) then "an" else "a"
+    | readAsYou (map toLower (c : rest)) -> "a"
+    | toLower c `elem` ("aeiou" :: String) -> "an"
+  _ -> "a"
+  where
+    vowel = (`elem` ("aeiou" :: String))
+    readAsYou w = case w of
+      'o' : 'n' : 'e' : _ -> True
+      'e' : 'u' : _ -> True
+      'u' : 'n' : 'i' : _ -> True
+      'u' : 'n' : _ -> False
+      'u' : 'r' : 'l' : _ -> True
+      'u' : x : _ | vowel x -> True
+      'u' : x : y : _ -> not (vowel x) && vowel y
+      _ -> False
+
+-- | A value in a refinement failure: a string as a literal writes it,
+-- a scalar as interpolation does, and anything else as JSON, cut short.
+renderRefuted :: Value -> Text
+renderRefuted v
+  | T.length t > 60 = T.take 57 t <> "..."
+  | otherwise = t
+  where
+    t = case v of
+      VString s -> quoteString s
+      VNumber _ -> stringify v
+      VBool _ -> stringify v
+      VNull -> stringify v
+      _ -> TE.decodeUtf8 (BL.toStrict (A.encode (valueToJson v)))
+
+-- | The first part of a value that breaks a contract: where it is in
+-- the value, the predicate it breaks, and the part itself. A
+-- predicate is evaluated in the scope it was written in, with @it@
+-- the value (spec 4.7). A part of a shape the contract does not
+-- describe, which only a value of another type can be, is not checked
+-- here: what checks the type says so.
+violation :: RtCtx -> Scope -> Contract -> Value -> IO (Maybe ([Text], (Maybe Text, Text), Value))
+violation ctx scope = go []
+  where
+    go path k v = case (k, v) of
+      (KWhere _ p c inner name, _) -> do
+        r <- maybe (pure Nothing) (\i -> go path i v) inner
+        case r of
+          Just bad -> pure (Just bad)
+          Nothing -> do
+            b <- evalCore ctx (Map.insert "it" v scope) c
+            pure $ case b of
+              VBool True -> Nothing
+              _ -> Just (path, (name, p), v)
+      (KArray e, VArray xs) -> firstOf [(path <> [T.pack ("[" <> show i <> "]")], e, x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
+      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KMap e, VRecord m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KRecord fs, VRecord m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KUnion ms, _) -> do
+        let candidates = [c | (t, c) <- ms, matchesType t v]
+        rs <- mapM (maybe (pure Nothing) (\c -> go path c v)) candidates
+        pure $ case (candidates, rs) of
+          (_, _) | any isNothing rs && not (null rs) -> Nothing
+          (_, Just bad : _) -> Just bad
+          _ -> Just (path, (Nothing, ""), v)
+      _ -> pure Nothing
+    firstOf [] = pure Nothing
+    firstOf ((p, e, x) : rest) = go p e x >>= maybe (firstOf rest) (pure . Just)
 
 -- | Call-boundary instrumentation (spec 12.3, 12.5): emit
 -- CallEvent\/ReturnEvent\/FailEvent for declared functions and push a
@@ -490,13 +655,11 @@ internal msg =
 -- | The stack frame of a function a failure leaves (spec 12.4): its
 -- name and where in it the failure was, @deploy (main.lask:12:3)@. An
 -- anonymous function is named after what made it, @lambda@, @async@ or
--- @try@, rather than by the generated name its position is in.
+-- @try@, and a function a block declares by its name (shownName),
+-- rather than by the generated name its position is in.
 stackFrame :: Lam -> LaskFailure -> Text
-stackFrame lam lf = shown <> " (" <> T.pack (lamModule lam) <> pos <> ")"
+stackFrame lam lf = shownName lam <> " (" <> T.pack (lamModule lam) <> pos <> ")"
   where
-    shown = case T.stripPrefix "<" (lamName lam) of
-      Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
-      Nothing -> lamName lam
     pos = case lfAt lf of
       Just (Span (Position _ l c) _) -> ":" <> T.pack (show l) <> ":" <> T.pack (show c)
       _ -> ""

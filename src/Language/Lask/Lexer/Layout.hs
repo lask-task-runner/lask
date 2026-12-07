@@ -18,6 +18,11 @@
 --     @=@, @,@, @:@, @?@, @->@, a binary operator, or @!@;
 --   * the next token is a binary operator, @?@, @:@, @else@,
 --     @catch@ or @finally@;
+--   * it is before or after the @where@ of a refinement (spec 4.7): a
+--     @where@ right after the end of a type, a type name or a closing
+--     angle, which begins a line not followed by @=@ or @:@ (after the
+--     @!!@ of an assumed refinement, if any), or ends one, alone or
+--     with that @!!@;
 --   * additionally, as normalization: at start of input and end of
 --     input, right after a block @{@, right before @}@, and right
 --     after @;@ (terminators there are optional per spec 5\/6.5).
@@ -58,18 +63,20 @@ data Delim = DParen | DBracket | DObj | DBlock
   deriving (Show, Eq)
 
 layout :: [Spanned Token] -> [Spanned Token]
-layout = go False [] Nothing Nothing
+layout = go False False [] Nothing Nothing
   where
     -- @header@: within the header of a class or an instance, whose
-    -- brace opens a block.
-    go :: Bool -> [Delim] -> Maybe Token -> Maybe Token -> [Spanned Token] -> [Spanned Token]
-    go _ _ _ _ [] = []
-    go header stack prev2 prev (t : rest)
+    -- brace opens a block. @refining@: the previous token is the
+    -- @where@ of a refinement, or the @!!@ right after it that makes
+    -- the refinement assumed.
+    go :: Bool -> Bool -> [Delim] -> Maybe Token -> Maybe Token -> [Spanned Token] -> [Spanned Token]
+    go _ _ _ _ _ [] = []
+    go header refining stack prev2 prev (t : rest)
       | TNewline <- spannedValue t =
           let rest' = dropWhile ((== TNewline) . spannedValue) rest
-           in if keepNewline stack prev2 prev rest'
-                then t : go False stack prev (Just TNewline) rest'
-                else go header stack prev2 prev rest'
+           in if not refining && not (refinementNext prev2 prev rest') && keepNewline stack prev2 prev rest'
+                then t : go False False stack prev (Just TNewline) rest'
+                else go header refining stack prev2 prev rest'
       | otherwise =
           let v = spannedValue t
               stack'
@@ -79,7 +86,34 @@ layout = go False [] Nothing Nothing
                 | null stack, declStart prev, v `elem` [TLowerId "class", TLowerId "instance"] = True
                 | header = inHeader v
                 | otherwise = False
-           in t : go header' stack' prev (Just v) rest
+              refining'
+                | v == whereWord = typeEnd prev2 prev
+                | v == TBangBang = refining
+                | otherwise = False
+           in t : go header' refining' stack' prev (Just v) rest
+
+    whereWord = TLowerId "where"
+
+    -- Whether the previous token ends a type: a type name, or a
+    -- closing angle of type arguments.
+    typeEnd :: Maybe Token -> Maybe Token -> Bool
+    typeEnd prev2 prev = case prev of
+      Just (TUpperId _) -> True
+      Just p -> isTypeClose p prev2
+      Nothing -> False
+
+    -- A line that begins with the @where@ of a refinement of the type
+    -- the line before ends with: one not followed by @=@ or @:@, which
+    -- would declare a value named @where@. The @!!@ of an assumed
+    -- refinement is passed over, since @where!! = 1@ declares a secret
+    -- value named @where@ (spec 6.10).
+    refinementNext :: Maybe Token -> Maybe Token -> [Spanned Token] -> Bool
+    refinementNext prev2 prev next = case map spannedValue next of
+      w : after | w == whereWord, typeEnd prev2 prev -> take 1 (unmarked after) `notElem` [[TAssign], [TColon]]
+      _ -> False
+      where
+        unmarked (TBangBang : ts) = ts
+        unmarked ts = ts
 
     declStart prev = case prev of
       Nothing -> True

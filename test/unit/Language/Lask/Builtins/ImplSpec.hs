@@ -19,6 +19,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Builtins.Names (builtinValueNames)
 import Language.Lask.Builtins.Sig (builtinSchemes)
 import Language.Lask.Diagnostic (diagCode)
@@ -96,6 +97,20 @@ examples =
     is "mod" "mod(7, 3)" "1",
     is "mod" "mod(7.5, 2)" "1.5",
     fails "mod" "mod(1, 0)" ERuntimeDivByZero,
+    -- Exactly, with the sign of the divisor (15.2): no double rounds a
+    -- large integer or a fraction.
+    is "mod" "mod(0 - 7, 3)" "2",
+    is "mod" "mod(7, 0 - 3)" "-2",
+    is "mod" "mod(12345678901234567891, 10)" "1",
+    is "mod" "mod(9007199254740993, 2)" "1",
+    is "mod" "mod(0.3, 0.1)" "0",
+    is "mod" ("mod(1" <> T.replicate 300 "0" <> ", 7)") "1",
+    is "is_integer" "is_integer(3)" "true",
+    is "is_integer" "is_integer(3.0)" "true",
+    is "is_integer" "is_integer(0 - 2)" "true",
+    is "is_integer" "is_integer(2.5)" "false",
+    is "is_integer" ("is_integer(1" <> T.replicate 300 "0" <> ")") "true",
+    is "is_integer" "is_integer(9007199254740993.5)" "false",
     is "abs" "abs(-3.5)" "3.5",
     is "abs" "abs(0)" "0",
     is "floor" "floor(-1.5)" "-2",
@@ -416,7 +431,7 @@ examples =
 -- @hang@ waits until it is stopped, and @unreachable@ has no
 -- environment.
 mockRunner :: CommandRunner
-mockRunner _env cmd
+mockRunner _ _env cmd
   | cmd == "boom" = pure (Right (7, "", "kaboom"))
   | cmd == "hang" = threadDelay 10000000 >> pure (Right (0, "", ""))
   | cmd == "unreachable" = pure (Left (ioFailure EIoEnvResolve "cannot resolve environment"))
@@ -426,7 +441,7 @@ mockRunner _env cmd
 -- | No real filesystem: the filesystem functions themselves are
 -- covered against a directory by "Language.Lask.Runtime.EnvironmentSpec".
 mockFileRunner :: FileRunner
-mockFileRunner _env op = pure $ case op of
+mockFileRunner _ _env op = pure $ case op of
   FileRead "greeting.txt" -> Right (VString "hello\n")
   FileRead p -> Left (ioFailure EIoFs ("no such file: '" <> p <> "'"))
   FileExists p -> Right (VBool (p == "greeting.txt"))
@@ -449,7 +464,7 @@ evaluate expr = do
     Right (prog, scopes) -> case elaborateProgram prog scopes of
       Left ds -> pure (Left (Left (map diagCode ds)))
       Right cp -> do
-        ctx <- mkRtCtx cp "" (RtHooks mockRunner mockFileRunner (\_ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack))
+        ctx <- mkRtCtx cp "" (RtHooks mockRunner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
         out <- try $ do
           v <- topValue ctx ("main.lask", "example")
           case v of

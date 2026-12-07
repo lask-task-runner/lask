@@ -67,6 +67,8 @@ trigger c = case c of
   ETypeSecretNonString -> check "f(): Number = do {\n  p!!: Number = 1\n  p\n}\n"
   ETypeBound -> check "f() = sort([true, false])\n"
   ETypeInstance -> check "class pretty<T> {\n  show(x: T): String\n}\ninstance pretty<Number> {}\n"
+  ETypeRefinement -> check "type Pos = Number where it > 0\nx: Pos = 0\n"
+  ETypeRefinementUnproven -> check "type Pos = Number where it > 0\nhalf(n: Pos): Pos = n - 1\n"
   EModuleCycle ->
     Check
       [ ("main.lask", "import { a } from \"./a.lask\"\nx = a\n"),
@@ -104,6 +106,7 @@ trigger c = case c of
   ERuntimeAccess -> Invoke "xs = [1]\nf() = xs[5]\n" ["eval", "f"] 2
   ERuntimeCast ->
     Invoke "pick(r: Record<a: Number>): Number = r.a\nf() = pick(cast(from_json(\"{\\\"a\\\": \\\"s\\\"}\")))\n" ["eval", "f"] 2
+  ERuntimeRefinement -> Invoke "type Pos = Number where!! it > 0\nhalf(n: Pos): Number = n / 2\nf(x: Number) = half(x - 1)\n" ["eval", "f", "1"] 2
   ERuntimeValue -> Invoke "f() = sqrt(0 - 1)\n" ["eval", "f"] 2
   ERuntimeRegex -> Invoke "f() = regex_test(\"a\", \"(\")\n" ["eval", "f"] 2
   -- Giving up on waiting is code 124, as GNU timeout exits.
@@ -114,6 +117,12 @@ trigger c = case c of
     withFakeDocker $ \_ extra -> withProject leaked $ \dir -> do
       void (runLaskEnv lask dir extra ["sync"] "")
       runLaskEnv lask dir extra ["eval", "f"] ""
+  -- A use static verification lets through is refused by the run-time
+  -- cross-check (spec 10.11). No program gets past the static check, so
+  -- the tests turn it off.
+  ERuntimeWithinMissed -> Scripted 2 $ \lask ->
+    withProject [("main.lask", "f(): String within { runs: [\"container\"] } = $[#local] echo ran\n")] $ \dir ->
+      runLaskEnv lask dir [("LASK_TEST_SKIP_STATIC_WITHIN", "1")] ["eval", "f"] ""
   -- A run stopped by a signal exits 128 + n (spec 11.12).
   ERuntimeInterrupted -> Scripted 143 $ \lask ->
     withProject [("main.lask", "f(): String = $[#local] sleep 30\n")] $ \dir -> do
@@ -257,12 +266,16 @@ advises c lask = withProject [("main.lask", src)] $ \dir -> do
       WAsyncUnused -> ("f(): String = do {\n  async \"x\"\n  \"done\"\n}\n", ["check"])
       WAsyncUnawaited -> ("f(): String = do {\n  h = async \"x\"\n  \"ok\"\n}\n", ["eval", "f"])
       WCommandOption -> ("command { \"go\" } on #golang:1.25 schema { \"go\": { root: { options: [{ names: [\"-v\"] }] } } }\nv() = $ go -x\n", ["check"])
+      WCommandMisspelt -> ("command { \"python\" } on #python:3.12.14-alpine3.24\nv() = $ pyhton -V && python -V\n", ["check"])
       WSecretCommandLine -> ("token!!: String = get_env(\"TOKEN\")\ninline(): String = $[#alpine:3.20] echo #{token}\n", ["check"])
       WRegexPattern -> ("f(s: String): Bool = regex_test(s, \"a(b\")\n", ["check"])
       WDocParamUnknown -> ("// Greets.\n// @param nmae who\ngreet(name: String): String = name\n", ["check"])
       WCliParamShadowed -> ("show(--help: Bool = false): Bool = help\n", ["check"])
       WExportInconsistent -> ("export a() = 1\nb() = 2\n", ["check"])
       WBoundRedundant -> ("f<T: orderable + orderable>(x: T): T = x\n", ["check"])
+      WRefinementRefuted -> ("type Pos = Number where!! it > 0\nneg(n: Pos): Pos = 0 - n\n", ["check"])
+      WWithinEmpty -> ("f(): String within { runs: [\"local\"] } & { outbound: false } = \"x\"\n", ["check"])
+      WWithinRedundant -> ("f(): String within { outbound: false, inbound: false } & { outbound: false } = \"x\"\n", ["check"])
       -- Nothing listens on the discard port.
       WObsExport -> ("f(): String = \"ok\"\n", ["eval", "--otlp-endpoint", "http://127.0.0.1:9", "f"])
 

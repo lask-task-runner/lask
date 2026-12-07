@@ -10,6 +10,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Language.Lask.Builtins.Impl (CommandRunner, FileOp (..), FileRunner, RtHooks (..))
+import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Diagnostic (diagCode)
@@ -28,7 +29,7 @@ import Test.Hspec
 
 -- | Mock command runner: no real processes in unit tests.
 mockRunner :: CommandRunner
-mockRunner _env cmd
+mockRunner _ _env cmd
   | cmd == "boom" = pure (Right (7, "", "kaboom"))
   | Just rest <- T.stripPrefix "echo " cmd = pure (Right (0, rest <> "\n", ""))
   | cmd == "unreachable" = pure (Left (ioFailure EIoEnvResolve "cannot resolve environment"))
@@ -38,7 +39,7 @@ mockRunner _env cmd
 -- typing of the built-ins of 15.11, not the real filesystem, which
 -- "Language.Lask.Runtime.EnvironmentSpec" covers against a temp dir.
 mockFileRunner :: FileRunner
-mockFileRunner _env op = pure $ case op of
+mockFileRunner _ _env op = pure $ case op of
   FileRead "greeting.txt" -> Right (VString "hello\n")
   FileRead p -> Left (ioFailure EIoFs ("no such file: '" <> p <> "'"))
   FileExists p -> Right (VBool (p == "greeting.txt"))
@@ -64,7 +65,7 @@ runWith runner src name = do
       Right scopes -> case elaborateProgram prog scopes of
         Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
         Right cp -> do
-          ctx <- mkRtCtx cp "in-data\n" (RtHooks runner mockFileRunner (\_ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack))
+          ctx <- mkRtCtx cp "in-data\n" (RtHooks runner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
           out <- try $ do
             v <- topValue ctx ("main.lask", name)
             case v of
@@ -103,7 +104,7 @@ statefulRunner :: IO (CommandRunner, IO Int, IO Bool)
 statefulRunner = do
   calls <- newIORef (0 :: Int)
   stopped <- newIORef False
-  let runner env cmd = do
+  let runner g env cmd = do
         n <- atomicModifyIORef' calls (\k -> (k + 1, k + 1))
         case cmd of
           "flaky" -> pure (Right (if n >= 3 then (0, "ok\n", "") else (7, "", "flaky failed")))
@@ -111,7 +112,7 @@ statefulRunner = do
           "hang" -> do
             threadDelay 10000000 `onException` writeIORef stopped True
             pure (Right (0, "", ""))
-          _ -> mockRunner env cmd
+          _ -> mockRunner g env cmd
   pure (runner, readIORef calls, readIORef stopped)
 
 -- | A runner that records each command it is given, in order. "hang"
@@ -122,7 +123,7 @@ statefulRunner = do
 recordingRunner :: IO (CommandRunner, IO [Text])
 recordingRunner = do
   seen <- newIORef []
-  let runner _ cmd = do
+  let runner _ _ cmd = do
         atomicModifyIORef' seen (\xs -> (xs <> [cmd], ()))
         case cmd of
           "hang" -> threadDelay 10000000 >> pure (Right (0, "", ""))

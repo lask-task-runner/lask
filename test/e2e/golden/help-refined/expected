@@ -1,0 +1,22 @@
+exit: 0
+--- stdout
+deploy - Deploys the service.
+
+Usage:
+  lask run deploy <hosts> [--replicas <Replicas>] [--port <Port>] [--ports <Array<Port>>]
+
+Parameters:
+  hosts : Array<String> where size(it) > 0
+      Where it runs.
+  --replicas : Replicas (Number where it > 0) = 1
+      How many copies run.
+  --port : Port (Number where it >= 1 && it <= 65535 && floor(it) == it) = 8080
+  --ports : Array<Port (Number where it >= 1 && it <= 65535 && floor(it) == it)> = []
+
+Returns:
+  String where length(it) > 0
+
+Defined at main.lask:8
+
+--- stderr
+

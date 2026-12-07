@@ -271,6 +271,35 @@ spec = do
       hasAtom "within = 1" (0, 0, 6, SemanticTokenTypes_Variable)
       hasAtom "f(within: Number) = within" (0, 20, 6, SemanticTokenTypes_Variable)
 
+  -- `where` is a contextual keyword (spec 3.3): a keyword directly
+  -- after the type of an annotation or a type alias, an identifier
+  -- anywhere else.
+  describe "the contextual keyword `where`" $ do
+    it "marks `where` after the type of an alias and of an annotation" $ do
+      hasAtom "type Port = Number where it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where it > 0): Number = p" (0, 12, 5, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number): String where length(it) > 0 = \"x\"" (0, 21, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type P = m.Port where it > 1" (0, 16, 5, SemanticTokenTypes_Keyword)
+    it "marks `where` after a type with arguments" $ do
+      hasAtom "type A = Array<Number> where size(it) > 0" (0, 23, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type A = Array<Array<Number>> where size(it) > 0" (0, 30, 5, SemanticTokenTypes_Keyword)
+    it "leaves `where` an identifier elsewhere" $ do
+      hasAtom "where = 1" (0, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 > where" (0, 29, 5, SemanticTokenTypes_Variable)
+      hasAtom "f(where: Number): Bool = 1 < 2 > where" (0, 33, 5, SemanticTokenTypes_Variable)
+    it "marks the !! of an assumed refinement with its `where`" $ do
+      hasAtom "type Port = Number where!! it >= 1" (0, 19, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where!! it >= 1" (0, 24, 2, SemanticTokenTypes_Keyword)
+      hasAtom "f(p: Number where !! it > 0): Number = p" (0, 18, 2, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number where\n  !! it >= 1" (1, 2, 2, SemanticTokenTypes_Keyword)
+    it "marks a `where` that begins the line after a type" $ do
+      hasAtom "type Port = Number\n  where it >= 1" (1, 2, 5, SemanticTokenTypes_Keyword)
+      hasAtom "type Port = Number\n  where!! it >= 1" (1, 7, 2, SemanticTokenTypes_Keyword)
+    it "leaves a value named `where` on the line after a type an identifier" $ do
+      hasAtom "type N = Number\nwhere = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere: Number = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+      hasAtom "type N = Number\nwhere!! = 1" (1, 0, 5, SemanticTokenTypes_Variable)
+
   describe "command schemas (spec ch. 5)" $ do
     let decl =
           "command { \"go\" } on #golang:1.25 schema { \"go\": { root: { closed: true, style: \"single-dash\", description: \"the Go tool\" }, \
@@ -356,6 +385,46 @@ spec = do
     it "shows the type of local parameter references" $ do
       t <- hoverText 2 25 -- trailing `x` in the body
       t `shouldSatisfy` maybe False (T.isInfixOf "x: Number")
+    describe "of a refined type (spec 4.7)" $ do
+      let refined =
+            "type Pos = Number where it > 0\n\
+            \limit: Pos = 3\n\
+            \f(n: Pos, m: Number where it < n): Number = n + m + limit\n"
+          refinedText l c = do
+            h <- hoverAt "test.lask" refined (Position l c)
+            pure $ case h of
+              Just (Hover (InL (MarkupContent _ t)) _) -> Just t
+              _ -> Nothing
+      it "shows the predicate of a parameter, as written" $ do
+        t <- refinedText 2 48 -- `m` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "m: Number where it < n")
+      it "shows the alias of a parameter, and its predicate" $ do
+        t <- refinedText 2 44 -- `n` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "n: Pos (Number where it > 0)")
+      it "shows the predicate of a refined value" $ do
+        t <- refinedText 2 52 -- `limit` in the body
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Pos (Number where it > 0)")
+      it "shows the predicate on the declaration name" $ do
+        t <- refinedText 1 0
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Pos (Number where it > 0)")
+      it "shows an assumed predicate with where!!" $ do
+        let assumed = "type Pos = Number where!! it > 0\nlimit: Pos = 3\nf(m: Number where!! it < 9): Number = m + limit\n"
+            textAt l c = do
+              h <- hoverAt "test.lask" assumed (Position l c)
+              pure $ case h of
+                Just (Hover (InL (MarkupContent _ t)) _) -> Just t
+                _ -> Nothing
+        t1 <- textAt 1 0
+        t1 `shouldSatisfy` maybe False (T.isInfixOf "limit: Pos (Number where!! it > 0)")
+        t2 <- textAt 2 38 -- `m` in the body
+        t2 `shouldSatisfy` maybe False (T.isInfixOf "m: Number where!! it < 9")
+      it "shows the predicates of an alias of an alias held differently in order" $ do
+        let mixed = "type Pos = Number where!! it > 0\ntype Small = Pos where it < 10\nlimit: Small = 3\n"
+        h <- hoverAt "test.lask" mixed (Position 2 0)
+        let t = case h of
+              Just (Hover (InL (MarkupContent _ x)) _) -> Just x
+              _ -> Nothing
+        t `shouldSatisfy` maybe False (T.isInfixOf "limit: Small (Number where!! it > 0 where it < 10)")
     it "shows the documentation of a builtin" $ do
       h <- hoverAt "test.lask" "f(xs: Array<Number>) = map(xs, \\(x: Number) -> x + 1)\n" (Position 0 24)
       let t = case h of
@@ -601,6 +670,7 @@ spec = do
     it "offers the contextual keywords" $ do
       ls <- labels "test.lask" "f() w" 0 5
       ls `shouldSatisfy` elem "within"
+      ls `shouldSatisfy` elem "where"
 
   describe "completion edge cases" $ do
     it "offers builtins in an empty document" $ do

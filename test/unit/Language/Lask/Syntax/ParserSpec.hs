@@ -12,6 +12,7 @@ import Language.Lask.Lexer.Token (CmdStream (..), Op (..), Spanned (..))
 import Language.Lask.Span (Span (NoSpan))
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.Parser (parseExpr, parseModule)
+import Language.Lask.Types (Refinement (..))
 import Test.Hspec hiding (Arg)
 
 -- Span-free construction helpers -------------------------------------------
@@ -506,6 +507,63 @@ spec = do
       pModule "xs: Array<tf.TfOutputs> = []"
         `shouldBe` Right
           [DValue "xs" Public (Just (ty (SArray (ty (named (Just "tf") "TfOutputs"))))) (ex (EArray []))]
+
+  describe "refinements (spec 4.7)" $ do
+    let pos = ty . SRefined Proved (ty SNumber)
+        ass = ty . SRefined Assumed (ty SNumber)
+        gt0 = ex (EBin OpGt (var "it") (num 0))
+    it "reads where as a proved refinement and where!! as an assumed one in a type alias" $ do
+      pModule "type Pos = Number where it > 0"
+        `shouldBe` Right [dalias "Pos" (pos gt0)]
+      pModule "type Pos = Number where!! it > 0"
+        `shouldBe` Right [dalias "Pos" (ass gt0)]
+
+    it "reads where!! on a value's annotation" $
+      pModule "a: Number where!! it > 0 = 1"
+        `shouldBe` Right [DValue "a" Public (Just (ass gt0)) (num 1)]
+
+    it "reads where!! on a parameter and on a result" $
+      pModule "f(x: Number where!! it > 0): Number where it > 0 = x"
+        `shouldBe` Right
+          [dfun "f" [Param NoSpan (PPositional "x" Public (Just (ass gt0)))] (Just (pos gt0)) (var "x")]
+
+    it "reads where!! on a keyword parameter, before its default" $
+      pModule "f(--n: Number where!! it > 0 = 1) = n"
+        `shouldBe` Right
+          [dfun "f" [Param NoSpan (PKeyword "n" Public (Just (ass gt0)) (Just (num 1)))] Nothing (var "n")]
+
+    it "reads where!! on a bind statement" $ do
+      pExpr "do { a: Number where!! it > 0 = 1; a }"
+        `shouldBe` Right (EDo (block [SBind "a" Public (Just (ass gt0)) (num 1), SExpr (var "a")]))
+      pExpr "do { a: Number where it > 0 = 1; a }"
+        `shouldBe` Right (EDo (block [SBind "a" Public (Just (pos gt0)) (num 1), SExpr (var "a")]))
+
+    it "reads where !! with a space as where!!, since !! is one token wherever it stands" $
+      pModule "type Pos = Number where !! it > 0"
+        `shouldBe` Right [dalias "Pos" (ass gt0)]
+
+    -- A predicate that begins with a double negation, !!p, is read as
+    -- the assumed marker followed by p: the lexer makes !! one token
+    -- (spec 6.10), so a proved refinement that wants it writes ! (!p).
+    it "reads a predicate beginning with !! as the assumed marker" $ do
+      pModule "type T = Bool where !!it"
+        `shouldBe` Right [dalias "T" (ty (SRefined Assumed (ty SBool) (var "it")))]
+      pModule "type T = Bool where !(!it)"
+        `shouldBe` Right [dalias "T" (ty (SRefined Proved (ty SBool) (ex (ENot (ex (ENot (var "it")))))))]
+
+    it "reads where!! across a line break before or after it" $ do
+      pModule "type Pos = Number\n  where!! it > 0"
+        `shouldBe` Right [dalias "Pos" (ass gt0)]
+      pModule "type Pos = Number where!!\n  it > 0"
+        `shouldBe` Right [dalias "Pos" (ass gt0)]
+
+    it "keeps a value named where, secret or not, on the line after a type" $ do
+      pModule "a: Number = 1\nwhere = 2"
+        `shouldBe` Right [DValue "a" Public (Just (ty SNumber)) (num 1), DValue "where" Public Nothing (num 2)]
+      pModule "type N = Number\nwhere: Number = 2"
+        `shouldBe` Right [dalias "N" (ty SNumber), DValue "where" Public (Just (ty SNumber)) (num 2)]
+      pModule "type N = Number\nwhere!! = 2"
+        `shouldBe` Right [dalias "N" (ty SNumber), DValue "where" Secret Nothing (num 2)]
 
   describe "expressions" $ do
     it "parses operator precedence: * over +" $

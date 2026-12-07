@@ -43,6 +43,8 @@ data ErrorCode
   | ETypeSecretNonString
   | ETypeBound
   | ETypeInstance
+  | ETypeRefinement
+  | ETypeRefinementUnproven
   | EModuleCycle
   | EModuleUnresolved
   | EModuleDeepImport
@@ -52,12 +54,14 @@ data ErrorCode
   | ERuntimeCommandNonzero
   | ERuntimeAccess
   | ERuntimeCast
+  | ERuntimeRefinement
   | ERuntimeValue
   | ERuntimeRegex
   | ERuntimeTimeout
   | ERuntimeUntilExhausted
   | ERuntimeSessionClosed
   | ERuntimeInterrupted
+  | ERuntimeWithinMissed
   | EIoStdinRead
   | EIoEnvResolve
   | EIoImageMissing
@@ -82,12 +86,16 @@ data AdvisoryCode
   = WAsyncUnused
   | WAsyncUnawaited
   | WCommandOption
+  | WCommandMisspelt
   | WSecretCommandLine
   | WRegexPattern
   | WDocParamUnknown
   | WCliParamShadowed
   | WExportInconsistent
   | WBoundRedundant
+  | WRefinementRefuted
+  | WWithinEmpty
+  | WWithinRedundant
   | WObsExport
   deriving (Show, Eq, Ord, Enum, Bounded)
 
@@ -97,12 +105,16 @@ advisoryText c = case c of
   WAsyncUnawaited -> "W-ASYNC-UNAWAITED"
   WObsExport -> "W-OBS-EXPORT"
   WCommandOption -> "W-COMMAND-OPTION"
+  WCommandMisspelt -> "W-COMMAND-MISSPELT"
   WSecretCommandLine -> "W-SECRET-COMMAND-LINE"
   WRegexPattern -> "W-REGEX-PATTERN"
   WDocParamUnknown -> "W-DOC-PARAM-UNKNOWN"
   WCliParamShadowed -> "W-CLI-PARAM-SHADOWED"
   WExportInconsistent -> "W-EXPORT-INCONSISTENT"
   WBoundRedundant -> "W-BOUND-REDUNDANT"
+  WRefinementRefuted -> "W-REFINEMENT-REFUTED"
+  WWithinEmpty -> "W-WITHIN-EMPTY"
+  WWithinRedundant -> "W-WITHIN-REDUNDANT"
 
 -- | Error stage (spec 14.3).
 data Stage
@@ -143,6 +155,8 @@ codeText c = case c of
   ETypeSecretNonString -> "E-TYPE-SECRET-NON-STRING"
   ETypeBound -> "E-TYPE-BOUND"
   ETypeInstance -> "E-TYPE-INSTANCE"
+  ETypeRefinement -> "E-TYPE-REFINEMENT"
+  ETypeRefinementUnproven -> "E-TYPE-REFINEMENT-UNPROVEN"
   EModuleCycle -> "E-MODULE-CYCLE"
   EModuleUnresolved -> "E-MODULE-UNRESOLVED"
   EModuleDeepImport -> "E-MODULE-DEEP-IMPORT"
@@ -152,12 +166,14 @@ codeText c = case c of
   ERuntimeCommandNonzero -> "E-RUNTIME-COMMAND-NONZERO"
   ERuntimeAccess -> "E-RUNTIME-ACCESS"
   ERuntimeCast -> "E-RUNTIME-CAST"
+  ERuntimeRefinement -> "E-RUNTIME-REFINEMENT"
   ERuntimeValue -> "E-RUNTIME-VALUE"
   ERuntimeRegex -> "E-RUNTIME-REGEX"
   ERuntimeTimeout -> "E-RUNTIME-TIMEOUT"
   ERuntimeUntilExhausted -> "E-RUNTIME-UNTIL-EXHAUSTED"
   ERuntimeSessionClosed -> "E-RUNTIME-SESSION-CLOSED"
   ERuntimeInterrupted -> "E-RUNTIME-INTERRUPTED"
+  ERuntimeWithinMissed -> "E-RUNTIME-WITHIN-MISSED"
   EIoStdinRead -> "E-IO-STDIN-READ"
   EIoEnvResolve -> "E-IO-ENV-RESOLVE"
   EIoImageMissing -> "E-IO-IMAGE-MISSING"

@@ -48,6 +48,7 @@ import Language.Lask.Obs.ExecLog (LogSink)
 import Language.Lask.Obs.Events (summarizeValue)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker (..), siteOf)
 import Language.Lask.Runtime.CancelScope (cancelScope, spawnInScopes, withScope)
+import Language.Lask.Runtime.Guard (Guard)
 import Language.Lask.Runtime.Secrets (maskSecrets, registerSecret)
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Runtime.Value
@@ -62,7 +63,10 @@ type Apply = Value -> [Value] -> [(Text, Value)] -> IO Value
 
 -- | Run a command in a resolved environment:
 -- returns (exit code, stdout, stderr) or an infrastructure failure.
-type CommandRunner = EnvValue -> Text -> IO (Either LaskFailure (Int, Text, Text))
+--
+-- The 'Guard' holds the access constraints that cover the use (spec
+-- 10.11), which the runner holds what it runs to.
+type CommandRunner = Guard -> EnvValue -> Text -> IO (Either LaskFailure (Int, Text, Text))
 
 -- | One filesystem operation of spec 15.11. The path is always taken
 -- as the program wrote it: resolution against the environment's
@@ -82,14 +86,14 @@ data FileOp
 -- yielding the value the built-in returns. Injected for the same
 -- reason as 'CommandRunner': the filesystem a program reaches is the
 -- one its environment argument names, never an ambient host one.
-type FileRunner = EnvValue -> FileOp -> IO (Either LaskFailure Value)
+type FileRunner = Guard -> EnvValue -> FileOp -> IO (Either LaskFailure Value)
 
 -- | Open a container session on an environment for the extent of a
 -- body (spec 15.5): the body is given the session, and the container
 -- is removed when the body is done, however it ends. The first
 -- argument reports the session starting and ending to the execution
 -- log (12.2).
-type SessionOpener = (Text -> IO ()) -> EnvValue -> (EnvValue -> IO Value) -> IO Value
+type SessionOpener = Guard -> (Text -> IO ()) -> EnvValue -> (EnvValue -> IO Value) -> IO Value
 
 -- | The effectful services the built-in library needs from the host.
 -- They are injected rather than imported so that the evaluator stays
@@ -106,7 +110,11 @@ data RtHooks = RtHooks
     hookAsync :: AsyncTracker,
     -- | Read an environment variable for @get_env@, @find_env@ and
     -- @get_env_or@, resolving a secret reference (spec 9.8).
-    hookReadEnv :: Text -> IO (Maybe Text)
+    hookReadEnv :: Text -> IO (Maybe Text),
+    -- | The access constraints that cover what is being evaluated
+    -- (spec 10.11), which the evaluator keeps as it enters the code of
+    -- each declaration.
+    hookGuard :: Guard
   }
 
 callBuiltin :: Apply -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
@@ -120,10 +128,13 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     | otherwise -> VNumber <$> divNumber "div" a b
   ("mod", [VNumber a, VNumber b])
     | b == 0 -> throwIO (runtimeFailure ERuntimeDivByZero "modulo by zero")
-    | otherwise -> num (modS a b)
+    | otherwise -> num (remainder a b)
+  ("is_integer", [VNumber a]) -> pure (VBool (isInteger a))
   ("abs", [VNumber a]) -> num (abs a)
-  ("floor", [VNumber a]) -> num (fromInteger (floor (toRealTo a)))
-  ("ceil", [VNumber a]) -> num (fromInteger (ceiling (toRealTo a)))
+  -- Of the decimal itself, which is exact (spec 15.2): through a double,
+  -- the floor of 2.0000000000000001 would be 2's.
+  ("floor", [VNumber a]) -> num (fromInteger (floor a))
+  ("ceil", [VNumber a]) -> num (fromInteger (ceiling a))
   ("round", [VNumber a]) -> num (fromInteger (round (toRealTo a)))
   ("min", [VNumber a, VNumber b]) -> num (min a b)
   ("max", [VNumber a, VNumber b]) -> num (max a b)
@@ -295,7 +306,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- Called as a value, positionally: no run options to give (spec 7.5).
   ("runnable", [VEnv env]) -> pure (VEnv env)
   ("run", [VEnv env, VString cmd]) -> do
-    r <- hookRunCommand hooks env cmd
+    r <- hookRunCommand hooks (hookGuard hooks) env cmd
     case r of
       Left failure -> throwIO failure
       Right (code, out, err) ->
@@ -306,7 +317,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
           ]
   ("shell_quote", [VString v]) -> pure (VString (shellQuote v))
   ("with_container", [VEnv env, body]) ->
-    hookSession hooks (\m -> maskSecrets m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
+    hookSession hooks (hookGuard hooks) (\m -> maskSecrets m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
   -- A hole of a command string marked as substituted as it is (6.6).
   (n, [VString v]) | n == rawBuiltin -> pure (VString v)
   -- The escaping 6.6 gives every other hole, for the quoting it is in.
@@ -512,7 +523,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     throwIO . runtimeFailure ERuntimeCast $
       "invalid builtin call: '" <> name <> "' with " <> T.pack (show (length args)) <> " arguments"
   where
-    file env op = hookRunFile hooks env op >>= either throwIO pure
+    file env op = hookRunFile hooks (hookGuard hooks) env op >>= either throwIO pure
 
     num = pure . VNumber
 
@@ -630,13 +641,10 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     toRealTo :: Scientific -> Double
     toRealTo = toRealFloat
 
-    modS a b
-      | isInteger a && isInteger b =
-          fromInteger (floor (toRealTo a) `mod` floor (toRealTo b))
-      | otherwise =
-          let d = toRealTo a - toRealTo b * fromInteger (floor (toRealTo a / toRealTo b))
-           in fromFloatDigits d
-
+    -- Of the decimals themselves (spec 15.2): the quotient is taken of
+    -- their exact ratio, so that neither a large integer nor a fraction
+    -- passes through a double. The result is a decimal, since @a@, @b@
+    -- and the quotient are.
     truthy (VBool b) = b
     truthy _ = False
 

@@ -813,7 +813,7 @@ reifyTm tm = case tm of
     xs <- mapM (const fresh) [1 .. n]
     b <- reifyTm (body xs)
     file <- gets rFile
-    pure (Core sp (CLam (Lam (lambdaName sp) file xs Nothing [] b ty)))
+    pure (Core sp (CLam (Lam (lambdaName sp) file xs Nothing [] b ty [] Nothing)))
   TBind sp _ _ -> Core sp . CDo <$> reifyStmts tm
   TSeq sp _ _ -> Core sp . CDo <$> reifyStmts tm
   TBlock sp t -> Core sp . CDo . emptied <$> reifyStmts t
@@ -882,7 +882,7 @@ reifyDecl sp name def =
           cdName = name,
           cdTypeVars = [],
           cdType = funTy,
-          cdCore = Core sp (CLam (Lam name file (map fst pos) Nothing (map (fmap Just) kwCores) bodyCore funTy)),
+          cdCore = Core sp (CLam (Lam name file (map fst pos) Nothing (map (fmap Just) kwCores) bodyCore funTy [] Nothing)),
           cdParams = Just (StaticParams pos Nothing [(ksName s, ksType s) | s <- specs] []),
           cdBounds = Map.empty
         }
