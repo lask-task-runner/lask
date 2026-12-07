@@ -55,6 +55,7 @@ import Language.Lask.Lexer.Token (CmdStream (..), Op (..), Spanned (..))
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..), collapseDots)
 import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), ValueTarget (..), namespaceMember)
 import Language.Lask.Span (Position (..), Span (..), spanText)
+import Language.Lask.Suggest (suggest)
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.CommandWords (Analysis (..), CommandWord (..), commandWords, validCommandName)
 import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleCommand (..), readShell)
@@ -4038,7 +4039,9 @@ dispatchEnv ctx path sp parts = do
         abort . suggestingAny [cwText w | w <- ws, cwCandidate w] (Map.keys tbl) $
           diag ETypeCommandNoEnv sp (noneMessage ws)
       matched@((w0, e0) : more) -> case [(w, e) | (w, e) <- more, ceSource e /= ceSource e0] of
-        [] -> pure (ceEnv e0, [Spanned (cwSpan w) (cwText w) | (w, _) <- matched])
+        [] -> do
+          misspelt tbl ws
+          pure (ceEnv e0, [Spanned (cwSpan w) (cwText w) | (w, _) <- matched])
         ((w1, e1) : _) ->
           abort . diag ETypeCommandConflict sp $
             "this command runs both "
@@ -4055,6 +4058,22 @@ dispatchEnv ctx path sp parts = do
       SrcDecl _ _ -> "declared at " <> renderSpan (ceSpan e)
     renderSpan (Span (Position f l _) _) = T.pack f <> ":" <> T.pack (show l)
     renderSpan NoSpan = "its declaration"
+
+    -- A word that selects nothing beside one that does runs in the
+    -- environment the other selects, so a misspelling of a declared
+    -- word would otherwise go unnoticed until the program is not found
+    -- there.
+    misspelt tbl ws =
+      sequence_
+        [ advise WCommandMisspelt (if cwSpan w == NoSpan then sp else cwSpan w) $
+            "'" <> cwText w <> "' is not a declared command, so it runs in the environment the command's other words select"
+              <> T.concat ["; " <> m | m <- didYouMean ss]
+        | w <- ws,
+          cwCandidate w,
+          not (Map.member (cwText w) tbl),
+          let ss = suggest (cwText w) (Map.keys tbl),
+          not (null ss)
+        ]
 
     noneMessage ws =
       let seen = [cwText w | w <- ws, cwCandidate w]

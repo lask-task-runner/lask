@@ -3149,6 +3149,7 @@ Candidates:
 - A command word is a **candidate** when it contains no quotation character, no `\`, no interpolation hole, and no nested region, and contains no `/`. A path such as `/usr/bin/npm` is therefore never a candidate: matching is on the word as written and never on a basename.
 - No further restriction is placed on its text. Command words are declared as string literals (Chapter 5), so candidacy need not anticipate what a program may be called.
 - A candidate **matches** when its text is identical to a command word of the module — one it declares or one it imports (Chapter 5). Matching is exact; no normalization is applied. A word matching none is neutral: it neither selects nor prevents selection.
+- A neutral word in a command string whose environment is selected runs in that environment, where it must be a program of its own. Where its text lies close to a command word of the module (the distance of 14.3's correction candidates), it is likely that word misspelt, and the advisory `W-COMMAND-MISSPELT` (14.2) names it with the candidates: `$ pyhton -m venv .venv && pip install -r req.txt`, given the Python image's declaration below, runs, but is reported. It changes nothing about selection.
 
 Selection:
 
@@ -5020,6 +5021,7 @@ The table below is the complete list of codes. An implementation reports every o
 | `W-ASYNC-UNUSED` | advisory | — | a handle is discarded, or bound to a name nothing refers to, so it is never awaited (6.3). Reported statically, with `stage: "static"`. |
 | `W-ASYNC-UNAWAITED` | advisory | — | an asynchronous computation was never awaited, so the execution waited for it at its end (6.3, 8.6); if it failed, the execution fails with its failure. Reported at run time, with `stage: "runtime"`, a `location` for the `async` that started it, and, if it failed, a `failure` object carrying its `code` and `message`. |
 | `W-COMMAND-OPTION` | advisory | — | a command string uses an option or subcommand that a command schema which is not closed does not list (Chapter 5, Appendix A). Reported statically, with `stage: "static"`. |
+| `W-COMMAND-MISSPELT` | advisory | — | a command word that matches no command word of the module, in a command string whose environment dispatch selects from its other words, lies close to one that does, and is likely that word misspelt (10.9). Reported statically, with `stage: "static"`. |
 | `W-SECRET-COMMAND-LINE` | advisory | — | a secret reaches a use in its command string, from which it becomes the arguments of the programs the command runs, or in a run option other than a value of `env`, which is on the engine client's command line (10.11). Reported statically, with `stage: "static"`. |
 | `W-REGEX-PATTERN` | advisory | — | a regular expression written as a string literal with no interpolation (15.3) is malformed, and the call will fail whenever it is reached. |
 | `W-DOC-PARAM-UNKNOWN` | advisory | — | an `@param` in a documentation comment (3.1) names a parameter the declaration does not have. |

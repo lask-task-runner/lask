@@ -86,6 +86,7 @@ data AdvisoryCode
   = WAsyncUnused
   | WAsyncUnawaited
   | WCommandOption
+  | WCommandMisspelt
   | WSecretCommandLine
   | WRegexPattern
   | WDocParamUnknown
@@ -104,6 +105,7 @@ advisoryText c = case c of
   WAsyncUnawaited -> "W-ASYNC-UNAWAITED"
   WObsExport -> "W-OBS-EXPORT"
   WCommandOption -> "W-COMMAND-OPTION"
+  WCommandMisspelt -> "W-COMMAND-MISSPELT"
   WSecretCommandLine -> "W-SECRET-COMMAND-LINE"
   WRegexPattern -> "W-REGEX-PATTERN"
   WDocParamUnknown -> "W-DOC-PARAM-UNKNOWN"
