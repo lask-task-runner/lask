@@ -171,7 +171,7 @@ spec = beforeAll findLask $ do
           out `shouldSatisfy` isInfixOf "reached through bad → release_of"
           out `shouldNotSatisfy` isInfixOf "main.lask:5:"
           out `shouldSatisfy` isInfixOf "main.lask:7:"
-          out `shouldSatisfy` isInfixOf "E-TYPE-WITHIN-UNPROVEN [static]: 'network' is not known here without running the program"
+          out `shouldSatisfy` isInfixOf "E-TYPE-WITHIN-UNPROVEN [static]: 'network' or 'egress' is not known here without running the program"
           out `shouldSatisfy` isInfixOf "#local reaches the whole host"
           out `shouldSatisfy` isInfixOf "the volume \"/var/run/docker.sock\" gives what the host has, which within { volumes: false } of the module does not allow"
           out `shouldSatisfy` isInfixOf "'release_of' is named as a value"

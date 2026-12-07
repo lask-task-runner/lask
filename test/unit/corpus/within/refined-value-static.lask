@@ -1,0 +1,14 @@
+type Entry = String where!! length(it) > 0
+type Proved = String where length(it) > 0
+
+box(egress: Array<String>): Runnable = runnable(#alpine:3.22.2, egress = egress)
+
+assumed: Array<Entry> = ["registry.npmjs.org:443"]
+proved: Array<Proved> = ["registry.npmjs.org:443"]
+wide: Array<Entry> = ["registry.npmjs.org:443", "example.com:443"]
+
+// A value refined by its annotation is as static as one that is not.
+a() within { outbound: ["registry.npmjs.org:443"] } = $[box(assumed)] true
+b() within { outbound: ["registry.npmjs.org:443"] } = $[box(proved)] true
+c() within { outbound: ["registry.npmjs.org:443"] } = $[#alpine:3.22.2{ egress: assumed }] true
+d() within { outbound: ["registry.npmjs.org:443"] } = $[box(wide)] true  // expect: E-TYPE-WITHIN-EXCEEDED
