@@ -1,0 +1,9 @@
+volume = "cache"
+
+box(mounts: Array<String>): Runnable = runnable(#alpine:3.22.2, volumes = mounts)
+boxed(setup: Record<volumes: Array<String>>): Runnable = runnable(#alpine:3.22.2, volumes = setup.volumes)
+
+// An argument that only computes is static, as an option that does is.
+a() within { volumes: { "cache": "ro" } } = $[box(["#{volume}:/cache:ro"])] true
+b() within { volumes: { "cache": "ro" } } = $[boxed({ volumes: ["#{volume}:/cache:ro"] })] true
+c() within { volumes: { "cache": "ro" } } = $[box(["#{volume}:/cache"])] true  // expect: E-TYPE-WITHIN-EXCEEDED
