@@ -1,0 +1,11 @@
+// A variadic parameter whose element type is held assumed (4.7): an
+// argument not proven is not reported, and one refuted, or a constant
+// that breaks it, is advised on.
+type Pos = Number where it > 0
+type Reported = Number where!! it > 0
+
+noted(...ns: Array<Reported>): Number = size(ns)
+
+assumed(n: Number): Number = noted(n)
+assumed_constant(): Number = noted(0) // expect: W-REFINEMENT-REFUTED
+assumed_refuted(n: Pos): Number = noted(0 - n) // expect: W-REFINEMENT-REFUTED

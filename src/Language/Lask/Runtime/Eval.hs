@@ -11,6 +11,7 @@ module Language.Lask.Runtime.Eval
     topValue,
     castValue,
     castValueEither,
+    indefiniteArticle,
     CastMismatch (..),
     renderCastMismatch,
   )
@@ -19,6 +20,7 @@ where
 import Control.Concurrent.Async (waitCatch)
 import Control.Exception (Exception, catch, throwIO)
 import Control.Monad (foldM, when)
+import Data.Char (isLower, isUpper, toLower)
 import Data.Time.Clock (getCurrentTime)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
@@ -365,9 +367,10 @@ applyValue ctx fv pos kw = case fv of
     throwIO . runtimeFailure ERuntimeAccess $
       "cannot call a value of type " <> typeNameOf other
 
--- | A function as a message names it: an anonymous one by what made
--- it.
+-- | A function as a message names it: one a block binds by that name,
+-- and another anonymous one by what made it.
 shownName :: Lam -> Text
+shownName lam | Just n <- lamCalled lam = n
 shownName lam = case T.stripPrefix "<" (lamName lam) of
   Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
   Nothing -> lamName lam
@@ -396,15 +399,42 @@ checkContractShown secret ctx scope what k v = do
           <> ", which "
           <> ( case name of
                  _ | T.null p -> "does not satisfy any member of its type"
-                 Just n -> "is not " <> article n <> " " <> n <> " (it does not satisfy '" <> p <> "')"
+                 Just n -> "is not " <> indefiniteArticle n <> " " <> n <> " (it does not satisfy '" <> p <> "')"
                  Nothing -> "does not satisfy '" <> p <> "'"
              )
+
+-- | The article a type's name takes, by how its first letter is read
+-- aloud, close enough for the names types are given:
+--
+-- * a name that begins with a capital letter not followed by a small
+--   one, a single letter (@R@) or an acronym (@URL@, @SSHKey@), is
+--   read letter by letter, and takes "an" when the name of its first
+--   letter begins with a vowel sound: A E F H I L M N O R S X (an R,
+--   an SSHKey, a URL);
+-- * any other name takes "an" when it begins with a vowel letter,
+--   A E I O U (an Email, a Port), except a U read as "you" (a User,
+--   a Unit, a Uuid, a Url: a U before a vowel, before one consonant
+--   and then a vowel, or before "rl", other than the "un" of an
+--   Unknown, which is read as you only in "uni") and a word
+--   that begins with "one" or "eu" (a OneShot, a EuroPrice).
+indefiniteArticle :: Text -> Text
+indefiniteArticle n = case T.unpack n of
+  c : rest
+    | isUpper c, all (not . isLower) (take 1 rest) -> if c `elem` ("AEFHILMNORSX" :: String) then "an" else "a"
+    | readAsYou (map toLower (c : rest)) -> "a"
+    | toLower c `elem` ("aeiou" :: String) -> "an"
+  _ -> "a"
   where
-    -- An alias is named with the article English gives it by its
-    -- first letter, close enough for the names types are given.
-    article n
-      | T.take 1 (T.toLower n) `elem` ["a", "e", "i", "o", "u"] = "an"
-      | otherwise = "a"
+    vowel = (`elem` ("aeiou" :: String))
+    readAsYou w = case w of
+      'o' : 'n' : 'e' : _ -> True
+      'e' : 'u' : _ -> True
+      'u' : 'n' : 'i' : _ -> True
+      'u' : 'n' : _ -> False
+      'u' : 'r' : 'l' : _ -> True
+      'u' : x : _ | vowel x -> True
+      'u' : x : y : _ -> not (vowel x) && vowel y
+      _ -> False
 
 -- | A value in a refinement failure: a string as a literal writes it,
 -- a scalar as interpolation does, and anything else as JSON, cut short.
@@ -625,13 +655,11 @@ internal msg =
 -- | The stack frame of a function a failure leaves (spec 12.4): its
 -- name and where in it the failure was, @deploy (main.lask:12:3)@. An
 -- anonymous function is named after what made it, @lambda@, @async@ or
--- @try@, rather than by the generated name its position is in.
+-- @try@, and a function a block declares by its name (shownName),
+-- rather than by the generated name its position is in.
 stackFrame :: Lam -> LaskFailure -> Text
-stackFrame lam lf = shown <> " (" <> T.pack (lamModule lam) <> pos <> ")"
+stackFrame lam lf = shownName lam <> " (" <> T.pack (lamModule lam) <> pos <> ")"
   where
-    shown = case T.stripPrefix "<" (lamName lam) of
-      Just rest -> T.takeWhile (\ch -> ch /= '@' && ch /= '>') rest
-      Nothing -> lamName lam
     pos = case lfAt lf of
       Just (Span (Position _ l c) _) -> ":" <> T.pack (show l) <> ":" <> T.pack (show c)
       _ -> ""

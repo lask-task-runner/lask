@@ -11,6 +11,7 @@ module Language.Lask.Core.Refine
 where
 
 import Data.List (nub)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -50,6 +51,16 @@ refinementDiagnostics core =
               | pc <- lamChecks lam,
                 Just a <- [argOf lam pos kws (pcName pc)]
               ]
+              -- The arguments past the positional parameters are the
+              -- elements of the variadic one, each checked as its
+              -- element type's contract says.
+              <> concat
+                [ violations (argBinds lam pos kws) (paramWhat lam pc <> " at [" <> T.pack (show i) <> "]") a e
+                | pc <- lamChecks lam,
+                  Just (pcName pc) == lamVariadic lam,
+                  KArray e <- [pcContract pc],
+                  (i, a) <- zip [0 :: Int ..] (drop (length (lamPositional lam)) pos)
+                ]
       CLam lam ->
         concat
           [ violations (defaultBinds lam) ("the default of " <> paramWhat lam pc) d (pcContract pc)
@@ -69,7 +80,7 @@ refinementDiagnostics core =
       Just a -> Just a
       Nothing -> lookup x kws
     defaultBinds lam = [(x, d) | (x, Just d) <- lamKeywords lam]
-    paramWhat lam pc = "parameter '" <> pcName pc <> "' of " <> lamName lam
+    paramWhat lam pc = "parameter '" <> pcName pc <> "' of " <> fromMaybe (lamName lam) (lamCalled lam)
 
 -- | The arguments the command line gives a function, checked against
 -- the contracts of its refined parameters before anything runs (spec

@@ -1656,7 +1656,8 @@ elabLambdaExpecting ctx path locals sp mName expectedRet ps0 retAnn body = do
             lamKeywords = kwDefaults,
             lamBody = bodyCore,
             lamType = funTy,
-            lamChecks = checks
+            lamChecks = checks,
+            lamCalled = Nothing
           }
   pure (Core sp (CLam lam), funTy, params)
 
@@ -1690,6 +1691,24 @@ paramChecks ctx path params = go Map.empty
       k <- maybe (pure Nothing) (contractOf ctx path scope) ann
       more <- go (maybe scope (\t -> Map.insert n t scope) (Map.lookup n types)) rest
       pure ([ParamCheck n secret c | Just c <- [k]] <> more)
+
+-- | A lambda a block binds to a name, as it binds a function declared
+-- in it (6.5): the messages of its refinements (4.7) call it by that
+-- name, "the result of g", rather than "the lambda".
+calledBy :: Text -> Core -> Core
+calledBy n c = case coreF c of
+  CLam lam -> c {coreF = CLam lam {lamCalled = Just n, lamBody = result (lamBody lam)}}
+  _ -> c
+  where
+    result b = case coreF b of
+      CCheck v k what | what == "the result of the lambda" -> b {coreF = CCheck v k ("the result of " <> n)}
+      _ -> b
+
+-- | Whether an expression is written as a lambda.
+isLambda :: Expr -> Bool
+isLambda e = case exprF e of
+  ELambda {} -> True
+  _ -> False
 
 lambdaName :: Span -> Text
 lambdaName = generatedName "lambda"
@@ -2334,7 +2353,8 @@ infer ctx path locals (Expr sp f) = case f of
                 lamKeywords = [],
                 lamBody = Core (blockSpan body) (CDo bodyStmts),
                 lamType = TyFun [elemTy] bodyTy,
-                lamChecks = []
+                lamChecks = [],
+                lamCalled = Nothing
               }
         (fnName, resTy) =
           if bodyTy == TyVoid
@@ -2376,7 +2396,8 @@ mkThunk what path sp body ty =
         lamKeywords = [],
         lamBody = body,
         lamType = TyFun [] ty,
-        lamChecks = []
+        lamChecks = [],
+        lamCalled = Nothing
       }
 
 -- | @if (c) { t }@ without @else@ (spec 6.4). When the condition is
@@ -3101,7 +3122,8 @@ elabBin ctx path locals sp op a b mExpected = case op of
                     lamKeywords = [],
                     lamBody = bodyCore,
                     lamType = TyFun [ta] tc,
-                    lamChecks = []
+                    lamChecks = [],
+                    lamCalled = Nothing
                   }
           pure (Core sp (CLam lam), TyFun [ta] tc)
         _ ->
@@ -3207,7 +3229,7 @@ elabBlock ctx path locals0 (Block bsp stmts0) mExpected = withLocalContracts id 
               ren = Map.fromList [(v, TyVar (v <> tag)) | (v, _) <- vs]
               ty' = applySubst ren ty
           modify (\st -> st {stLocalBounds = stLocalBounds st <> Map.fromList [(v <> tag, b) | (v, Just b) <- vs], stLocalContracts = Map.delete n (stLocalContracts st)})
-          c' <- applySecrecy ssp n sec ty' lam
+          c' <- applySecrecy ssp n sec ty' (calledBy n lam)
           pure (c', ty')
       | otherwise = do
       annTy <- traverse (typeFromS ctx path) ann
@@ -3219,7 +3241,7 @@ elabBlock ctx path locals0 (Block bsp stmts0) mExpected = withLocalContracts id 
           c <- check ctx path locals e t
           pure (c, t)
         Nothing -> unannotated
-      c' <- applySecrecy ssp n sec t c
+      c' <- applySecrecy ssp n sec t (if isLambda e then calledBy n c else c)
       k <- maybe (pure Nothing) (contractOf ctx path Map.empty) ann
       modify (\st -> st {stLocalContracts = maybe (Map.delete n) (Map.insert n) k (stLocalContracts st)})
       pure (checked k ("the value of '" <> n <> "'") c', t)
@@ -3620,7 +3642,8 @@ elabTry ctx path locals sp body mCatch mFin mExpected discarded = do
                   lamKeywords = [],
                   lamBody = handlerCore,
                   lamType = TyFun [errorType] ty,
-                  lamChecks = []
+                  lamChecks = [],
+                  lamCalled = Nothing
                 }
        in Core sp (CApp (builtin "recover") [thunk, handlerLam] [])
 
@@ -5833,7 +5856,7 @@ resolveBuiltinOp ctx depth op inst = case inst of
           params = case ty of
             TyFun pts _ -> StaticParams (zip ps pts) Nothing [] []
             _ -> StaticParams [] Nothing [] []
-          lam = Lam op path ps Nothing [] (mk (map local ps)) ty []
+          lam = Lam op path ps Nothing [] (mk (map local ps)) ty [] Nothing
       done <- gets (Map.member key . stDecls)
       unless done $
         modify (\s -> s {stDecls = Map.insert key (CoreDecl path (snd key) [] ty (Core NoSpan (CLam lam)) (Just params) Map.empty) (stDecls s)})

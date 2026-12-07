@@ -1,0 +1,9 @@
+// A crossing inside the default of a keyword parameter is the
+// function's own (4.7): proven where the function is declared, once,
+// and not again at each call that leaves the parameter to it.
+type Pos = Number where it > 0
+
+need(n: Pos): Number = n
+with_default(n: Number, --e: Number = need(n)): Number = e // expect: E-TYPE-REFINEMENT-UNPROVEN
+called(): Number = with_default(0)
+called_again(): Number = with_default(1)
