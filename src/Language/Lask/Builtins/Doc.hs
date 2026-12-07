@@ -54,7 +54,7 @@ builtinDocs =
       ("abs", doc "15.2" ["`abs(x)` is the absolute value of `x`."]),
       ("floor", doc "15.2" ["`floor(x)` rounds `x` down to an integer."]),
       ("ceil", doc "15.2" ["`ceil(x)` rounds `x` up to an integer."]),
-      ("round", doc "15.2" ["`round(x)` rounds `x` to the nearest integer."]),
+      ("round", doc "15.2" ["`round(x)` rounds `x` to the nearest integer, a half to the even one: `round(2.5)` is `2`."]),
       ("min", doc "15.2" ["`min(a, b)` returns the smaller argument, or `a` when they are equal."]),
       ("max", doc "15.2" ["`max(a, b)` returns the larger argument, or `a` when they are equal."]),
       ("sum", doc "15.2" ["`sum(xs)` adds the elements from left to right. The sum of an empty array is `0`."]),
@@ -62,10 +62,11 @@ builtinDocs =
         doc
           "15.2"
           [ "`pow(base, exponent)` raises `base` to `exponent`, which need not be an integer. `pow(0, 0)` is `1`.",
+            "Of an integer exponent it is exact; of any other, rounded to 34 significant digits.",
             "A result that is not a real number is `E-RUNTIME-VALUE`."
           ]
       ),
-      ("sqrt", doc "15.2" ["`sqrt(x)` is the square root of `x`.", "A negative `x` is `E-RUNTIME-VALUE`."]),
+      ("sqrt", doc "15.2" ["`sqrt(x)` is the square root of `x`: exact when it ends, as `sqrt(0.0625)` is `0.25`, and otherwise rounded to 34 significant digits.", "A negative `x` is `E-RUNTIME-VALUE`."]),
       ( "clamp",
         doc
           "15.2"

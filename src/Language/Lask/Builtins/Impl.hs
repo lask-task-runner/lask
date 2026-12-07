@@ -51,6 +51,7 @@ import Language.Lask.Runtime.CancelScope (cancelScope, spawnInScopes, withScope)
 import Language.Lask.Runtime.Guard (Guard)
 import Language.Lask.Runtime.Secrets (maskSecrets, registerSecret)
 import Language.Lask.Number (fitNumber)
+import Language.Lask.Number.Exact (power, roundHalfEven, squareRoot)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (failureMessage)
 import System.Entropy (getEntropy)
@@ -135,20 +136,20 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- the floor of 2.0000000000000001 would be 2's.
   ("floor", [VNumber a]) -> num (fromInteger (floor a))
   ("ceil", [VNumber a]) -> num (fromInteger (ceiling a))
-  ("round", [VNumber a]) -> num (fromInteger (round (toRealTo a)))
+  ("round", [VNumber a]) -> num (fromInteger (roundHalfEven a))
   ("min", [VNumber a, VNumber b]) -> num (min a b)
   ("max", [VNumber a, VNumber b]) -> num (max a b)
   -- Summed one at a time, so that a sum past the range of Number
   -- fails before its digits grow without bound.
   ("sum", [VArray xs]) -> VNumber <$> foldM (\acc n -> arithResult "sum" (acc + n)) 0 [n | VNumber n <- V.toList xs]
-  ("pow", [VNumber a, VNumber b]) ->
-    let r = toRealTo a ** toRealTo b
-     in if isNaN r || isInfinite r
-          then throwIO (domainError "pow is not a real number for these arguments")
-          else num (fromFloatDigits r)
+  -- Exact where the result is a decimal that ends, and otherwise
+  -- rounded as a quotient is (spec 15.2).
+  ("pow", [VNumber a, VNumber b]) -> case power a b of
+    Left why -> throwIO (domainError (T.pack why))
+    Right r -> VNumber <$> arithResult "pow" r
   ("sqrt", [VNumber a])
     | a < 0 -> throwIO (domainError "sqrt of a negative number")
-    | otherwise -> num (fromFloatDigits (sqrt (toRealTo a)))
+    | otherwise -> num (squareRoot a)
   ("clamp", [VNumber v, VNumber lo, VNumber hi])
     | lo > hi -> throwIO (domainError "clamp was given a low bound above its high bound")
     | otherwise -> num (max lo (min hi v))
