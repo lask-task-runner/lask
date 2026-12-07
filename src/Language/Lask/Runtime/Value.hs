@@ -19,7 +19,6 @@ module Language.Lask.Runtime.Value
     quoteString,
     arithResult,
     divNumber,
-    quotient,
     remainder,
     errorValue,
     runtimeFailure,
@@ -33,8 +32,7 @@ import Control.Concurrent.Async (Async)
 import Control.Exception (Exception, throwIO)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Ratio (denominator, numerator)
-import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, isInteger, scientific)
+import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, isInteger)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Vector (Vector)
@@ -42,6 +40,7 @@ import qualified Data.Vector as V
 import Language.Lask.Core.AST (Lam)
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Number (fitNumber)
+import Language.Lask.Number.Exact (quotient)
 import Language.Lask.Span (Span (..))
 import Numeric (showHex)
 
@@ -186,59 +185,6 @@ divNumber what a b = arithResult what (quotient a b)
 -- of the numbers themselves, exactly.
 remainder :: Scientific -> Scientific -> Scientific
 remainder a b = a - b * fromInteger (floor (toRational a / toRational b))
-
--- | The quotient of a nonzero divisor: exact when its decimal ends, as
--- it always does of a divisor such as 2, 8, 10 or 0.25, and otherwise
--- rounded to 'quotientDigits' significant digits, half to even. Its
--- range is not checked.
---
--- >>> quotient 10 4
--- 2.5
--- >>> quotient 100000000000000000001 1
--- 1.00000000000000000001e20
--- >>> quotient 10 3
--- 3.333333333333333333333333333333333
--- >>> quotient 2 3
--- 0.6666666666666666666666666666666667
-quotient :: Scientific -> Scientific -> Scientific
-quotient a b = case ending r of
-  Just q -> q
-  Nothing -> significant quotientDigits r
-  where
-    r = toRational a / toRational b
-
--- | The significant digits of a quotient whose decimal does not end:
--- those of an IEEE 754 decimal128.
-quotientDigits :: Int
-quotientDigits = 34
-
--- | A rational as the decimal it is, when that ends: when its reduced
--- denominator has no prime factor but 2 and 5.
-ending :: Rational -> Maybe Scientific
-ending r
-  | rest /= 1 = Nothing
-  | otherwise = Just (scientific (numerator r * (10 ^ k `div` d)) (negate k))
-  where
-    d = denominator r
-    (twos, afterTwos) = factor 2 d
-    (fives, rest) = factor 5 afterTwos
-    k = max twos fives
-    factor p n
-      | n `mod` p == 0 = let (c, m) = factor p (n `div` p) in (c + 1, m)
-      | otherwise = (0 :: Int, n)
-
--- | A nonzero rational rounded to @p@ significant digits, half to even.
-significant :: Int -> Rational -> Scientific
-significant p r = scientific (round (r / 10 ^^ shift)) shift
-  where
-    shift = leading (abs r) - p + 1
-    -- The exponent of the leading digit of a positive rational.
-    leading x = settle (length (show (numerator x)) - length (show (denominator x)))
-      where
-        settle e
-          | 10 ^^ e > x = settle (e - 1)
-          | 10 ^^ (e + 1) <= x = settle (e + 1)
-          | otherwise = e
 
 -- | Text used by string\/command interpolation (spec 6.6).
 stringify :: Value -> Text

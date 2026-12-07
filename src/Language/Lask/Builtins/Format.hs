@@ -15,7 +15,8 @@ where
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as Map
-import Data.Scientific (Scientific, fromFloatDigits, isInteger, toRealFloat)
+import Data.Int (Int64)
+import Data.Scientific (Scientific, fromFloatDigits, toBoundedInteger, toRealFloat)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -104,7 +105,9 @@ tomlValue v = case v of
   VString t -> Right (TomlV.Text t)
   VBool b -> Right (TomlV.Bool b)
   VNumber n
-    | isInteger n -> Right (TomlV.Integer (truncate (toRealFloat n :: Double)))
+    -- A TOML integer is of 64 bits; any other number is a float, a
+    -- double, which is as near as TOML can hold it.
+    | Just i <- (toBoundedInteger n :: Maybe Int64) -> Right (TomlV.Integer (toInteger i))
     | otherwise -> Right (TomlV.Double (toRealFloat n))
   VArray xs -> TomlV.List <$> mapM tomlValue (V.toList xs)
   _ -> case entriesOf v of

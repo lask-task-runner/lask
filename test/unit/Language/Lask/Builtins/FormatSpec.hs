@@ -48,6 +48,9 @@ spec = do
     it "round-trips through encode" $ do
       let v = vmap [("name", VString "lask"), ("port", VNumber 8080)]
       (encodeFormat "toml" v >>= decodeFormat "toml") `shouldBe` Right v
+    it "writes a whole number of 64 bits exactly, past what a double holds" $ do
+      let v = vmap [("id", VNumber 9007199254740993), ("ratio", VNumber 0.5)]
+      (encodeFormat "toml" v >>= decodeFormat "toml") `shouldBe` Right v
     it "refuses a top level that is not an object" $
       codeOf (encodeFormat "toml" (varr [VNumber 1])) `shouldBe` Just ERuntimeValue
     it "reports malformed input as E-IO-DATA-DECODE" $

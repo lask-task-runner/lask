@@ -27,6 +27,7 @@ import Data.Map.Strict (Map)
 import Data.Maybe (isNothing)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -217,10 +218,9 @@ evalNode ctx scope (Core sp f) = case f of
     case (kind, container, idx) of
       (IdxArray, VArray xs, VNumber n) ->
         let len = V.length xs
-            asInt = round (realToFrac n :: Double) :: Int
-         in if fromIntegral asInt == n && asInt >= 0 && asInt < len
-              then pure (xs V.! asInt)
-              else
+         in case toBoundedInteger n :: Maybe Int of
+              Just k | k >= 0 && k < len -> pure (xs V.! k)
+              _ ->
                 throwIO . runtimeFailure ERuntimeAccess $
                   "array index out of range: " <> formatNumber n <> " (length " <> T.pack (show len) <> ")"
       (IdxMap, VMap m, VString k) -> case Map.lookup k m of
