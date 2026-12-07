@@ -20,6 +20,7 @@ module Language.Lask.Prover.Smt
   )
 where
 
+import Data.List (sortOn)
 import Data.Ratio (denominator, numerator)
 import Data.Scientific (Scientific, base10Exponent, coefficient, fromRationalRepetend, normalize, scientific)
 import Data.Text (Text)
@@ -179,7 +180,9 @@ rationalValue t = rational (T.words (T.filter (\ch -> ch /= '(' && ch /= ')') t)
 -- first: 0, then the number cut to no decimal place, then to one, and
 -- so on to six, each rounded and then towards either side, then the
 -- number cut to one, two and three significant digits, which is what
--- shortens one very large or very small. None when the number is short
+-- shortens one very large or very small; those of fewer significant
+-- digits first, so that a number of hundreds of digits is not cut to
+-- a whole one of hundreds still. None when the number is short
 -- already: no more than two decimal places, and less than a million.
 --
 -- >>> map shownNumber (simpler (4999 / 10000 - 1 / 10 ^ 30))
@@ -190,10 +193,12 @@ rationalValue t = rational (T.words (T.filter (\ch -> ch /= '(' && ch /= ')') t)
 -- []
 -- >>> map shownNumber (simpler (2 / 10 ^ 162))
 -- ["0","1","0.1","0.01","0.001","0.0001","0.00001","0.000001"]
+-- >>> take 3 (map shownNumber (simpler (89884656743115785 * 10 ^ 291 + 1 / 100)))
+-- ["0","9e307","8.99e307"]
 simpler :: Rational -> [Scientific]
 simpler r
   | short = []
-  | otherwise = map fromRational (filter (/= r) (unique (0 : concat [[cut round k, cut floor k, cut ceiling k] | k <- [0 .. 6 :: Int]] <> [significant k | r /= 0, k <- [1 .. 3]])))
+  | otherwise = sortOn digits (map fromRational (filter (/= r) (unique (0 : concat [[cut round k, cut floor k, cut ceiling k] | k <- [0 .. 6 :: Int]] <> [significant k | r /= 0, k <- [1 .. 3]]))))
   where
     short = abs r < 1000000 && denominator (r * 100) == 1
     cut f k = fromInteger (f (r * 10 ^ k)) / 10 ^ k
@@ -206,6 +211,7 @@ simpler r
       where
         lo = negate (length (show (denominator a))) - 1
     unique = foldr (\x xs -> x : filter (/= x) xs) []
+    digits n = length (show (abs (coefficient (normalize n))))
 
 -- | A number shown in a message: whole when it has few digits, and
 -- otherwise cut in the middle, with the count of its digits, since no
