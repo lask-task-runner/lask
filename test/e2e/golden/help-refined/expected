@@ -3,15 +3,15 @@ exit: 0
 deploy - Deploys the service.
 
 Usage:
-  lask run deploy <hosts> [--replicas <Number>] [--port <Number>] [--ports <Array<Number>>]
+  lask run deploy <hosts> [--replicas <Replicas>] [--port <Port>] [--ports <Array<Port>>]
 
 Parameters:
   hosts : Array<String> where size(it) > 0
       Where it runs.
-  --replicas : Number where it > 0 = 1
+  --replicas : Replicas (Number where it > 0) = 1
       How many copies run.
-  --port : Number where it >= 1 && it <= 65535 && floor(it) == it = 8080
-  --ports : Array<(Number where it >= 1 && it <= 65535 && floor(it) == it)> = []
+  --port : Port (Number where it >= 1 && it <= 65535 && floor(it) == it) = 8080
+  --ports : Array<Port (Number where it >= 1 && it <= 65535 && floor(it) == it)> = []
 
 Returns:
   String where length(it) > 0

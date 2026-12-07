@@ -34,11 +34,11 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Doc (DocComment (..))
-import Language.Lask.Core.AST (Core (..), CoreF (..), Lam (..), ParamCheck (..), renderRefinedType)
+import Language.Lask.Core.AST (Core (..), CoreF (..), Lam (..), ParamCheck (..), renderAliasedType, renderRefinedType)
 import Language.Lask.Elaborate (CoreDecl (..), StaticParams (..), declContract)
 import Language.Lask.Span (Position (..), Span (..), spanText)
 import qualified Language.Lask.Syntax.AST as AST
-import Language.Lask.Types (Type (..), renderBound, renderType, varDisplay)
+import Language.Lask.Types (Type (..), renderBound, varDisplay)
 import Language.Lask.Utils (cliPath, snakeToKebab)
 
 data ParamKind = ParamPositional | ParamVariadic | ParamKeyword
@@ -191,7 +191,7 @@ buildFunctionHelp path src decl mCore doc envs =
       Nothing -> AST.renderSType <$> ann
 
     plainTypeOf field n ann = case params of
-      Just sp -> renderType <$> lookup n (field sp)
+      Just sp -> (`renderAliasedType` paramContract n) <$> lookup n (field sp)
       Nothing -> AST.renderSType . unrefined <$> ann
 
     unrefined t = case AST.stypeF t of
