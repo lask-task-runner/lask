@@ -84,10 +84,21 @@ spec = describe "proveDecl" $ do
     r `shouldSatisfy` (/= Nothing)
 
   it "shows no values that break only a quotient left unknown" $
-    -- Odd n is never 0, though some unknown quotient lets n / 2 make
-    -- it so: 0 is not shown.
-    verdictsOf (program "floor(n) == n && floor(n / 2) * 2 != n ? n : 1" "it != 0")
+    -- 1 is never odd, though some unknown quotient lets (n + 1) / d
+    -- make it so, of a divisor d that is 2 but not a literal: 1 is not
+    -- shown.
+    verdictsOf (program "floor(n) == n && floor((n + 1) / (n * 0 + 2)) * 2 != n + 1 ? n : 2" "it != 1")
       `shouldReturn` [Unproven Nothing]
+
+  it "knows a quotient of a literal divisor of twos and fives exactly (spec 6.2)" $ do
+    verdictsOf (program "floor(n) == n && floor(n / 2) * 2 != n ? n : 1" "it != 0")
+      `shouldReturn` [Proven]
+    verdictsOf (programOf "Number where it == 100000000000000000001" "n / 1" "it == 100000000000000000001") `shouldReturn` [Proven]
+    verdictsOf (programOf "Number where it == 7" "n / 0.25 / 4" "it == 7") `shouldReturn` [Proven]
+
+  it "knows a quotient of any other literal divisor within its 34 significant digits" $ do
+    verdictsOf (programOf "Number where it >= 0 && it <= 100" "n / 3" "it >= 0 && it <= 34") `shouldReturn` [Proven]
+    verdictsOf (programOf "Number where it > 0" "n / 3" "it >= 0") `shouldReturn` [Proven]
 
   it "shows values that a quotient leads to, as division gives it" $ do
     let src = program "floor(n) == n && floor(n / 2) * 2 == n ? n : 1" "it < 7"

@@ -84,7 +84,7 @@ examples =
     holds "add" "add(0.1, 0.2) == 0.1 + 0.2",
     holds "mul" "mul(0.1, 3) == 0.1 * 3",
     holds "div" "div(10, 3) == 10 / 3",
-    is "div" "div(10, 3)" "3.3333333333333335",
+    is "div" "div(10, 3)" "3.333333333333333333333333333333333",
     -- A result beyond the range of Number (4.1) is refused, and one
     -- too small to tell from zero is zero.
     fails "mul" "mul(to_number(\"1e308\"), 10)" ERuntimeValue,
