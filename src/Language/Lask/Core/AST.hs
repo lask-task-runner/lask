@@ -23,6 +23,7 @@ module Language.Lask.Core.AST
     predicatesHeld,
     onlyHeld,
     renderRefinedType,
+    renderAliasedType,
     coreChildren,
     transformCore,
     substCoreTypes,
@@ -194,10 +195,13 @@ onlyHeld r k = case k of
 -- they are held alike, and otherwise follow one another in order,
 -- @Number where!! it > 0 where it < 10@. A refined part of a
 -- composite type is parenthesized: @Array<(Number where it > 0)>@ is
--- no type the grammar reads, and says what is checked.
+-- no type the grammar reads, and says what is checked. A type that is
+-- a refined alias is shown by its name too, before what it stands for:
+-- @Port (Number where it >= 1 && ...)@, @Array<Port (Number where ...)>@.
 renderRefinedType :: Type -> Maybe Contract -> Text
 renderRefinedType t Nothing = renderType t
 renderRefinedType t (Just k) = case (k, t) of
+  (KWhere _ _ _ _ (Just n), _) -> n <> " (" <> renderRefinedType t (Just (unnamed k)) <> ")"
   (KWhere {}, _) -> case groups (predicates k) of
     gs -> T.unwords (renderType t : [refinementKeyword r <> " " <> conj ps | (r, ps) <- gs])
   (KArray e, TyArray et) -> "Array<" <> nested et e <> ">"
@@ -225,8 +229,32 @@ renderRefinedType t (Just k) = case (k, t) of
     conj [p] = p
     conj ps = T.intercalate " && " ["(" <> p <> ")" | p <- ps]
     nested et e = case e of
-      KWhere {} -> "(" <> renderRefinedType et (Just e) <> ")"
+      KWhere _ _ _ _ Nothing -> "(" <> renderRefinedType et (Just e) <> ")"
       _ -> renderRefinedType et (Just e)
+    unnamed c = case c of
+      KWhere r p core inner _ -> KWhere r p core inner Nothing
+      _ -> c
+
+-- | A type as a usage line shows it (spec 11.6): each part that is a
+-- refined alias by the alias's name, @--port <Port>@,
+-- @--ports <Array<Port>>@, and any other part as its type, without
+-- predicates.
+renderAliasedType :: Type -> Maybe Contract -> Text
+renderAliasedType t Nothing = renderType t
+renderAliasedType t (Just k) = case (k, t) of
+  (KWhere _ _ _ _ (Just n), _) -> n
+  (KArray e, TyArray et) -> "Array<" <> renderAliasedType et (Just e) <> ">"
+  (KMap e, TyMap et) -> "Map<" <> renderAliasedType et (Just e) <> ">"
+  (KRecord fs, TyRecord fts) ->
+    "Record<"
+      <> T.intercalate
+        ", "
+        [ n <> (if fieldOptional fld then "?" else "") <> ": " <> renderAliasedType (fieldType fld) (lookup n fs)
+        | (n, fld) <- Map.toList fts
+        ]
+      <> ">"
+  (KUnion ms, _) -> T.intercalate " | " [renderAliasedType m c | (m, c) <- ms]
+  _ -> renderType t
 
 data CorePart = CPText Text | CPExpr Core
   deriving (Show, Eq)

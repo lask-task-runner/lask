@@ -3,14 +3,14 @@ exit: 0
 serve - Serves the site.
 
 Usage:
-  lask run serve <name> [--port <Number>] [--ports <Array<Number>>] [--big <Number>]
+  lask run serve <name> [--port <Low>] [--ports <Array<Port>>] [--big <Big>]
 
 Parameters:
   name : String where!! length(it) > 0
       What it is called.
-  --port : Number where!! (it >= 1 && it <= 65535) && (it < 1024) = 80
-  --ports : Array<(Number where!! it >= 1 && it <= 65535)> = []
-  --big : Number where!! (it >= 1 && it <= 65535) && (it < 1024) where it > 10 = 80
+  --port : Low (Number where!! (it >= 1 && it <= 65535) && (it < 1024)) = 80
+  --ports : Array<Port (Number where!! it >= 1 && it <= 65535)> = []
+  --big : Big (Number where!! (it >= 1 && it <= 65535) && (it < 1024) where it > 10) = 80
 
 Returns:
   String where!! length(it) > 0
