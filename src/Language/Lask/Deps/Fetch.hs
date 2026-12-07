@@ -13,12 +13,15 @@ module Language.Lask.Deps.Fetch
     ensureEntry,
     syncAll,
     resolveGitRev,
+    latestGitTag,
+    latestReleaseTag,
   )
 where
 
 import Control.Exception (IOException, try)
 import Control.Monad (mfilter, unless, when)
-import Data.Maybe (isNothing)
+import Data.Char (isDigit)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -369,3 +372,35 @@ resolveGitRev url rev
         Right _ -> Nothing
   where
     isFullSha t = T.length t == 40 && T.all (`elem` ("0123456789abcdef" :: String)) t
+
+-- | The latest release tag of a repository, for a @deps add@ that
+-- gives no @--rev@ (spec 11.5). The tags are listed with
+-- @git ls-remote@; the failure says why none was chosen.
+latestGitTag :: Text -> IO (Either Text Text)
+latestGitTag url = do
+  -- `--` ends the options, so the URL is never read as one.
+  r <- runToolOut "git" ["ls-remote", "--tags", "--refs", "--", T.unpack url]
+  pure $ case r of
+    Left e -> Left ("git ls-remote failed for " <> url <> ": " <> e)
+    Right out ->
+      let tags = mapMaybe (T.stripPrefix "refs/tags/") [ref | (_ : ref : _) <- map T.words (T.lines out)]
+       in maybe
+            (Left ("no release tag (MAJOR.MINOR.PATCH, optionally prefixed with 'v') in " <> url <> "; give one with --rev"))
+            Right
+            (latestReleaseTag tags)
+
+-- | The highest of the tags that name a release: @MAJOR.MINOR.PATCH@
+-- in decimal, optionally prefixed with @v@. A pre-release
+-- (@v1.0.0-rc1@) or anything else is not one. Between two tags of one
+-- version (@v1.0.0@ and @1.0.0@) the choice does not depend on the
+-- order they are listed in.
+latestReleaseTag :: [Text] -> Maybe Text
+latestReleaseTag tags = case [(v, t) | t <- tags, Just v <- [releaseVersion t]] of
+  [] -> Nothing
+  vs -> Just (snd (maximum vs))
+  where
+    releaseVersion :: Text -> Maybe [Integer]
+    releaseVersion t = case T.splitOn "." (fromMaybe t (T.stripPrefix "v" t)) of
+      parts@[_, _, _] | all number parts -> Just (map (read . T.unpack) parts)
+      _ -> Nothing
+    number p = not (T.null p) && T.all isDigit p
