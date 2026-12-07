@@ -266,6 +266,7 @@ advises c lask = withProject [("main.lask", src)] $ \dir -> do
       WAsyncUnused -> ("f(): String = do {\n  async \"x\"\n  \"done\"\n}\n", ["check"])
       WAsyncUnawaited -> ("f(): String = do {\n  h = async \"x\"\n  \"ok\"\n}\n", ["eval", "f"])
       WCommandOption -> ("command { \"go\" } on #golang:1.25 schema { \"go\": { root: { options: [{ names: [\"-v\"] }] } } }\nv() = $ go -x\n", ["check"])
+      WCommandMisspelt -> ("command { \"python\" } on #python:3.12.14-alpine3.24\nv() = $ pyhton -V && python -V\n", ["check"])
       WSecretCommandLine -> ("token!!: String = get_env(\"TOKEN\")\ninline(): String = $[#alpine:3.20] echo #{token}\n", ["check"])
       WRegexPattern -> ("f(s: String): Bool = regex_test(s, \"a(b\")\n", ["check"])
       WDocParamUnknown -> ("// Greets.\n// @param nmae who\ngreet(name: String): String = name\n", ["check"])
