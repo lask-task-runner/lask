@@ -135,6 +135,7 @@ decide st ob = case obGoal ob of
       Unsat -> Proven
       Unknown why
         | weaker [failing] -> Proven
+        | provenExactly -> Proven
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
       -- The facts hold together, so the crossing is reached: one that
@@ -143,6 +144,7 @@ decide st ob = case obGoal ob of
         case solve (script Loose [goal]) [] of
           Unsat -> Refuted
           _ | weaker [goal] -> Refuted
+          _ | provenExactly -> Proven
           _ ->
             -- Values found loosely may break the goal only in a range
             -- of numbers other than the true one, as a product that is
@@ -155,6 +157,11 @@ decide st ob = case obGoal ob of
                 _ -> Nothing
     where
       failing = "(not " <> goal <> ")"
+      -- What holds loosely holds exactly, but not the other way: a sum
+      -- of numbers up to 1e20 may be beyond a range that is only above
+      -- 1e15. What is neither proven nor refuted loosely is asked again
+      -- of the range itself, within the smaller limit.
+      provenExactly = solveExactly (script Exact [failing]) [] == Unsat
       solveExactly = solveLimited exactLimit
       -- Whether assertions cannot hold with what is known, asked of
       -- less than all of it when all of it is not decided: of the
@@ -547,8 +554,9 @@ minNum = "num.tiny"
 -- it is known only that the largest magnitude is above @1e15@ and the
 -- least below @1e-15@, which the true ones are: what holds of every
 -- range of those holds of the true one, so that a proof or a refutation
--- made loosely stands, and values that break a goal loosely are shown
--- only when they break it exactly.
+-- made loosely stands, values that break a goal loosely are shown
+-- only when they break it exactly, and a goal neither proven nor
+-- refuted loosely is asked exactly, within a smaller limit.
 data Bounds = Loose | Exact
 
 boundsOf :: Bounds -> [Term]
