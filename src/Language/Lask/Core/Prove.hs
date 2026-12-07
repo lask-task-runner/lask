@@ -45,6 +45,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Maybe (catMaybes, fromMaybe)
+import Data.Ratio (numerator)
 import Text.Read (readMaybe)
 import Data.Scientific (scientific)
 import Data.Text (Text)
@@ -55,9 +56,10 @@ import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (.
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Integral (integral)
 import Language.Lask.Prover.Regex (searchRegex)
+import Language.Lask.Number (fitNumber)
 import Language.Lask.Prover.Smt (briefNumber, decimalValue, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
-import Language.Lask.Runtime.Value (doubleQuotient, formatNumber, remainder)
+import Language.Lask.Runtime.Value (formatNumber, quotient, remainder)
 import Language.Lask.Span (Span)
 import Language.Lask.Types (Field (..), Refinement (..), Type (..))
 
@@ -160,8 +162,10 @@ decide st ob = case obGoal ob of
       -- What holds loosely holds exactly, but not the other way: a sum
       -- of numbers up to 1e20 may be beyond a range that is only above
       -- 1e15. What is neither proven nor refuted loosely is asked again
-      -- of the range itself, within the smaller limit.
-      provenExactly = solveExactly (script Exact [failing]) [] == Unsat
+      -- of the range itself, within the smaller limit, and of the whole
+      -- numbers alone: that a square is within the range bounds what is
+      -- squared, which Z3 finds of whole numbers only so.
+      provenExactly = any ((== Unsat) . (`solveExactly` [])) [script Exact [failing], integral (script Exact [failing])]
       solveExactly = solveLimited exactLimit
       -- Whether assertions cannot hold with what is known, asked of
       -- less than all of it when all of it is not decided: of the
@@ -275,7 +279,7 @@ decide st ob = case obGoal ob of
         then pure ([], [])
         else do
           q <- case how of
-            Quotient -> doubleQuotient a b
+            Quotient -> fitNumber (quotient a b)
             Remainder -> Just (remainder a b)
           let at = ["(= " <> x <> " " <> realLit a <> ")", "(= " <> y <> " " <> realLit b <> ")"]
               is = "(= " <> v <> " " <> realLit q <> ")"
@@ -738,6 +742,14 @@ merge b x y = pure (cases [(b, x), (notT b, y)])
 binary :: PrimOp -> Sym -> Sym -> M (Term, Sym)
 binary op a0 b0 = each2 a0 b0 (binary1 op)
 
+-- | Whether a whole number has no prime factor but 2 and 5.
+onlyTwosAndFives :: Integer -> Bool
+onlyTwosAndFives n
+  | n == 1 = True
+  | n `mod` 2 == 0 = onlyTwosAndFives (n `div` 2)
+  | n `mod` 5 == 0 = onlyTwosAndFives (n `div` 5)
+  | otherwise = False
+
 binary1 :: PrimOp -> Sym -> Sym -> M (Term, Sym)
 binary1 op a b = case op of
   PAdd -> numeric "+"
@@ -747,10 +759,32 @@ binary1 op a b = case op of
     na <- asNum a
     nb <- asNum b
     case (na, nb) of
+      -- A literal divisor whose digits are a product of twos and fives
+      -- divides every number to a decimal that ends, which is the
+      -- quotient itself (6.2).
+      (Just x, Just y)
+        | Just c <- rationalValue y,
+          c /= 0,
+          onlyTwosAndFives (abs (numerator c)) -> do
+            (d, v) <- arith ("(/ " <> x <> " " <> y <> ")")
+            pure (conj ["(not (= " <> y <> " 0.0))", d], SNum v)
       (Just x, Just y) -> do
         declare "ldiv" "(declare-fun ldiv (Real Real) Real)"
         v <- named ("(ldiv " <> x <> " " <> y <> ")")
         modify (\s -> s {sQuotients = sQuotients s <> [(x, y, v, Quotient)]})
+        -- Rounding keeps the sign of the quotient, or makes it 0.
+        axiom ("(=> (or (and (>= " <> x <> " 0.0) (> " <> y <> " 0.0)) (and (<= " <> x <> " 0.0) (< " <> y <> " 0.0))) (>= " <> v <> " 0.0))")
+        axiom ("(=> (or (and (<= " <> x <> " 0.0) (> " <> y <> " 0.0)) (and (>= " <> x <> " 0.0) (< " <> y <> " 0.0))) (<= " <> v <> " 0.0))")
+        -- Of a literal divisor the quotient is the exact one rounded to
+        -- 34 significant digits, unless it is too small and so 0.
+        case rationalValue y of
+          Just c | c /= 0 -> do
+            let exact = "(/ " <> x <> " " <> y <> ")"
+                off = "(- " <> v <> " " <> exact <> ")"
+                size = "(ite (< " <> exact <> " 0.0) (- " <> exact <> ") " <> exact <> ")"
+                bound = "(* " <> realLit (scientific 5 (-34)) <> " " <> size <> ")"
+            axiom ("(or (= " <> v <> " 0.0) (and (<= " <> off <> " " <> bound <> ") (>= " <> off <> " (- " <> bound <> "))))")
+          _ -> pure ()
         pure ("(not (= " <> y <> " 0.0))", SNum v)
       _ -> (,) "true" . SNum <$> (numVar =<< freshName "_")
   PEq -> (,) "true" <$> (SBool <$> equal a b)
