@@ -109,12 +109,13 @@ guardHost g
   | otherwise = pure ()
 
 -- | A container run, by the arguments of the engine client's @run@,
--- given the base directory and, for a container placed with an egress
--- proxy (10.12), the network it is placed on and the entries it lists.
-guardRun :: Guard -> FilePath -> Maybe (Text, [EgressEntry]) -> [String] -> IO ()
-guardRun g base egress argv
+-- given the base directory, for a container placed with an egress
+-- proxy (10.12) the network it is placed on and the entries it lists,
+-- and the paths given @"none"@ that the host does not have.
+guardRun :: Guard -> FilePath -> Maybe (Text, [EgressEntry]) -> [Text] -> [String] -> IO ()
+guardRun g base egress absent argv
   | not (guardActive g) = pure ()
-  | otherwise = guardObserved g (observedAccess base egress argv)
+  | otherwise = guardObserved g (observedAccess base egress absent argv)
 
 -- | Hold what 'observedAccess' read to every bound of the guard: an
 -- argument it could not account for exceeds them all.
@@ -149,19 +150,24 @@ missed g b (why, component) =
 -- | The access set of a container run (spec 10.11), read from the
 -- arguments of the engine client's @run@ as 'Language.Lask.Runtime.Container.runArgs'
 -- writes them, with no regard to the run options they were made from.
--- An argument it cannot account for is 'Left': one that may reach past
+-- A path given @"none"@ that the host does not have is not mounted,
+-- since there is nothing to hide (10.2): the run options name those,
+-- and they are read as hidden, as static verification reads them. An
+-- argument it cannot account for is 'Left': one that may reach past
 -- the container in a way no access set has a place for.
 --
--- >>> observedAccess "/p" Nothing ["run", "--rm", "--mount", "type=bind,source=/p,target=/work,readonly", "-w", "/work", "--network", "none", "alpine", "true"]
+-- >>> observedAccess "/p" Nothing [] ["run", "--rm", "--mount", "type=bind,source=/p,target=/work,readonly", "-w", "/work", "--network", "none", "alpine", "true"]
 -- Right (AccessSet (Just [(".",ModeRo)]) (Just []) (Just (NetReach NetNone (Just "none"))) (Just []))
--- >>> observedAccess "/p" Nothing ["run", "--mount", "type=bind,source=/p,target=/work", "--mount", "type=bind,source=/p/dist,target=/work/dist", "--mount", "type=tmpfs,destination=/work/.git", "alpine"]
+-- >>> observedAccess "/p" Nothing [] ["run", "--mount", "type=bind,source=/p,target=/work", "--mount", "type=bind,source=/p/dist,target=/work/dist", "--mount", "type=tmpfs,destination=/work/.git", "alpine"]
 -- Right (AccessSet (Just [(".",ModeRw),(".git",ModeNone),("dist",ModeRw)]) (Just []) (Just (NetReach NetDefault Nothing)) (Just []))
--- >>> observedAccess "/p" Nothing ["run", "--volume", "/var/run/docker.sock:/s", "alpine"]
+-- >>> observedAccess "/p" Nothing [".env"] ["run", "--mount", "type=bind,source=/p,target=/work", "alpine"]
+-- Right (AccessSet (Just [(".",ModeRw),(".env",ModeNone)]) (Just []) (Just (NetReach NetDefault Nothing)) (Just []))
+-- >>> observedAccess "/p" Nothing [] ["run", "--volume", "/var/run/docker.sock:/s", "alpine"]
 -- Right (HostAccess "the volume \"/var/run/docker.sock\" gives what the host has")
--- >>> observedAccess "/p" Nothing ["run", "--privileged", "alpine"]
+-- >>> observedAccess "/p" Nothing [] ["run", "--privileged", "alpine"]
 -- Left "the engine is given --privileged, which no access set has a place for"
-observedAccess :: FilePath -> Maybe (Text, [EgressEntry]) -> [String] -> Either Text AccessSet
-observedAccess base egress argv = case argv of
+observedAccess :: FilePath -> Maybe (Text, [EgressEntry]) -> [Text] -> [String] -> Either Text AccessSet
+observedAccess base egress absent argv = case argv of
   "run" : rest -> go rest [] [] [] []
   _ -> Left "the engine is not given a run"
   where
@@ -208,7 +214,8 @@ observedAccess base egress argv = case argv of
           hidden = [(k, ModeNone) | m <- mounts, Just k <- [hiddenKey under m]]
           -- A bind of anything else is a volume.
           others = [Volume (VolumeHost (normalizePath (T.pack src))) t (if ro then ModeRo else ModeRw) | BindAt src t ro <- mounts, keyOf src == Nothing, not (isHide under src t ro)]
-          table = (if "." `elem` map fst binds then [] else [(".", ModeNone)]) <> binds <> hidden
+          gone = [(k, ModeNone) | k <- absent, k `notElem` map fst (binds <> hidden)]
+          table = (if "." `elem` map fst binds then [] else [(".", ModeNone)]) <> binds <> hidden <> gone
       files <- either (\e -> Left ("the mounts of the base directory do not read as a table: " <> e)) Right (accessTable [(k, modeText m) | (k, m) <- table])
       let volumes = mapMaybe (parseVolume . T.pack) vs <> others
       net <- network ns

@@ -22,7 +22,7 @@ import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
-import Language.Lask.Runtime.Container (Engine (..), RunSpec (..), resolveBaseMounts, resolveVolumes, runArgs)
+import Language.Lask.Runtime.Container (BaseMount (..), Engine (..), RunSpec (..), resolveBaseMounts, resolveVolumes, runArgs)
 import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Guard
 import Language.Lask.Runtime.Value
@@ -82,24 +82,24 @@ spec = do
 
   describe "observedAccess" $ do
     it "refuses an argument it cannot account for" $
-      observedAccess "/p" Nothing ["run", "--device", "/dev/sda", "alpine"] `shouldSatisfy` isLeft'
+      observedAccess "/p" Nothing [] ["run", "--device", "/dev/sda", "alpine"] `shouldSatisfy` isLeft'
 
     it "refuses a mount it does not know" $
-      observedAccess "/p" Nothing ["run", "--mount", "type=volume,source=v,target=/v", "alpine"] `shouldSatisfy` isLeft'
+      observedAccess "/p" Nothing [] ["run", "--mount", "type=volume,source=v,target=/v", "alpine"] `shouldSatisfy` isLeft'
 
     it "reads a bind of anything but the base directory as a volume" $
-      observedAccess "/p" Nothing ["run", "--mount", "type=bind,source=/home/me,target=/h,readonly", "alpine"]
+      observedAccess "/p" Nothing [] ["run", "--mount", "type=bind,source=/home/me,target=/h,readonly", "alpine"]
         `shouldBe` Right (AccessSet (Just [(".", ModeNone)]) (Just [Volume (VolumeHost "/home/me") "/h" ModeRo]) (Just (NetReach NetDefault Nothing)) (Just []))
 
     it "reads the network of a placed container as its egress" $
       case parseEgressEntry "registry.npmjs.org:443" of
         Right e ->
-          observedAccess "/p" (Just ("lask-in", [e])) ["run", "--network", "lask-in", "alpine"]
+          observedAccess "/p" (Just ("lask-in", [e])) [] ["run", "--network", "lask-in", "alpine"]
             `shouldBe` Right (AccessSet (Just [(".", ModeNone)]) (Just []) (Just (NetEgress [e])) (Just []))
         Left err -> expectationFailure (T.unpack err)
 
     it "refuses more than one network" $
-      observedAccess "/p" Nothing ["run", "--network", "a", "--network", "b", "alpine"] `shouldSatisfy` isLeft'
+      observedAccess "/p" Nothing [] ["run", "--network", "a", "--network", "b", "alpine"] `shouldSatisfy` isLeft'
 
     it "agrees with the static reading of the same run options" $
       withMaxSuccess 300 . property $ \(Opts opts) (Con c) -> ioProperty $
@@ -156,7 +156,7 @@ observedOf dir opts0 = do
   Right opts <- resolveVolumes dir opts1
   Right mounts <- resolveBaseMounts dir opts
   let run = RunSpec dir (Just "c") "alpine" opts False False "/bin/sh" ["-c", "true"] mounts
-  pure (observedAccess dir placed (runArgs Docker run))
+  pure (observedAccess dir placed [k | BaseAbsent k <- mounts] (runArgs Docker run))
 
 toS :: Value -> SVal
 toS v = case v of
@@ -174,7 +174,7 @@ newtype Opts = Opts (Map.Map Text Value)
 instance Arbitrary Opts where
   arbitrary = do
     access <- elements [Nothing, Just (VString "ro"), Just (VString "none"), Just (VString "rw")]
-    table <- sublistOf [("src", "ro"), ("dist", "rw"), ("dist/x", "none"), (".git", "none")]
+    table <- sublistOf [("src", "ro"), ("dist", "rw"), ("dist/x", "none"), (".git", "none"), (".env", "none")]
     dotMode <- elements ["rw", "ro", "none"]
     useTable <- arbitrary
     mountAt <- elements [Nothing, Just "/src"]
@@ -241,4 +241,4 @@ instance Arbitrary Con where
     runs <- elements [Nothing, Just [ProfileContainer], Just [ProfileLocal], Just [ProfileLocal, ProfileContainer]]
     pure (Con noConstraint {conFiles = files, conVolumes = vols, conOutbound = out, conInbound = inb, conRuns = runs})
     where
-      fileTables = [t | Right t <- map accessTable [[(".", "ro"), ("dist", "rw")], [(".", "rw"), (".git", "none")], [(".", "none"), ("src", "ro")]]]
+      fileTables = [t | Right t <- map accessTable [[(".", "ro"), ("dist", "rw")], [(".", "rw"), (".git", "none")], [(".", "rw"), (".env", "none")], [(".", "none"), ("src", "ro")]]]
