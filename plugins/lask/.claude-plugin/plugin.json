@@ -1,0 +1,10 @@
+{
+  "name": "lask",
+  "version": "0.1.0",
+  "description": "Write, check and run Lask tasks, keeping them inside the bounds the project declares",
+  "author": { "name": "lask-task-runner", "url": "https://github.com/lask-task-runner" },
+  "homepage": "https://lask-task-runner.github.io/guide/agents",
+  "repository": "https://github.com/lask-task-runner/lask",
+  "license": "MIT",
+  "icon": ".claude-plugin/icon.png"
+}
