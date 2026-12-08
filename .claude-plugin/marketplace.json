@@ -1,0 +1,11 @@
+{
+  "name": "lask",
+  "owner": { "name": "lask-task-runner" },
+  "plugins": [
+    {
+      "name": "lask",
+      "source": "./plugins/lask",
+      "description": "Write, check and run Lask tasks, keeping them inside the bounds the project declares"
+    }
+  ]
+}

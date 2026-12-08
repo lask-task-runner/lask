@@ -25,6 +25,7 @@ lask run --help     # every task in the module, from its own comments
 | [03-local-llm/](01-projects/03-local-llm) | A local LLM with no install: pull a model, ask it from the command line, compare several models at once, or chat in the browser with Open WebUI. | Docker |
 | [04-nextjs-e2e/](01-projects/04-nextjs-e2e) | A Next.js app whose lint, build and Playwright tests in Chromium and Firefox run the same on a laptop and in CI, with no Node or browsers installed. | Docker |
 | [05-go-supply-chain/](01-projects/05-go-supply-chain) | A signed Go release: four platforms built at once, an SBOM, a vulnerability scan and a cosign signature, in one task. | Docker |
+| [06-agent-bounds/](01-projects/06-agent-bounds) | A bounded Node project: a task an agent adds that reaches for the host and a token is refused by `lask check`, and a compromised dependency's upload is refused while the tests pass. | Docker |
 
 ## 02-language
 
