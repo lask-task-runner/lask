@@ -123,6 +123,11 @@ data BaseMount
     BaseHideDir Text
   | -- | A file hidden under an empty read-only file.
     BaseHideFile Text
+  | -- | A path given @"none"@ that the host does not have: there is
+    -- nothing to hide, so nothing is mounted, but the run-time
+    -- cross-check (10.11) reads it as hidden, as static verification
+    -- does. It is the path relative to the base directory.
+    BaseAbsent Text
   deriving (Show, Eq)
 
 -- | Why the run options do not say how to mount the base directory: a
@@ -498,7 +503,7 @@ resolveBaseMounts baseDir opts = case options of
               pure . Right $
                 if isDir
                   then [BaseHideDir inside]
-                  else [BaseHideFile inside | isFile]
+                  else if isFile then [BaseHideFile inside] else [BaseAbsent key]
         _ -> do
           exists <- doesPathExist host
           if not exists
@@ -648,6 +653,7 @@ mountArgs = concatMap one
         ["--mount", "type=bind,source=" <> src <> ",target=" <> T.unpack target <> (if ro then ",readonly" else "")]
       BaseHideDir target -> ["--mount", "type=tmpfs,destination=" <> T.unpack target]
       BaseHideFile target -> ["--mount", "type=bind,source=/dev/null,target=" <> T.unpack target <> ",readonly"]
+      BaseAbsent _ -> []
 
 -- | An init process as PID 1, unless the environment sets @init@ to
 -- @false@ (spec 10.2). A program that is PID 1 itself gets no default

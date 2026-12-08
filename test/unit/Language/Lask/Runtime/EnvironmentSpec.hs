@@ -203,6 +203,7 @@ spec = do
           `shouldReturn` Right
             [ BaseBind tmp "/work" True,
               BaseHideFile "/work/.env",
+              BaseAbsent "absent",
               BaseBind (tmp </> "dist") "/work/dist" False,
               BaseHideDir "/work/secrets"
             ]

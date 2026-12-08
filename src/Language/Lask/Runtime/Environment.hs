@@ -69,7 +69,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Obs.Events (SpanId, newSpanId)
 import Language.Lask.Access (AccessSet, EgressEntry)
-import Language.Lask.Runtime.Container (BaseMount, ContainerBackend (..), ExecSpec (..), MountError (..), RunSpec (..), engineName, resolveBaseMounts, resolveVolumes, runArgs)
+import Language.Lask.Runtime.Container (BaseMount (..), ContainerBackend (..), ExecSpec (..), MountError (..), RunSpec (..), engineName, resolveBaseMounts, resolveVolumes, runArgs)
 import Language.Lask.Runtime.Egress (Placement (..), denialMark, denialsSince, egressOf, placeEgress, placedOptions)
 import Language.Lask.Runtime.Guard (Guard, guardHost, guardObserved, guardRun, observedAccess)
 import Language.Lask.Runtime.ProcessStop
@@ -402,8 +402,13 @@ guardSession g name = do
 -- 10.11).
 guardedRun :: ContainerBackend -> Guard -> Maybe (Placement, [EgressEntry]) -> RunSpec -> IO (CreateProcess, IO ())
 guardedRun backend g placed spec = do
-  guardRun g (runBaseDir spec) (egressOf' placed) (runArgs (cbEngine backend) spec)
+  guardRun g (runBaseDir spec) (egressOf' placed) (absentPaths spec) (runArgs (cbEngine backend) spec)
   cbRunProcess backend spec
+
+-- | The paths given @"none"@ that the host does not have, which are
+-- not mounted (spec 10.2).
+absentPaths :: RunSpec -> [Text]
+absentPaths spec = [k | BaseAbsent k <- runMounts spec]
 
 -- | The network a container placed with an egress proxy is on, and the
 -- entries it lists (spec 10.12).
@@ -540,7 +545,7 @@ mkSessionOpener backend pins baseDir0 = do
               spec = shellRun baseDir name image opts mounts True ("echo " <> sessionReady <> "; while read -r _; do :; done")
               -- What the container is given, which each command run
               -- in it is held to as well (spec 10.11).
-              observed = observedAccess baseDir (egressOf' placed) (runArgs (cbEngine backend) spec)
+              observed = observedAccess baseDir (egressOf' placed) (absentPaths spec) (runArgs (cbEngine backend) spec)
           guardObserved guard observed
           acquired <- try (cbRunProcess backend spec)
           (cp, cleanup) <- case acquired of
