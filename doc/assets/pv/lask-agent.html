@@ -243,7 +243,7 @@ const FULL = 30;
 const CUTS = [[0, 12.6, 1.35], [13.0, 23.6, 1.35], [24.0, 28.6, 1.2]];
 const CUT_LEN = CUTS.map(([a, b, s]) => (b - a) / s);
 window.DURATION = SHORT ? CUT_LEN.reduce((x, y) => x + y, 0) : FULL;
-window.POSTER = 11.2;
+window.POSTER = 10.38;
 function fullTime(t) {
   if (!SHORT) return [t, 1];
   let acc = 0;

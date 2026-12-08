@@ -56,15 +56,15 @@ Nothing has run yet, and nothing will:
 
 ```text
 $ lask check
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, which within Sandboxed of the module does not allow (files)
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, which within Sandboxed of the module does not allow (inbound)
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, which within Sandboxed of the module does not allow (outbound)
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, which within Sandboxed of the module does not allow (runs)
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: the secret 'main.lask: preview --token' is given in the command string, which within Sandboxed of the module does not allow (secrets)
-main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, which within Sandboxed of the module does not allow (volumes)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, … (files)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, … (inbound)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, … (outbound)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, … (runs)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: the secret 'main.lask: preview --token' is given in the command string, … (secrets)
+main.lask:17:3-17:47: E-TYPE-WITHIN-EXCEEDED [static]: #local reaches the whole host, … (volumes)
 ```
 
-(Each error is followed by notes naming the bound and the task it was reached through.) `lask run` makes the same check first, so `lask run preview` and `lask run test` both stop there too: a file that does not pass runs nothing.
+(Each error goes on to say `which within Sandboxed of the module does not allow`, shortened to `…` here, and is followed by notes naming the bound and the task it was reached through.) `lask run` makes the same check first, so `lask run preview` and `lask run test` both stop there too: a file that does not pass runs nothing.
 
 The task asks for what the project does not allow: the host, which reaches past every kind of bound, and a secret. Making it pass means changing the bound, which is a change a reviewer sees in the diff, rather than a command that quietly does more. Nothing in Lask stops an agent from editing the bound itself; the [Claude Code plugin](https://lask-task-runner.github.io/guide/agents) asks you before an edit that changes it goes in, and shows the agent what `lask check` reports after each change.
 
