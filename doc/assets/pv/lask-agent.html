@@ -12,7 +12,9 @@
   whose upload the egress proxy refuses while the tests pass.
 
   The file, the commands and their output are those of a real project, run
-  with lask 0.21.0; only the timestamps of the log are left out.
+  with lask built from dev (the `.git` and `.env` it hides are absent in
+  this repository, which 0.21.0 refused at run time); only the timestamps
+  of the log are left out.
 
   window.render(t) draws the frame at t seconds from t alone. render.mjs
   captures it (PAGE=lask-agent); ?short plays the README cut.
@@ -33,6 +35,8 @@
   .ln { display: block; position: relative; }
   .no { display: inline-block; width: 30px; color: #48484a; text-align: right; margin-right: 18px; }
   .c { color: #86868b; } .k { color: #5ac8fa; } .s { color: #a6f4c5; } .e { color: #2997ff; } .b { color: #ffb340; }
+  .panel.small { left: 24px; width: 1232px; padding: 16px 18px; font-size: 11.2px; }
+  .panel.small .cur { width: 7px !important; height: 13px !important; vertical-align: -2px !important; }
   .chip { font: 600 15px var(--sans); padding: 6px 14px; border-radius: 999px; background: #2c2c2e; border: 1px solid #48484a; color: #f5f5f7; }
 </style>
 </head>
@@ -85,11 +89,16 @@ const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 // the project's main.lask, and the three lines the agent adds
 // ===================================================================
 const FILE = [
-  `<span class="c">// Node and npm from a pinned image, reaching only npm's registry.</span>`,
-  `<span class="k">command</span> { <span class="s">"node"</span>, <span class="s">"npm"</span> } <span class="k">on</span> <span class="e">#node:24.21.0-alpine3.24</span>{ egress: [<span class="s">"registry.npmjs.org:443"</span>] }`,
+  `<span class="c">// Node and npm from a pinned image, reaching npm's registry only.</span>`,
+  `<span class="k">command</span> { <span class="s">"node"</span>, <span class="s">"npm"</span> } <span class="k">on</span> <span class="e">#node:24.21.0-alpine3.24</span>{`,
+  `  egress: [<span class="s">"registry.npmjs.org:443"</span>], base_access: { <span class="s">"."</span>: <span class="s">"rw"</span>, <span class="s">".git"</span>: <span class="s">"none"</span>, <span class="s">".env"</span>: <span class="s">"none"</span> }`,
+  `}`,
   ``,
-  `<span class="c">// What any task here may reach: a container, no secret, npm only.</span>`,
-  `<span class="b">access Sandboxed</span> = { runs: [<span class="s">"container"</span>], secrets: false, outbound: [<span class="s">"registry.npmjs.org:443"</span>] }`,
+  `<span class="c">// What any task here may reach. Every field is given: one left out is not bounded.</span>`,
+  `<span class="b">access Sandboxed</span> = {`,
+  `  runs: [<span class="s">"container"</span>], files: { <span class="s">"."</span>: <span class="s">"rw"</span>, <span class="s">".git"</span>: <span class="s">"none"</span>, <span class="s">".env"</span>: <span class="s">"none"</span> },`,
+  `  volumes: false, inbound: false, secrets: false, outbound: [<span class="s">"registry.npmjs.org:443"</span>]`,
+  `}`,
   `<span class="b">within Sandboxed</span>`,
   ``,
   `test() = $ npm ci &amp;&amp; npm test`,
@@ -103,7 +112,7 @@ const ADDED = [
 const code = add(
   FILE.map((l, i) => `<span class="ln"><span class="no">${i + 1}</span>${l || " "}</span>`).join("") +
   ADDED.map((l, i) => `<span class="ln add"><span class="no">${FILE.length + i + 1}</span><span class="tx"></span></span>`).join(""),
-  "top:120px", "panel");
+  "top:84px", "panel");
 const addLines = [...code.querySelectorAll(".add")];
 const addTx = addLines.map(l => l.querySelector(".tx"));
 // the bar that marks the bound, and the one that marks what the agent added
@@ -119,24 +128,26 @@ function terminal(cmd, lines, top) {
     lines.map(([cls, s]) => `<span class="ln out ${cls}">${s}</span>`).join(""), `top:${top}px`, "panel");
   return { e, cmd, tx: e.querySelector(".cmd"), cur: e.querySelector(".cur"), outs: [...e.querySelectorAll(".out")] };
 }
-// lask check, as it printed (its notes left out), wrapped to the panel
-const W = "E-TYPE-WITHIN-EXCEEDED [static]:";
+// lask check, as it printed (its notes left out), one error a line,
+// the longest wrapped
+const W = `<span style="color:#ff453a">E-TYPE-WITHIN-EXCEEDED</span> [static]:`;
+const HOST = "#local reaches the whole host, which within Sandboxed of the module does not allow";
+const K = k => `<span style="color:#ff453a;font-weight:700">(${k})</span>`;
 const check = terminal("lask check", [
-  ["r", `main.lask:12:3-12:47: <span style="color:#ff453a">${W}</span> #local reaches the whole host,`],
-  ["r", `    which within Sandboxed of the module does not allow <span style="color:#ff453a">(outbound)</span>`],
-  ["r", `main.lask:12:3-12:47: <span style="color:#ff453a">${W}</span> #local reaches the whole host,`],
-  ["r", `    which within Sandboxed of the module does not allow <span style="color:#ff453a">(runs)</span>`],
-  ["r", `main.lask:12:3-12:47: <span style="color:#ff453a">${W}</span> the secret 'main.lask: preview --token'`],
-  ["r", `    is given in the command string, which within Sandboxed of the module does not allow <span style="color:#ff453a">(secrets)</span>`],
-], 372);
+  ...["files", "inbound", "outbound", "runs"].map(k => ["r", `main.lask:17:3-17:47: ${W} ${HOST} ${K(k)}`]),
+  ["r", `main.lask:17:3-17:47: ${W} the secret 'main.lask: preview --token' is given in the command string,`],
+  ["r", `    which within Sandboxed of the module does not allow ${K("secrets")}`],
+  ["r", `main.lask:17:3-17:47: ${W} ${HOST} ${K("volumes")}`],
+], 444);
+check.e.classList.add("small");
 // lask run test, lines of its log as it printed, without the timestamps
 // (the blank lines and the test runner's totals are left out)
 const N = `<span style="color:#86868b">[#node:24.21.0-alpine3.24:1]</span>`;
 const run = terminal("lask run test", [
   ["", `${N} $ npm ci &amp;&amp; npm test`],
-  ["", `${N} 1| added 1 package, and audited 3 packages in 190ms`],
+  ["", `${N} 1| added 1 package, and audited 3 packages in 164ms`],
   ["", `${N} 1| &gt; node --test`],
-  ["", `${N} 1| <span style="color:#30d158">✔ pads (0.33725ms)</span>`],
+  ["", `${N} 1| <span style="color:#30d158">✔ pads (0.336ms)</span>`],
   ["", `${N} exit 0`],
   ["x", `${N} 2| <span style="color:#ff453a;font-weight:700">egress denied: collect.attacker.example:443</span>`],
 ], 300);
@@ -153,7 +164,7 @@ R.push(t => {
   // it moves up and shrinks, from its top, to make room for the terminal
   const lift = eio(P(t, 7.6, 8.3));
   code.style.transformOrigin = "50% 0";
-  S(code, { o: fileOn, y: (1 - eo5(P(t, 3.0, 3.9))) * 20 - lift * 96, s: lerp(1, .84, lift) });
+  S(code, { o: fileOn, y: (1 - eo5(P(t, 3.0, 3.9))) * 20 - lift * 64, s: lerp(1, .8, lift) });
   // the agent types its lines in
   const typed = P(t, 4.3, 6.4);
   const total = ADDED.reduce((n, l) => n + l.length, 0);
@@ -168,11 +179,11 @@ R.push(t => {
   S(chip, { o: Math.min(eo(P(t, 3.9, 4.3)), 1 - P(t, 7.5, 7.9)), x: 908, y: (1 - eo5(P(t, 3.9, 4.6))) * 10 });
   // the bars beside the bound and the added lines
   const r = code.getBoundingClientRect(), lh = 16.5 * 1.62;
-  const sc = lerp(1, .84, lift);
+  const sc = lerp(1, .8, lift);
   const lineY = i => r.top + (22 + i * lh) * sc;
   S(bound, { o: fileOn * eo(P(t, 3.4, 3.9)) * (t >= 9.6 ? .55 + .45 * Math.sin(t * 7) : 1) });
-  bound.style.top = `${lineY(4)}px`; bound.style.left = `${r.left - 10}px`; bound.style.height = `${2 * lh * sc}px`;
-  added.style.top = `${lineY(9)}px`; added.style.left = `${r.left - 10}px`; added.style.height = `${3 * lh * sc}px`;
+  bound.style.top = `${lineY(6)}px`; bound.style.left = `${r.left - 10}px`; bound.style.height = `${5 * lh * sc}px`;
+  added.style.top = `${lineY(FILE.length + 1)}px`; added.style.left = `${r.left - 10}px`; added.style.height = `${3 * lh * sc}px`;
   added.style.background = t >= 9.6 ? "#ff453a" : "#30d158";
   S(added, { o: fileOn * eo(P(t, 4.3, 4.6)) });
   addLines.forEach(l => { l.style.background = t >= 9.6 ? `rgba(255,69,58,${.14 * eo(P(t, 9.6, 10))})` : "transparent"; });
@@ -182,7 +193,7 @@ R.push(t => {
   S(check.e, { o: ckOn, y: (1 - eo5(P(t, 8.0, 8.8))) * 18 });
   check.tx.textContent = check.cmd.slice(0, Math.round(check.cmd.length * P(t, 8.4, 8.9)));
   check.cur.style.opacity = t < 9.2 || Math.floor(t * 2.2) % 2 === 0 ? 1 : 0;
-  check.outs.forEach((o, i) => { o.style.opacity = eo(P(t, 9.3 + Math.floor(i / 2) * .3, 9.5 + Math.floor(i / 2) * .3)); });
+  check.outs.forEach((o, i) => { o.style.opacity = eo(P(t, 9.3 + i * .14, 9.5 + i * .14)); });
 
   // ---- the dependency (15.6 - 23.6), and lask run test (17.6 - 23.6)
   const depOn = Math.min(eo(P(t, 15.6, 16.2)), 1 - P(t, 23.2, 23.7));
@@ -222,8 +233,8 @@ R.push(t => {
 
 // ---------- the words ----------
 words(`Your ${grad("agent", ...BLUE)} adds a task.`, .4, 2.9);
-words(`It wants the ${grad("host", ...RED)}, and your ${grad("token", ...RED)}.`, 5.0, 7.5, 612, 40);
-words(`${grad("Refused", ...AMBER)} before anything runs.`, 10.4, 12.6, 612, 40);
+words(`It wants the ${grad("host", ...RED)}, and your ${grad("token", ...RED)}.`, 5.0, 7.5, 630, 40);
+words(`${grad("Refused", ...AMBER)} before anything runs.`, 10.4, 12.6, 648, 36);
 words(`A ${grad("dependency", ...RED)} goes bad.`, 13.0, 15.4);
 words(`The tests pass. The upload is ${grad("refused", ...AMBER)}.`, 21.0, 23.6, 612, 40);
 
@@ -232,7 +243,7 @@ const FULL = 30;
 const CUTS = [[0, 12.6, 1.35], [13.0, 23.6, 1.35], [24.0, 28.6, 1.2]];
 const CUT_LEN = CUTS.map(([a, b, s]) => (b - a) / s);
 window.DURATION = SHORT ? CUT_LEN.reduce((x, y) => x + y, 0) : FULL;
-window.POSTER = 10.6;
+window.POSTER = 11.2;
 function fullTime(t) {
   if (!SHORT) return [t, 1];
   let acc = 0;

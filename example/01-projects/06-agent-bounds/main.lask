@@ -1,8 +1,13 @@
-// Node and npm from a pinned image, reaching only npm's registry.
-command { "node", "npm" } on #node:24.21.0-alpine3.24{ egress: ["registry.npmjs.org:443"] }
+// Node and npm from a pinned image, reaching npm's registry only.
+command { "node", "npm" } on #node:24.21.0-alpine3.24{
+  egress: ["registry.npmjs.org:443"], base_access: { ".": "rw", ".git": "none", ".env": "none" }
+}
 
-// What any task here may reach: a container, no secret, npm only.
-access Sandboxed = { runs: ["container"], secrets: false, outbound: ["registry.npmjs.org:443"] }
+// What any task here may reach. Every field is given: one left out is not bounded.
+access Sandboxed = {
+  runs: ["container"], files: { ".": "rw", ".git": "none", ".env": "none" },
+  volumes: false, inbound: false, secrets: false, outbound: ["registry.npmjs.org:443"]
+}
 within Sandboxed
 
 test() = $ npm ci && npm test

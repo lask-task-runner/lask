@@ -30,7 +30,10 @@ When `lask check` reports `E-TYPE-WITHIN-EXCEEDED` (a task reaches past a bound)
 - run a command on the host with `#local`;
 - add `volumes`, set `network`, add `publish`, or add entries to `egress`;
 - give a task a secret it was not given (`!!` parameters, `secrets: [...]`);
-- read a run option with `get_env`, which leaves it unproven.
+- read a run option with `get_env`, which leaves it unproven;
+- pass a credential read with `get_env` or `find_env` without binding it to a name marked `!!` (`token!!: String = get_env("TOKEN")`). Only a `!!` value is a secret to Lask: an unmarked one is not bounded by `secrets` and not masked in the log.
+
+A module with no `within` is not bounded at all, and a field an `access` or a `within` leaves out (`files`, `volumes`, `outbound`, `inbound`, `secrets`, `runs`) is not bounded either. Do not read "it passes `lask check`" as "it is safe" where there is no bound to check against.
 
 Instead, say what the task needs that the bound refuses, quoting the error (it names the bound, the task, the line and the component: `files`, `volumes`, `outbound`, `inbound`, `secrets` or `runs`), and propose the narrowest change, for example one `egress` entry such as `"api.github.com:443"` rather than the default network. Let the user decide.
 
@@ -41,11 +44,15 @@ If a command fails at run time with `egress denied: <host>:<port>` on its stderr
 ```lask
 // Which image provides each program. A command whose program has no
 // declared environment is an error, never a fall back to the host.
-command { "node", "npm" } on #node:24.21.0-alpine3.24{ egress: ["registry.npmjs.org:443"] }
-command { "go" } on #golang:1.25
+command { "node", "npm" } on #node:24.21.0-alpine3.24{
+  egress: ["registry.npmjs.org:443"], base_access: { ".": "rw", ".git": "none", ".env": "none" }
+}
 
-// A named bound, and the module held to it.
-access Sandboxed = { runs: ["container"], secrets: false, outbound: ["registry.npmjs.org:443"] }
+// A named bound, and the module held to it. A field left out is not bounded.
+access Sandboxed = {
+  runs: ["container"], files: { ".": "rw", ".git": "none", ".env": "none" },
+  volumes: false, inbound: false, secrets: false, outbound: ["registry.npmjs.org:443"]
+}
 within Sandboxed
 
 // A task: typed parameters, keyword ones with defaults (`lask run test --pattern x`).

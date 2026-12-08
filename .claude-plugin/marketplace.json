@@ -1,11 +1,16 @@
 {
   "name": "lask",
-  "owner": { "name": "lask-task-runner" },
+  "owner": {
+    "name": "lask-task-runner"
+  },
   "plugins": [
     {
       "name": "lask",
       "source": "./plugins/lask",
       "description": "Write, check and run Lask tasks, keeping them inside the bounds the project declares"
     }
-  ]
+  ],
+  "metadata": {
+    "description": "Lask's plugin for Claude Code: write, check and run Lask tasks inside the bounds a project declares"
+  }
 }

@@ -1,6 +1,9 @@
 #!/bin/sh
-# PostToolUse (Write|Edit): after a .lask file is written, run `lask check`
-# on the project that holds it, and show the agent what it reports.
+# PostToolUse (Write|Edit|MultiEdit|Bash): after a .lask file is written,
+# run `lask check` on the project that holds it, and show the agent what it
+# reports. A Bash command counts when it names a .lask file (sed -i, cat >,
+# mv, ...) and is not lask itself; its project is found from the session's
+# working directory.
 #
 # Valid with no advisory: nothing. Errors or advisories: exit 2, which
 # Claude Code shows the agent with stderr (the edit has already happened).
@@ -16,8 +19,18 @@ field() {
   fi
 }
 
-file=$(field '.tool_input.file_path' file_path)
-case "$file" in *.lask) ;; *) exit 0 ;; esac
+tool=$(field '.tool_name' tool_name)
+if [ "$tool" = "Bash" ]; then
+  cmd=$(field '.tool_input.command' command)
+  case "$cmd" in *.lask*) ;; *) exit 0 ;; esac
+  case "$cmd" in lask\ *) exit 0 ;; esac
+  cwd=$(field '.cwd' cwd)
+  [ -n "$cwd" ] || cwd=$(pwd)
+  file="$cwd/main.lask"
+else
+  file=$(field '.tool_input.file_path' file_path)
+  case "$file" in *.lask) ;; *) exit 0 ;; esac
+fi
 command -v lask >/dev/null 2>&1 || exit 0
 
 # The project: the nearest directory at or above the file with a main.lask.
@@ -33,7 +46,7 @@ status=$?
   if [ "$status" -eq 0 ]; then
     echo "lask check passed for $dir/main.lask, with advisories:"
   else
-    echo "lask check failed for $dir/main.lask after this edit. Nothing in the project runs until it passes:"
+    echo "lask check failed for $dir/main.lask after this change. Nothing in the project runs until it passes:"
   fi
   printf '%s\n' "$out" | head -n 60
   echo
