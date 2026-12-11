@@ -294,8 +294,15 @@ spec = do
       failsWith "f() = div(1, 0)" "f" ERuntimeDivByZero
     it "computes mod, floor, ceil, abs" $
       evalsTo "f() = [mod(7, 3), floor(1.5), ceil(1.2), abs(0 - 4)]" "f" "[1,1,2,4]"
-    it "divides as div does, to the shortest decimal of the double" $
-      evalsTo "f() = 10 / 3" "f" "3.3333333333333335"
+    it "divides exactly when the quotient ends, and otherwise to 34 significant digits (spec 6.2)" $ do
+      evalsTo "f() = 10 / 4" "f" "2.5"
+      evalsTo "f() = 100000000000000000001 / 1 == 100000000000000000001" "f" "true"
+      evalsTo "f() = 9007199254740993 / 2 * 2" "f" "9007199254740993"
+      evalsTo "f() = 10 / 3" "f" "3.333333333333333333333333333333333"
+      evalsTo "f() = 2 / 3" "f" "0.6666666666666666666666666666666667"
+    it "indexes an array by the number itself, not its double" $ do
+      evalsTo "f() = [1, 2, 3][2]" "f" "3"
+      failsWith "f() = [1, 2, 3][1.0000000000000001]" "f" ERuntimeAccess
     it "refuses a result beyond the range of Number (spec 4.1)" $ do
       failsWith "f() = to_number(\"1e308\") * 10" "f" ERuntimeValue
       failsWith "f() = to_number(\"1.7e308\") + to_number(\"1e308\")" "f" ERuntimeValue

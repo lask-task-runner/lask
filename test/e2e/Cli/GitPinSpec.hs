@@ -15,7 +15,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.List (isInfixOf)
 import qualified Data.Text as T
 import Support.Harness
-import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -168,6 +168,34 @@ spec = beforeAll findLask $ describe "git dependency pinning (spec 5, 11.5)" $ d
     r <- wRun w ["sync"]
     resExit r `shouldBe` 0
     lockField w "kit" "rev" `shouldReturn` Just sha
+
+  it "deps add without --rev records the latest release tag" $ \lask -> withWorld lask $ \w -> do
+    url <- repoAt w "kit" "hi" False
+    let repo = wRoot w </> "kit"
+    writeFile (repo </> "main.lask") "hello(): String = \"v1.10\"\n"
+    git repo ["commit", "--quiet", "-am", "v1.10"]
+    git repo ["tag", "-a", "-m", "v1.10.0", "v1.10.0"]
+    release <- headOf w "kit"
+    git repo ["tag", "v1.9.0", "HEAD~1"]
+    writeFile (repo </> "main.lask") "hello(): String = \"rc\"\n"
+    git repo ["commit", "--quiet", "-am", "rc"]
+    git repo ["tag", "v2.0.0-rc1"]
+    r <- wRun w ["deps", "add", "kit", "--git", url]
+    resExit r `shouldBe` 0
+    resErr r `shouldSatisfy` isInfixOf "resolved the latest release tag v1.10.0"
+    readFile (wProj w </> "lask.json") >>= (`shouldContain` "\"rev\": \"v1.10.0\"")
+    lockField w "kit" "requested" `shouldReturn` Just "v1.10.0"
+    lockField w "kit" "rev" `shouldReturn` Just release
+    e <- wRun w ["eval", "f"]
+    resOut e `shouldBe` "\"v1.10\"\n"
+
+  it "deps add without --rev fails on a repository with no release tag, and writes nothing" $ \lask -> withWorld lask $ \w -> do
+    url <- repoAt w "kit" "hi" False
+    r <- wRun w ["deps", "add", "kit", "--git", url]
+    resExit r `shouldBe` 3
+    resErr r `shouldSatisfy` isInfixOf "no release tag"
+    resErr r `shouldSatisfy` isInfixOf "--rev"
+    doesFileExist (wProj w </> "lask.json") `shouldReturn` False
 
   it "deps add keeps the pins of the other dependencies and the images" $ \lask -> withWorld lask $ \w -> do
     url <- repoAt w "kit" "hi" False

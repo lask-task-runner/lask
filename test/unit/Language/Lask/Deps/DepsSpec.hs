@@ -8,7 +8,7 @@ import Data.Either (isLeft, isRight)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import Language.Lask.Deps.Cache (cachePathFor, holdsPinned)
-import Language.Lask.Deps.Fetch (Pinned (..), ensureEntry)
+import Language.Lask.Deps.Fetch (Pinned (..), ensureEntry, latestReleaseTag)
 import Language.Lask.Deps.File
 import Language.Lask.Deps.Hash
 import Language.Lask.Deps.Lock (LockEntry (..), parseLockFile)
@@ -20,6 +20,18 @@ import Test.Hspec
 
 spec :: Spec
 spec = do
+  describe "the latest release tag (spec 11.5)" $ do
+    it "takes the highest version, compared by number" $
+      latestReleaseTag ["v1.2.0", "v1.10.0", "v1.9.3", "v0.99.0"] `shouldBe` Just "v1.10.0"
+    it "accepts tags with and without a v" $
+      latestReleaseTag ["1.4.0", "v1.3.0"] `shouldBe` Just "1.4.0"
+    it "passes over pre-releases and other tags" $
+      latestReleaseTag ["v1.0.0", "v2.0.0-rc1", "nightly", "v3", "v1.2", "v1.2.3.4", "release-9.0.0"] `shouldBe` Just "v1.0.0"
+    it "chooses the same tag of one version whatever the order" $
+      latestReleaseTag ["v1.0.0", "1.0.0"] `shouldBe` latestReleaseTag ["1.0.0", "v1.0.0"]
+    it "finds none without a release tag" $
+      latestReleaseTag ["v1.0.0-beta", "latest"] `shouldBe` Nothing
+
   describe "dependency definition file (spec chapter 5)" $ do
     it "parses git and url entries" $ do
       let json =

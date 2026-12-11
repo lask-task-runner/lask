@@ -608,7 +608,15 @@ walk cons core guard scope here binds c = case coreF c of
 -- arguments it gives, and the defaults of those it leaves.
 callBinds :: CoreProgram -> Key -> Via -> Set Key -> Map Text AVal -> Lam -> [Core] -> [(Text, Core)] -> Map Text AVal
 callBinds core here call seen binds lam pos kws =
-  let arg = passedFrom call . reach core here seen binds
+  let -- An argument the rules leave unresolved is still static when it
+      -- only computes, as an option is (spec 10.11): a record of an
+      -- interpolated string, a call of a pure function.
+      arg e =
+        let v = reach core here seen binds e
+         in passedFrom call $
+              if isJust (avStatic v) || avParam v
+                then v
+                else maybe v (\sv -> v {avStatic = Just sv}) (staticEval core binds e)
       positional = zip (lamPositional lam) (map arg pos)
       variadic = [(v, unionV (map arg (drop (length (lamPositional lam)) pos))) | Just v <- [lamVariadic lam]]
       given = Map.fromList (positional <> variadic <> [(k, arg e) | (k, e) <- kws])
@@ -722,6 +730,9 @@ reachRaw core here seen binds c = case coreF c of
   CApp (Core _ (CVar (BuiltinRef "reduce"))) [xs, z, _] []
     | avStatic (go xs) == Just (SArr []) -> go z
   CCast a _ -> (go a) {avStatic = Nothing}
+  -- A value checked against a refinement is the value: where the check
+  -- fails, nothing after it runs (spec 4.7), so no use is reached.
+  CCheck a _ _ -> go a
   CVar (LocalRef x) -> Map.findWithDefault unknownV x binds
   CVar (TopRef p n)
     | Just cd <- Map.lookup (p, n) (cpDecls core) -> case coreF (cdCore cd) of
@@ -1328,7 +1339,7 @@ siteFindings core u = case usKind u of
     -- The run option a component is read from.
     option k = case k of
       "files" -> "base_access"
-      "outbound" -> "network"
+      "outbound" -> "network' or 'egress"
       "inbound" -> "publish"
       other -> other
     lastMay xs = if null xs then Nothing else Just (last xs)

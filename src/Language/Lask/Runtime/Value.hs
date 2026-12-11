@@ -19,7 +19,6 @@ module Language.Lask.Runtime.Value
     quoteString,
     arithResult,
     divNumber,
-    doubleQuotient,
     remainder,
     errorValue,
     runtimeFailure,
@@ -33,7 +32,7 @@ import Control.Concurrent.Async (Async)
 import Control.Exception (Exception, throwIO)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, fromFloatDigits, isInteger, toRealFloat)
+import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, isInteger)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Vector (Vector)
@@ -41,6 +40,7 @@ import qualified Data.Vector as V
 import Language.Lask.Core.AST (Lam)
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Number (fitNumber)
+import Language.Lask.Number.Exact (quotient)
 import Language.Lask.Span (Span (..))
 import Numeric (showHex)
 
@@ -176,26 +176,15 @@ arithResult what n = maybe (throwIO (outOfRange what)) pure (fitNumber n)
 outOfRange :: Text -> LaskFailure
 outOfRange what = runtimeFailure ERuntimeValue ("the result of " <> what <> " is outside the range of Number (about 1.8e308)")
 
--- | @a / b@ for a nonzero @b@ (spec 6.2). An exact quotient may not
--- end (@1 / 3@), so it is that of the two doubles, to the shortest
--- decimal that reads back as the same double.
+-- | @a / b@ for a nonzero @b@ (spec 6.2), which fails when it is beyond
+-- the range of Number.
 divNumber :: Text -> Scientific -> Scientific -> IO Scientific
-divNumber what a b = maybe (throwIO (outOfRange what)) pure (doubleQuotient a b)
+divNumber what a b = arithResult what (quotient a b)
 
 -- | @mod(a, b)@ for a nonzero @b@ (spec 15.2): @a - b * floor(a / b)@
 -- of the numbers themselves, exactly.
 remainder :: Scientific -> Scientific -> Scientific
 remainder a b = a - b * fromInteger (floor (toRational a / toRational b))
-
--- | The quotient @/@ gives of a nonzero divisor, or Nothing when it is
--- beyond the range of Number; the prover takes a quotient to be it
--- where it shows a counterexample.
-doubleQuotient :: Scientific -> Scientific -> Maybe Scientific
-doubleQuotient a b
-  | isInfinite q = Nothing
-  | otherwise = Just (fromFloatDigits q)
-  where
-    q = toRealFloat a / toRealFloat b :: Double
 
 -- | Text used by string\/command interpolation (spec 6.6).
 stringify :: Value -> Text
