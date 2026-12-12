@@ -69,6 +69,7 @@ library
       Language.Lask.Elaborate
       Language.Lask.Elaborate.ClassEnv
       Language.Lask.Elaborate.Monad
+      Language.Lask.Elaborate.Types
       Language.Lask.Embed
       Language.Lask.Embed.Do
       Language.Lask.Embed.Internal

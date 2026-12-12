@@ -55,6 +55,8 @@ module Language.Lask.Elaborate.Monad
     mismatch,
     IVar (..),
     isInferVar,
+    tshowInt,
+    Knot (..),
   )
 where
 
@@ -226,7 +228,19 @@ data Ctx = Ctx
     -- belongs to, by module and name: read once, since a name is
     -- looked up here for every reference.
     ctxClassDecls :: Map Key (Span, TypeParam, [ClassMethod]),
-    ctxMethodClass :: Map Key Text
+    ctxMethodClass :: Map Key Text,
+    -- | The entry points of 'Language.Lask.Elaborate' that the
+    -- modules it imports call back into.
+    ctxKnot :: Knot
+  }
+
+-- | Elaboration is one recursion: a type can carry a predicate, which
+-- is an expression elaborated as any other (spec 4.7). The modules that
+-- 'Language.Lask.Elaborate' imports reach the parts of that recursion
+-- it defines through these, which it ties when it makes the context.
+newtype Knot = Knot
+  { -- | 'Language.Lask.Elaborate.elabPredicate'.
+    knotPredicate :: Ctx -> FilePath -> Locals -> Type -> Expr -> TC Core
   }
 
 -- | The class declarations of a program ('ctxClassDecls') and the class
@@ -621,3 +635,7 @@ data IVar = IVar
 -- name, so no source writes one.
 isInferVar :: Text -> Bool
 isInferVar v = "?" `T.isPrefixOf` v
+
+-- | 'show' into 'Text', for counts inside diagnostics.
+tshowInt :: Int -> Text
+tshowInt = T.pack . show
