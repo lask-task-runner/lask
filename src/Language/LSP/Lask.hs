@@ -22,6 +22,11 @@ module Language.LSP.Lask
     completionAt,
     completionTriggered,
     definitionsAt,
+    referencesFor,
+    prepareRenameFor,
+    renameEdits,
+    documentSymbols,
+    signatureHelpAt,
     documentDiagnostics,
     quickFixes,
     formattingEdits,
@@ -75,7 +80,9 @@ import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Syntax.Printer (formatSource)
 import Language.Lask.Syntax.Scope (enclosingCallArgs, localsAt)
 import Language.LSP.Lask.Context (Fields (..), Where (..), whereAt)
-import Language.LSP.Lask.Definition (Target (..), definitionAt)
+import Language.LSP.Lask.Navigation (Target (..), definitionAt, prepareRenameAt, referencesAt, renameAt)
+import Language.LSP.Lask.Signature (Signature (..), signatureAt)
+import Language.LSP.Lask.Symbols (Kind (..), Outline (..), outlineOf)
 import Language.Lask.Core.Access (accessFieldNames)
 import Language.Lask.Types (Type (..), renderBound, renderType)
 import System.Exit (ExitCode (ExitFailure), exitSuccess, exitWith)
@@ -155,7 +162,9 @@ lspOptions =
       -- A space only brings what a command string offers next
       -- ('completionTriggered'); the rest open a list wherever they
       -- are typed.
-      optCompletionTriggerCharacters = Just ['.', '-', '=', '(', ',', ' ']
+      optCompletionTriggerCharacters = Just ['.', '-', '=', '(', ',', ' '],
+      optSignatureHelpTriggerCharacters = Just ['(', ','],
+      optSignatureHelpRetriggerCharacters = Just ['=']
     }
 
 syncOptions :: LSP.TextDocumentSyncOptions
@@ -232,6 +241,57 @@ handle logger =
           Just file -> do
             locs <- liftIO $ definitionsAt (uriPath uri) (virtualFileText file) pos
             responder $ Right $ LSP.InL $ LSP.Definition $ LSP.InR locs,
+      requestHandler LSP.SMethod_TextDocumentReferences $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+            withDecl = req ^. LSP.params . LSP.context . LSP.includeDeclaration
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            locs <- liftIO $ referencesFor (uriPath uri) (virtualFileText file) pos withDecl
+            responder $ Right $ LSP.InL locs,
+      requestHandler LSP.SMethod_TextDocumentPrepareRename $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            r <- liftIO $ prepareRenameFor (uriPath uri) (virtualFileText file) pos
+            responder $ case r of
+              Left e -> Left (LSP.TResponseError (LSP.InL LSP.LSPErrorCodes_RequestFailed) e Nothing)
+              Right (rng, placeholder) ->
+                Right $ LSP.InL $ LSP.PrepareRenameResult $ LSP.InR $ LSP.InL $ LSP.PrepareRenamePlaceholder rng placeholder,
+      requestHandler LSP.SMethod_TextDocumentRename $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+            new = req ^. LSP.params . LSP.newName
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            r <- liftIO $ renameEdits (uriPath uri) (virtualFileText file) pos new
+            responder $ case r of
+              Left e -> Left (LSP.TResponseError (LSP.InL LSP.LSPErrorCodes_RequestFailed) e Nothing)
+              Right edit -> Right (LSP.InL edit),
+      requestHandler LSP.SMethod_TextDocumentDocumentSymbol $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR $ LSP.InR LSP.Null
+          Just file -> do
+            syms <- liftIO $ documentSymbols (uriPath uri) (virtualFileText file)
+            responder $ Right $ LSP.InR $ LSP.InL syms,
+      requestHandler LSP.SMethod_TextDocumentSignatureHelp $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            h <- liftIO $ signatureHelpAt (uriPath uri) (virtualFileText file) pos
+            responder $ Right $ maybe (LSP.InR LSP.Null) LSP.InL h,
       requestHandler LSP.SMethod_TextDocumentCodeAction $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
             diags = req ^. LSP.params . LSP.context . LSP.diagnostics
@@ -744,6 +804,100 @@ definitionsAt path src pos = do
         (rangeToUtf16 (docLines (targetSource t)) (toRange (targetSpan t)))
     | t <- targets
     ]
+
+-- | Every place the name at a document position is referred to, in
+-- any module of the program, and its declaration when asked for.
+referencesFor :: FilePath -> Text -> Position -> Bool -> IO [LSP.Location]
+referencesFor path src pos withDecl = do
+  let Position l c = fromUtf16 (docLines src) pos
+  map location <$> referencesAt path src (fromIntegral l + 1) (fromIntegral c + 1) withDecl
+
+location :: Target -> LSP.Location
+location t =
+  LSP.Location
+    (LSP.filePathToUri (targetPath t))
+    (rangeToUtf16 (docLines (targetSource t)) (toRange (targetSpan t)))
+
+-- | The range a rename at a document position rewrites, with the name
+-- there, or why nothing there can be renamed.
+prepareRenameFor :: FilePath -> Text -> Position -> IO (Either Text (LSP.Range, Text))
+prepareRenameFor path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  r <- prepareRenameAt path src (fromIntegral l + 1) (fromIntegral c + 1)
+  pure (fmap (\(sp, n) -> (rangeToUtf16 (docLines src) (toRange sp), n)) r)
+
+-- | The edits of a rename, in every module of the project that writes
+-- the name, or why it is refused.
+renameEdits :: FilePath -> Text -> Position -> Text -> IO (Either Text LSP.WorkspaceEdit)
+renameEdits path src pos new = do
+  let Position l c = fromUtf16 (docLines src) pos
+  r <- renameAt path src (fromIntegral l + 1) (fromIntegral c + 1) new
+  pure $ do
+    files <- r
+    pure
+      LSP.WorkspaceEdit
+        { LSP._changes =
+            Just $
+              Map.fromList
+                [ ( LSP.filePathToUri file,
+                    [LSP.TextEdit (rangeToUtf16 (docLines text) (toRange sp)) new | sp <- sps]
+                  )
+                | (file, text, sps) <- files
+                ],
+          LSP._documentChanges = Nothing,
+          LSP._changeAnnotations = Nothing
+        }
+
+-- | The outline of a document.
+documentSymbols :: FilePath -> Text -> IO [LSP.DocumentSymbol]
+documentSymbols path src = map symbol <$> outlineOf path src
+  where
+    ls = docLines src
+    symbol o =
+      LSP.DocumentSymbol
+        { LSP._name = if T.null (olName o) then "_" else olName o,
+          LSP._detail = olDetail o,
+          LSP._kind = kind (olKind o),
+          LSP._tags = Nothing,
+          LSP._deprecated = Nothing,
+          LSP._range = rangeToUtf16 ls (toRange (olSpan o)),
+          LSP._selectionRange = rangeToUtf16 ls (toRange (olNameSpan o)),
+          LSP._children = if null (olChildren o) then Nothing else Just (map symbol (olChildren o))
+        }
+    kind k = case k of
+      KValue -> LSP.SymbolKind_Variable
+      KFunction -> LSP.SymbolKind_Function
+      KType -> LSP.SymbolKind_Interface
+      KAccess -> LSP.SymbolKind_Constant
+      KClass -> LSP.SymbolKind_Class
+      KInstance -> LSP.SymbolKind_Object
+      KMethod -> LSP.SymbolKind_Method
+      KCommand -> LSP.SymbolKind_Event
+      KNamespace -> LSP.SymbolKind_Module
+
+-- | The signature of the call whose arguments the cursor is in.
+signatureHelpAt :: FilePath -> Text -> Position -> IO (Maybe LSP.SignatureHelp)
+signatureHelpAt path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  fmap help <$> signatureAt path src (fromIntegral l) (fromIntegral c)
+  where
+    help sig =
+      LSP.SignatureHelp
+        { LSP._signatures =
+            [ LSP.SignatureInformation
+                { LSP._label = sigLabel sig,
+                  LSP._documentation = LSP.InR . LSP.MarkupContent LSP.MarkupKind_Markdown <$> sigDoc sig,
+                  LSP._parameters =
+                    Just
+                      [ LSP.ParameterInformation (LSP.InR (fromIntegral a, fromIntegral b)) Nothing
+                      | (a, b) <- sigParams sig
+                      ],
+                  LSP._activeParameter = LSP.InL . fromIntegral <$> sigActive sig
+                }
+            ],
+          LSP._activeSignature = Just 0,
+          LSP._activeParameter = LSP.InL . fromIntegral <$> sigActive sig
+        }
 
 -- Hover -----------------------------------------------------------------------
 
