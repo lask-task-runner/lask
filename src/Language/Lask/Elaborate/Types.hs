@@ -23,6 +23,9 @@ module Language.Lask.Elaborate.Types
     unifyOrFail,
     renderSig,
     asWritten,
+    paramHeaderTypes,
+    headerStaticParams,
+    typeToS,
   )
 where
 
@@ -37,6 +40,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Core.AST
 import Language.Lask.Diagnostic
+import Language.Lask.Elaborate.Knot
 import Language.Lask.Elaborate.Monad
 import Language.Lask.Elaborate.ClassEnv
 import Language.Lask.ErrorCode
@@ -296,6 +300,53 @@ tryAliasBody ctx key@(defPath, defName) = do
               pure r
         _ -> missingDecl ctx ("type alias " <> defName)
 
+paramHeaderTypes :: Ctx -> FilePath -> [Param] -> TC [Type]
+paramHeaderTypes ctx path ps =
+  sequence
+    [ t
+    | Param _ f <- ps,
+      Just t <- [positionalOf f]
+    ]
+  where
+    positionalOf (PPositional _ _ ann) = Just (maybe (pure TyAny) (typeFromS ctx path) ann)
+    positionalOf (PVariadic _ ann) =
+      Just (maybe (pure (TyArray TyAny)) (typeFromS ctx path) ann)
+    positionalOf (PKeyword {}) = Nothing
+
+-- | The declaration parameter information the annotations give, for a
+-- parameter list that is 'annotated'.
+headerStaticParams :: Ctx -> FilePath -> [Param] -> TC StaticParams
+headerStaticParams c path ps = do
+  pos <- sequence [(,) n <$> maybe (pure TyAny) (typeFromS c path) ann | Param _ (PPositional n _ ann) <- ps]
+  var <- sequence [(,) n <$> variadicElem ann | Param _ (PVariadic n ann) <- ps]
+  kws <- sequence [(,) n <$> maybe (pure TyAny) (typeFromS c path) ann | Param _ (PKeyword n _ ann _) <- ps]
+  pure (StaticParams pos (listToMaybe var) kws [n | Param _ (PKeyword n _ _ Nothing) <- ps])
+  where
+    variadicElem ann = do
+      t <- maybe (pure (TyArray TyAny)) (typeFromS c path) ann
+      case t of
+        TyArray e -> pure e
+        _ -> dependencyFailed
+
+-- | Encode a semantic type back into surface syntax for adoption.
+typeToS :: Span -> Type -> SType
+typeToS sp t = SType sp $ case t of
+  TyAny -> SAny
+  TyNumber -> SNumber
+  TyString -> SString
+  TyBool -> SBool
+  TyNull -> SNull
+  TyVoid -> SVoid
+  TyEnvironment -> SEnvironment
+  TyRunnable -> SRunnable
+  TyArray e -> SArray (typeToS sp e)
+  TyMap e -> SMap (typeToS sp e)
+  TyRecord fs -> SRecord [(Spanned sp k, fieldOptional f, typeToS sp (fieldType f)) | (k, f) <- Map.toList fs]
+  TyAsync e -> SAsyncHandle (typeToS sp e)
+  TyFun psL r -> SFunction (map (typeToS sp) psL) (typeToS sp r)
+  TyUnion ts -> SUnion (map (typeToS sp) ts)
+  TyVar v -> SNamed Nothing v []
+
 -- Refinement types (spec 4.7) ----------------------------------------------------
 
 -- | The contract of the outermost type of an annotation: the predicate
@@ -315,7 +366,7 @@ contractIn ctx path scope params = go
       SRefined r t e -> do
         inner <- go t
         base <- typeOfS t
-        c <- knotPredicate (ctxKnot ctx) ctx path scope base e
+        c <- elabPredicate ctx path scope base e
         pure (Just (KWhere r (predicateText ctx path e) c inner Nothing))
       SArray t -> fmap KArray <$> go t
       SMap t -> fmap KMap <$> go t

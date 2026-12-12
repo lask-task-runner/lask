@@ -236,7 +236,8 @@ data Ctx = Ctx
 
 -- | Elaboration is one recursion: a type can carry a predicate, which
 -- is an expression elaborated as any other (spec 4.7), and a command
--- holds expressions and names declarations (6.6, 6.7). The modules that
+-- holds expressions and names declarations (6.6, 6.7), and so does a
+-- class's instance (4.6). The modules that
 -- 'Language.Lask.Elaborate' imports reach the parts of that recursion
 -- it defines through these, which it ties when it makes the context.
 data Knot = Knot
@@ -249,7 +250,9 @@ data Knot = Knot
     -- | 'Language.Lask.Elaborate.elabString'.
     knotString :: Ctx -> FilePath -> Locals -> Span -> [TextPart] -> TC (Core, Type),
     -- | 'Language.Lask.Elaborate.demandDecl'.
-    knotDemandDecl :: Ctx -> Key -> TC CoreDecl
+    knotDemandDecl :: Ctx -> Key -> TC CoreDecl,
+    -- | 'Language.Lask.Elaborate.tryDemandDecl'.
+    knotTryDemandDecl :: Ctx -> Key -> TC (Maybe CoreDecl)
   }
 
 -- | The class declarations of a program ('ctxClassDecls') and the class
