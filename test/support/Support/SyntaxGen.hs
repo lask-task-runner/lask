@@ -225,7 +225,7 @@ genHeadType d
       frequency
         [ (3, leaf),
           (1, ty . SArray <$> sub),
-          (1, ty . SMap <$> sub),
+          (1, ty <$> (SMap <$> sub <*> sub)),
           (1, ty . SAsyncHandle <$> sub),
           (1, ty . SRecord <$> listOf' ((,,) <$> (sp <$> elements keys) <*> arbitrary <*> sub)),
           (1, ty <$> (SFunction <$> listOf' sub <*> sub)),
@@ -470,7 +470,7 @@ shrinkType (SType _ f) = ty <$> ([SAny | f /= SAny] <> structural)
   where
     structural = case f of
       SArray t -> stypeF t : (SArray <$> shrinkType t)
-      SMap t -> stypeF t : (SMap <$> shrinkType t)
+      SMap k t -> stypeF t : ([SMap k' t | k' <- shrinkType k] <> [SMap k t' | t' <- shrinkType t])
       SAsyncHandle t -> stypeF t : (SAsyncHandle <$> shrinkType t)
       SRecord fs -> SRecord <$> shrinkList (\(k, o, t) -> (,,) k o <$> shrinkType t) fs
       SFunction ps r -> stypeF r : ([SFunction ps' r | ps' <- shrinkList shrinkType ps] <> [SFunction ps r' | r' <- shrinkType r])
@@ -670,7 +670,7 @@ typ (SType _ f) = case f of
   SEnvironment -> "Environment"
   SRunnable -> "Runnable"
   SArray t -> "Array<" <> typ t <> ">"
-  SMap t -> "Map<" <> typ t <> ">"
+  SMap k t -> "Map<" <> typ k <> ", " <> typ t <> ">"
   SAsyncHandle t -> "AsyncHandle<" <> typ t <> ">"
   SRecord fs -> "Record<" <> commas [key k <> (if o then "?" else "") <> ": " <> typ t | (Spanned _ k, o, t) <- fs] <> ">"
   SFunction ps r -> "Function<" <> commas (map typ (ps <> [r])) <> ">"

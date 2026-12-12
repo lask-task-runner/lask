@@ -144,7 +144,7 @@ jq_version(): String = $ jq --version
 
 // Environments in a map are chosen by name at runtime. `@complete`
 // then offers those names in the shell.
-envs: Map<Environment> = {
+envs: Map<String, Environment> = {
   "alpine": alpine,
   "built": built,
   "local": host

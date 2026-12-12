@@ -604,7 +604,7 @@ tyText (SType _ f) = case f of
   SEnvironment -> pure "Environment"
   SRunnable -> pure "Runnable"
   SArray t -> generic "Array" [t]
-  SMap t -> generic "Map" [t]
+  SMap k t -> generic "Map" [k, t]
   SAsyncHandle t -> generic "AsyncHandle" [t]
   SFunction ps r -> generic "Function" (ps <> [r])
   SNamed q n as -> do

@@ -251,11 +251,11 @@ envKey c = case coreF c of
   other -> T.pack (show other)
 
 -- | The command schemas of a declaration (spec appendix A): a
--- @Map\<CommandSchema\>@ keyed by words of the declaration, known
+-- @Map\<String, CommandSchema\>@ keyed by words of the declaration, known
 -- without evaluation.
 declaredSchemas :: Ctx -> FilePath -> [Spanned Text] -> Expr -> TC (Map Text Schema)
 declaredSchemas ctx path names e = do
-  c <- check ctx path Map.empty e (TyMap commandSchemaType)
+  c <- check ctx path Map.empty e (TyMap TyString commandSchemaType)
   Static sp v <- staticValue ctx c
   entries <- case v of
     VObject kvs -> pure kvs
@@ -587,7 +587,7 @@ dockerRunOptions =
     -- Host filesystem: where the base directory is mounted and what
     -- the mount permits (10.5), and what is mounted beyond it.
     ("base_mount", text),
-    ("base_access", mkUnion TyString [TyMap TyString, TyNull]),
+    ("base_access", mkUnion TyString [TyMap TyString TyString, TyNull]),
     ("volumes", list)
   ]
   where
@@ -596,7 +596,7 @@ dockerRunOptions =
     number = nullable TyNumber
     switch = nullable TyBool
     list = TyArray (nullable TyString)
-    table = TyMap (nullable TyString)
+    table = TyMap TyString (nullable TyString)
 
 -- | The options that decide which image is used (spec 6.7, 10.2). They
 -- are given only in a head's own argument list, as literals, so that
@@ -622,7 +622,7 @@ elabEnv ctx path locals sp h mArgs = case classifyHead h of
     pure (Core sp (CEnv "docker" (("image", Core sp (CStrLit ref)) : opts)), TyEnvironment)
   HeadRecipe written -> do
     dockerfile <- treePath "the recipe path" written
-    opts <- options [("platform", TyString), ("context", TyString), ("build_args", TyMap TyString), ("build_network", TyString)]
+    opts <- options [("platform", TyString), ("context", TyString), ("build_args", TyMap TyString TyString), ("build_network", TyString)]
     _ <- requireLiteral opts "platform"
     mapM_ (treePath "'context'") =<< requireLiteral opts "context"
     requireLiteralTable opts "build_args"

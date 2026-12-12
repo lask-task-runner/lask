@@ -27,7 +27,7 @@ placement = Placement "lask-in" "lask-out" "lask-proxy" (cliBackend Docker)
 
 envOf :: Map Text Value -> Map Text Value
 envOf opts = case Map.lookup "env" opts of
-  Just (VMap m) -> m
+  Just (VMap m) -> Map.fromList (textKeyed m)
   _ -> Map.empty
 
 proxyUrl :: Value

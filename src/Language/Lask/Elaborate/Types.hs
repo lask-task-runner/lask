@@ -31,7 +31,7 @@ where
 
 import Control.Monad (foldM, forM, unless, when)
 import Control.Monad.State.Strict (gets, modify)
-import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -129,7 +129,7 @@ typeVarsOf ctx path tps = do
 sTypeNames :: SType -> [Text]
 sTypeNames (SType _ f) = case f of
   SArray t -> sTypeNames t
-  SMap t -> sTypeNames t
+  SMap k t -> sTypeNames k <> sTypeNames t
   SRecord fs -> concat [sTypeNames t | (_, _, t) <- fs]
   SAsyncHandle t -> sTypeNames t
   SFunction ps r -> concatMap sTypeNames (ps <> [r])
@@ -156,7 +156,16 @@ typeFromS ctx path st = do
       SEnvironment -> pure TyEnvironment
       SRunnable -> pure TyRunnable
       SArray t -> TyArray <$> go t
-      SMap t -> TyMap <$> go t
+      -- A key type is keyable (spec 4.4): String, Number, or a type
+      -- parameter bounded by keyable.
+      SMap k t -> do
+        kt <- go k
+        unless (holds ctx BKeyable kt || any isInferVar (typeVars kt)) $
+          abort . diag ETypeBound (stypeSpan k) $
+            "a map's key type must be keyable, but here it is "
+              <> renderType kt
+              <> keyHint kt
+        TyMap kt <$> go t
       SAsyncHandle t -> TyAsync <$> go t
       SFunction ps r -> TyFun <$> mapM go ps <*> go r
       SRecord fields -> do
@@ -192,6 +201,13 @@ typeFromS ctx path st = do
       -- A refinement is the type it refines (spec 4.7); its predicate
       -- is the contract 'contractOf' reads.
       SRefined _ t _ -> go t
+
+-- | What a key type that is not keyable can be instead (spec 4.4).
+keyHint :: Type -> Text
+keyHint t = case t of
+  TyVar v ->
+    " (a type parameter used as a key is declared as <" <> varDisplay v <> ": keyable>)"
+  _ -> " (keys are String or Number; for other keys, use Array<Record<key: K, value: V>>)"
 
 aliasType :: Ctx -> FilePath -> Span -> Maybe Text -> Text -> [Type] -> TC Type
 aliasType ctx path sp qualifier n args = do
@@ -340,7 +356,7 @@ typeToS sp t = SType sp $ case t of
   TyEnvironment -> SEnvironment
   TyRunnable -> SRunnable
   TyArray e -> SArray (typeToS sp e)
-  TyMap e -> SMap (typeToS sp e)
+  TyMap k e -> SMap (typeToS sp k) (typeToS sp e)
   TyRecord fs -> SRecord [(Spanned sp k, fieldOptional f, typeToS sp (fieldType f)) | (k, f) <- Map.toList fs]
   TyAsync e -> SAsyncHandle (typeToS sp e)
   TyFun psL r -> SFunction (map (typeToS sp) psL) (typeToS sp r)
@@ -369,7 +385,13 @@ contractIn ctx path scope params = go
         c <- elabPredicate ctx path scope base e
         pure (Just (KWhere r (predicateText ctx path e) c inner Nothing))
       SArray t -> fmap KArray <$> go t
-      SMap t -> fmap KMap <$> go t
+      -- A key is checked by what it is, not by a predicate (spec 4.7):
+      -- one written on a key type would be checked nowhere.
+      SMap k t -> do
+        kc <- go k
+        when (isJust kc) $
+          abort (diag ETypeIllformed (stypeSpan k) "a map's key type cannot be refined: check the keys where the map is built")
+        fmap KMap <$> go t
       SRecord fs -> do
         ks <- sequence [fmap ((,) k) <$> go t | (Spanned _ k, _, t) <- fs]
         pure $ case catMaybes ks of
@@ -477,7 +499,7 @@ unifyE pat actual s = case (pat, actual) of
           Left ("type variable " <> v <> " bound to both " <> renderType bound <> " and " <> renderType t)
     Nothing -> Right (Map.insert v t s)
   (TyArray a, TyArray b) -> unifyE a b s
-  (TyMap a, TyMap b) -> unifyE a b s
+  (TyMap ka a, TyMap kb b) -> unifyE ka kb s >>= unifyE a b
   (TyAsync a, TyAsync b) -> unifyE a b s
   -- Instantiating a union return type against an expected union (spec
   -- 4.4): drop the members the two share, and bind if that leaves one

@@ -285,7 +285,7 @@ renderSType (SType _ f) = case f of
   SEnvironment -> "Environment"
   SRunnable -> "Runnable"
   SArray t -> "Array<" <> renderSType t <> ">"
-  SMap t -> "Map<" <> renderSType t <> ">"
+  SMap k t -> "Map<" <> renderSType k <> ", " <> renderSType t <> ">"
   SRecord fs ->
     "Record<"
       <> T.intercalate ", " [k <> (if opt then "?" else "") <> ": " <> renderSType t | (Spanned _ k, opt, t) <- fs]
@@ -353,7 +353,8 @@ data STypeF
   | SEnvironment
   | SRunnable
   | SArray SType
-  | SMap SType
+  | -- | Key type and value type.
+    SMap SType SType
   | -- | Fields as written: name, whether it carries the optional
     -- marker @?@ (spec 4.2), and its type.
     SRecord [(Spanned Text, Bool, SType)]
@@ -536,7 +537,7 @@ stripParam (Param _ f) = Param NoSpan $ case f of
 stripSpansType :: SType -> SType
 stripSpansType (SType _ f) = SType NoSpan $ case f of
   SArray t -> SArray (stripSpansType t)
-  SMap t -> SMap (stripSpansType t)
+  SMap k t -> SMap (stripSpansType k) (stripSpansType t)
   SRecord fs -> SRecord [(Spanned NoSpan n, opt, stripSpansType t) | (Spanned _ n, opt, t) <- fs]
   SAsyncHandle t -> SAsyncHandle (stripSpansType t)
   SFunction ps r -> SFunction (map stripSpansType ps) (stripSpansType r)

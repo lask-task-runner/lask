@@ -231,7 +231,7 @@ spec = do
       byExpression <-
         hintsFor
           "test.lask"
-          "es: Map<Environment> = {\"a\": #local}\nf(k: String) = $[es[k]] ls\n"
+          "es: Map<String, Environment> = {\"a\": #local}\nf(k: String) = $[es[k]] ls\n"
       byExpression `shouldBe` []
 
     it "anchors on the $ of a command continued across lines" $ do

@@ -264,10 +264,10 @@ encodeDotenv v = case entriesOf v of
 objectValue :: [(Text, Value)] -> Value
 objectValue = VRecord . Map.fromList
 
--- | The key-value pairs of a record or a map, in key order. Both
--- represent an object (spec 15.8 follows @from_json@ here).
+-- | The key-value pairs of a record or a map, in key order, a key by
+-- its text (13.1). Both represent an object (spec 15.8 follows @from_json@ here).
 entriesOf :: Value -> Maybe [(Text, Value)]
 entriesOf v = case v of
   VRecord m -> Just (Map.toAscList m)
-  VMap m -> Just (Map.toAscList m)
+  VMap m -> Just (textKeyed m)
   _ -> Nothing

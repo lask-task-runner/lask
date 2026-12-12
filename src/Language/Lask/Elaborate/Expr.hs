@@ -964,8 +964,14 @@ checkObject ctx path locals sp kvs expected = case expected of
         )
         kvs
     pure (Core sp (CRecordLit fields))
-  TyMap valTy -> do
+  TyMap keyTy valTy -> do
     checkDuplicateKeys kvs
+    -- The keys of an object literal are strings (spec 4.3): a map keyed
+    -- by anything else is written as {} and filled with set or
+    -- from_entries.
+    unless (null kvs || keyTy == TyString) $
+      abort . withExpectedActual (renderType expected) "object literal with string keys" $
+        diag ETypeMismatch sp "the keys of an object literal are strings: build a map with other keys with from_entries or set"
     fields <-
       mapM
         ( \(Spanned _ k, v) -> do
@@ -992,7 +998,7 @@ checkObject ctx path locals sp kvs expected = case expected of
   where
     renderKeys ks = "{" <> T.intercalate ", " (Set.toList ks) <> "}"
     objectTarget (TyRecord _) = True
-    objectTarget (TyMap _) = True
+    objectTarget (TyMap _ _) = True
     objectTarget _ = False
 
 -- Accessors -------------------------------------------------------------------------
@@ -1045,8 +1051,8 @@ elabIndex ctx path locals sp inner idx = do
     TyArray elemTy -> do
       i <- index "an Array" TyNumber
       pure (Core sp (CIndex IdxArray c i), elemTy)
-    TyMap valTy -> do
-      i <- index "a Map" TyString
+    TyMap keyTy valTy -> do
+      i <- index "a Map" keyTy
       pure (Core sp (CIndex IdxMap c i), valTy)
     TyRecord fields -> case literalString idx of
       Just k -> case Map.lookup k fields of
@@ -1584,7 +1590,7 @@ elabCaseIn ctx path locals sp mScrut arms mExpected discarded = do
 
     -- Rebind the name at the narrowed type for the arm body. A single
     -- narrowed type goes through the conversion of cast (15.8), so a
-    -- record narrowed to Map<T> reaches the body as a map. A type
+    -- record narrowed to Map<String, T> reaches the body as a map. A type
     -- parameter is opaque in the body (4.4) and has no run-time check,
     -- so its positions are converted as Any is: passed as they are.
     narrowBind n declared narrowed
@@ -2083,7 +2089,7 @@ elabCall ctx path locals sp fn args mExpected = do
         hasFunT t = case t of
           TyFun _ _ -> True
           TyArray e -> hasFunT e
-          TyMap e -> hasFunT e
+          TyMap _ e -> hasFunT e
           TyAsync e -> hasFunT e
           TyRecord fs -> any (hasFunT . fieldType) fs
           TyUnion ts -> any hasFunT ts
@@ -2148,7 +2154,7 @@ elabCall ctx path locals sp fn args mExpected = do
         hasFun t = case t of
           TyFun _ _ -> True
           TyArray e -> hasFun e
-          TyMap e -> hasFun e
+          TyMap _ e -> hasFun e
           TyAsync e -> hasFun e
           TyRecord fs -> any (hasFun . fieldType) fs
           _ -> False
@@ -2190,7 +2196,10 @@ elabCall ctx path locals sp fn args mExpected = do
                 (r'', ur) <- variance True co r r'
                 pure (TyFun (map fst params) r'', concatMap snd params <> ur)
           (TyArray x, TyArray y) -> first TyArray <$> variance inFun co x y
-          (TyMap x, TyMap y) -> first TyMap <$> variance inFun co x y
+          (TyMap kx x, TyMap ky y) -> do
+            (k', uk) <- variance inFun co kx ky
+            (v', uv) <- variance inFun co x y
+            pure (TyMap k' v', uk <> uv)
           (TyAsync x, TyAsync y) -> first TyAsync <$> variance inFun co x y
           (TyRecord fp, TyRecord fa)
             | Map.keysSet fp == Map.keysSet fa,

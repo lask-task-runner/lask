@@ -136,7 +136,7 @@ resolveEnv (EnvValue kind params) = case kind of
 -- so a changed argument is a different image.
 recipeBuildArgs :: Map Text Value -> [(Text, Text)]
 recipeBuildArgs opts = case Map.lookup "build_args" opts of
-  Just (VMap m) -> [(k, t) | (k, VString t) <- Map.toAscList m]
+  Just (VMap m) -> [(k, t) | (k, VString t) <- textKeyed m]
   _ -> []
 
 -- | The platform an environment names (spec 10.2). It is an image

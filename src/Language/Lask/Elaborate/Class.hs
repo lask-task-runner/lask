@@ -126,11 +126,16 @@ dictBound = any one . boundParts
 -- | Whether values of a type are ordered by the language (spec 15.4)
 -- rather than by an instance: Number and String, a type still to be
 -- found while parameters are inferred (that check is not the one that
--- runs), and a type parameter of a local function, which is never
--- specialized.
+-- runs), a type parameter of a local function, which is never
+-- specialized, and a type parameter bounded by @keyable@, which stands
+-- for Number or String (spec 4.4).
 orderNative :: Ctx -> Type -> Bool
 orderNative ctx t = case t of
-  TyVar v -> isInferVar v || v `Set.member` ctxLocalVars ctx || T.isInfixOf "@" v
+  TyVar v ->
+    isInferVar v
+      || v `Set.member` ctxLocalVars ctx
+      || T.isInfixOf "@" v
+      || maybe False (`boundEntails` BKeyable) (boundOf ctx v)
   _ -> nativeOrderable t || hasInfer t
 
 -- | The name a built-in order operation is specialized under.
@@ -437,7 +442,7 @@ checkInstanceDecl ctx (path, Decl sp f) = case f of
     varInUnion t = case t of
       TyUnion ms -> any (not . null . typeVars) ms
       TyArray e -> varInUnion e
-      TyMap e -> varInUnion e
+      TyMap _ e -> varInUnion e
       TyAsync e -> varInUnion e
       TyRecord fs -> any (varInUnion . fieldType) (Map.elems fs)
       TyFun ps r -> any varInUnion (r : ps)

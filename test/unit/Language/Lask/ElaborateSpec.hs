@@ -123,9 +123,9 @@ spec = do
     it "infers records from object literals" $
       hasType "user = {name: \"alice\", age: 20}" "user" "Record<age: Number, name: String>"
     it "types object literals as Map under a Map expectation" $
-      hasType "envMap: Map<String> = {\"APP_ENV\": \"prod\"}" "envMap" "Map<String>"
+      hasType "envMap: Map<String, String> = {\"APP_ENV\": \"prod\"}" "envMap" "Map<String, String>"
     it "rejects map values not conforming to the expectation" $
-      rejects "bad: Map<Number> = {\"a\": \"x\"}" ETypeMismatch
+      rejects "bad: Map<String, Number> = {\"a\": \"x\"}" ETypeMismatch
     it "checks array elements against the expected element type" $
       accepts "xs: Array<Any> = [1, \"a\"]"
     it "rejects records with missing expected fields" $
@@ -284,7 +284,7 @@ spec = do
         "f"
         "Function<Array<String>>"
       accepts "f(): Array<Number> = append(cast(from_json(\"[1]\")), 2)"
-      accepts "f(m: Map<Number>): Number = get_or(m, \"k\", cast(from_json(\"1\")))"
+      accepts "f(m: Map<String, Number>): Number = get_or(m, \"k\", cast(from_json(\"1\")))"
     it "lets fail stand in an argument a sibling determines (spec 15.7)" $
       accepts
         "f(e: Record<code: Number, message: String>, xs: Array<Number>): Number = reduce(xs, fail(e), \\(a: Number, x: Number) -> a)"
@@ -584,7 +584,7 @@ spec = do
     it "lets a container of narrower elements stand where wider ones are wanted (spec 4.4)" $ do
       accepts "show(xs: Array<Any>): String = to_json(xs)\nh(): String = do {\n  ns: Array<Number> = [1, 2]\n  show(ns)\n}"
       accepts "es(): Array<Environment> = [#local]\nn(rs: Array<Runnable>): Number = size(rs)\ng(): Number = n(es())"
-      accepts "m(): Map<String> = {\"a\": \"x\"}\nf(x: Map<String | Null>): Number = 1\ng(): Number = f(m())"
+      accepts "m(): Map<String, String> = {\"a\": \"x\"}\nf(x: Map<String, String | Null>): Number = 1\ng(): Number = f(m())"
       accepts "h(): AsyncHandle<String> = async \"x\"\nf(x: AsyncHandle<String | Null>): Number = 1\ng(): Number = f(h())"
     it "widens the field types of a record, and keeps its fields (spec 4.4)" $ do
       accepts "r(): Record<a: String> = {a: \"x\"}\nf(x: Record<a: String | Null>): Number = 1\ng(): Number = f(r())"
@@ -636,7 +636,7 @@ spec = do
       accepts "xs: Array<String | Null> = [\"a\", null]"
     it "checks an object literal against the one record or map member of a union (spec 4.3)" $ do
       accepts "f(): Record<a: Number, b?: String> | Null = {a: 1}"
-      accepts "f(): Map<Number> | Null = {a: 1, b: 2}"
+      accepts "f(): Map<String, Number> | Null = {a: 1, b: 2}"
       accepts "type A = Record<x: Number, y: String>\nf(c: Bool): A | Null = do {\n  if (c) {\n    { x: 5, y: \"hello\" }\n  }\n}"
       rejects "f(): Record<a: Number> | Null = {a: \"x\"}" ETypeMismatch
       rejects "f(): Record<a: Number> | Null = {a: 1, b: 2}" ETypeMismatch
@@ -759,7 +759,7 @@ spec = do
         "f(x: String | Null): Number = case (x) {\n  Null -> 1\n  Null -> 2\n  else -> 3\n}"
         ETypeCaseDuplicate
     it "does not require a comparable scrutinee when every head is a type" $
-      accepts "f(x: Map<Any> | Null): Number = case (x) {\n  Null -> 0\n  else -> 1\n}"
+      accepts "f(x: Map<String, Any> | Null): Number = case (x) {\n  Null -> 0\n  else -> 1\n}"
 
   describe "local binding annotations (spec 6.5)" $ do
     it "takes the annotation as the declared type" $
@@ -859,7 +859,7 @@ spec = do
     it "rejects unknown record fields" $
       rejects "u = {name: \"a\"}\nn = u.nope" ETypeAccess
     it "rejects dot access on maps" $
-      rejects "m: Map<String> = {\"a\": \"x\"}\nv = m.a" ETypeAccess
+      rejects "m: Map<String, String> = {\"a\": \"x\"}\nv = m.a" ETypeAccess
     it "types record access via string-literal index" $
       hasType "h = {\"X-Api-Key\": \"secret\"}\nv = h[\"X-Api-Key\"]" "v" "String"
     it "rejects non-literal record indexes" $
@@ -869,11 +869,11 @@ spec = do
     it "requires Number indexes for arrays (spec 6.8)" $
       rejects "xs = [1, 2]\nv = xs[\"0\"]" ETypeAccess
     it "requires String indexes for maps (spec 6.8)" $
-      rejects "m: Map<Number> = {\"a\": 1}\nv = m[0]" ETypeAccess
+      rejects "m: Map<String, Number> = {\"a\": 1}\nv = m[0]" ETypeAccess
     it "keeps a mismatch inside an index expression a mismatch" $
       rejects "xs = [1, 2]\nv = xs[1 + \"a\"]" ETypeMismatch
     it "types map indexing" $
-      hasType "m: Map<Number> = {\"a\": 1}\nv = m[\"a\"]" "v" "Number"
+      hasType "m: Map<String, Number> = {\"a\": 1}\nv = m[\"a\"]" "v" "Number"
 
   describe "commands and environments (spec 6.6, 6.7)" $ do
     it "types $ as String" $ hasType "v() = $[#local] git --version" "v" "Function<String>"
@@ -973,7 +973,7 @@ spec = do
     -- without null conforms to one whose elements may be null.
     it "accepts a list or table of strings that is not a literal" $
       accepts
-        "xs: Array<String> = [\"/tmp\"]\nm: Map<String> = {\"A\": \"1\"}\nmk(): Map<String> = m\ne = #a:1{tmpfs: xs, env: mk(), volumes: xs, add_hosts: m}"
+        "xs: Array<String> = [\"/tmp\"]\nm: Map<String, String> = {\"A\": \"1\"}\nmk(): Map<String, String> = m\ne = #a:1{tmpfs: xs, env: mk(), volumes: xs, add_hosts: m}"
     it "still rejects a list of anything but strings" $
       rejects "xs: Array<Number> = [1]\ne = #a:1{tmpfs: xs}" ETypeMismatch
     it "accepts build arguments on a recipe" $
@@ -1493,7 +1493,7 @@ spec = do
     let files main =
           [ ("main.lask", main),
             ("tools.lask", "export * as py from \"./py.lask\"\nexport * as go from \"./go.lask\"\n"),
-            ("py.lask", "env(--image: Environment = #python:3.12): Runnable = runnable(image)\nschema_3_12: Map<CommandSchema> = { \"python\": { root: { closed: true, options: [{ names: [\"-u\"] }] } }, \"pip\": { root: {} } }\nschema: Map<CommandSchema> = schema_3_12\ninternal hidden = 1\n"),
+            ("py.lask", "env(--image: Environment = #python:3.12): Runnable = runnable(image)\nschema_3_12: Map<String, CommandSchema> = { \"python\": { root: { closed: true, options: [{ names: [\"-u\"] }] } }, \"pip\": { root: {} } }\nschema: Map<String, CommandSchema> = schema_3_12\ninternal hidden = 1\n"),
             ("go.lask", "env(): Runnable = runnable(#golang:1.25)\n")
           ]
 

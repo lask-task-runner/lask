@@ -20,6 +20,7 @@ module Language.Lask.Types
     applySubst,
     comparable,
     orderable,
+    keyable,
     NamedBound (..),
     Bound (..),
     ClassRef (..),
@@ -81,7 +82,9 @@ data Type
     -- 'TyEnvironment' conforms to it.
     TyRunnable
   | TyArray Type
-  | TyMap Type
+  | -- | Key type and value type (spec 4.2). The key type is keyable
+    -- (4.4): String, Number, or a type parameter bounded by it.
+    TyMap Type Type
   | -- | Fields by name, each carrying whether its key may be absent
     -- (spec 4.2). Optionality is a property of the key; whether the
     -- value may be null is a property of the field's type.
@@ -132,7 +135,7 @@ mkUnion t ts
       TyEnvironment -> 4
       TyRunnable -> 4
       TyArray _ -> 5
-      TyMap _ -> 6
+      TyMap _ _ -> 6
       TyRecord _ -> 7
       TyAsync _ -> 8
       TyFun _ _ -> 9
@@ -156,7 +159,7 @@ dataType t = case t of
   TyFun _ _ -> False
   TyAsync _ -> False
   TyArray e -> dataType e
-  TyMap e -> dataType e
+  TyMap k e -> dataType k && dataType e
   TyRecord fs -> all (dataType . fieldType) (Map.elems fs)
   TyUnion ts -> all dataType ts
   _ -> True
@@ -230,7 +233,7 @@ commandSchemaType =
   TyRecord
     ( Map.fromList
         [ ("root", requiredField commandSpecType),
-          ("subcommands", Field True (TyMap commandSpecType))
+          ("subcommands", Field True (TyMap TyString commandSpecType))
         ]
     )
 
@@ -245,7 +248,7 @@ renderType t = case t of
   TyEnvironment -> "Environment"
   TyRunnable -> "Runnable"
   TyArray e -> "Array<" <> renderType e <> ">"
-  TyMap e -> "Map<" <> renderType e <> ">"
+  TyMap k e -> "Map<" <> renderType k <> ", " <> renderType e <> ">"
   TyRecord fs ->
     "Record<"
       <> T.intercalate
@@ -277,7 +280,7 @@ applySubst :: Map Text Type -> Type -> Type
 applySubst s t = case t of
   TyVar v -> Map.findWithDefault t v s
   TyArray e -> TyArray (applySubst s e)
-  TyMap e -> TyMap (applySubst s e)
+  TyMap k e -> TyMap (applySubst s k) (applySubst s e)
   TyRecord fs -> TyRecord (Map.map (\f -> f {fieldType = applySubst s (fieldType f)}) fs)
   TyAsync e -> TyAsync (applySubst s e)
   TyFun ps r -> TyFun (map (applySubst s) ps) (applySubst s r)
@@ -317,7 +320,9 @@ conformsUnder upper = go
       -- wider element type is safe: Array<String> is an
       -- Array<String | Null>.
       | TyArray a <- t, TyArray b <- u = go a b
-      | TyMap a <- t, TyMap b <- u = go a b
+      -- Two keyable types are related by identity alone (4.4), so a
+      -- map's key type has to be the same.
+      | TyMap ka a <- t, TyMap kb b <- u = ka == kb && go a b
       | TyAsync a <- t, TyAsync b <- u = go a b
       -- A record keeps its field set, and which fields may be absent:
       -- only the field types widen.
@@ -340,7 +345,7 @@ conformsUnder upper = go
 
 -- | The named bounds of a type parameter (spec 4.2): a closed set of
 -- predicates, written in lower case where a bound is expected.
-data NamedBound = BComparable | BOrderable | BStringifiable
+data NamedBound = BComparable | BOrderable | BStringifiable | BKeyable
   deriving (Show, Eq, Ord, Enum, Bounded)
 
 -- | The bound of a type parameter (spec 4.2): a named predicate, a
@@ -390,6 +395,7 @@ renderNamedBound b = case b of
   BComparable -> "comparable"
   BOrderable -> "orderable"
   BStringifiable -> "stringifiable"
+  BKeyable -> "keyable"
 
 renderBound :: Bound -> Text
 renderBound (BoundNamed b) = renderNamedBound b
@@ -410,6 +416,7 @@ satisfiesNamed boundOf nb = go
         BComparable -> comparableWith var t
         BOrderable -> orderable t
         BStringifiable -> stringifiableWith var t
+        BKeyable -> keyable t
 
 -- | Whether a type satisfies a bound: the predicate for a named one,
 -- conformance for a type bound (spec 4.4). A class bound needs the
@@ -429,13 +436,14 @@ satisfiesBound boundOf b t = case b of
       _ -> Nothing
 
 -- | Whether every instantiation a bound admits satisfies a named
--- predicate (spec 4.4). @orderable@ admits only Number and String,
--- which are comparable and stringifiable. A type bound entails what it
+-- predicate (spec 4.4). @orderable@ entails @comparable@, and
+-- @keyable@ admits only Number and String, which are comparable,
+-- orderable and stringifiable. A type bound entails what it
 -- satisfies itself, except @Any@, which every type conforms to. A type
 -- bound mentions no type parameter (4.2), so it is checked alone.
 boundEntails :: Bound -> NamedBound -> Bool
 boundEntails b nb = case b of
-  BoundNamed n -> n == nb || (n == BOrderable && nb == BComparable)
+  BoundNamed n -> n == nb || (n == BOrderable && nb == BComparable) || n == BKeyable
   BoundType TyAny -> False
   BoundType t -> satisfiesNamed (const Nothing) nb t
   BoundClass c -> nb `elem` crEntailsNamed c
@@ -468,7 +476,7 @@ comparableWith var = go
       TyEnvironment -> True
       TyRunnable -> True
       TyArray e -> go e
-      TyMap e -> go e
+      TyMap _ e -> go e
       TyRecord fs -> all (go . fieldType) (Map.elems fs)
       TyUnion ts -> all go ts
       TyVar v -> var v
@@ -491,12 +499,17 @@ orderable t = case t of
   TyString -> True
   _ -> False
 
+-- | The types a map may be keyed by (spec 4.4): String and Number,
+-- whose order the language fixes and no instance can change (4.6).
+keyable :: Type -> Bool
+keyable t = t == TyNumber || t == TyString
+
 -- | The type variables a type mentions, in no particular order.
 typeVars :: Type -> [Text]
 typeVars t = case t of
   TyVar v -> [v]
   TyArray e -> typeVars e
-  TyMap e -> typeVars e
+  TyMap k e -> typeVars k <> typeVars e
   TyRecord fs -> concatMap (typeVars . fieldType) (Map.elems fs)
   TyAsync e -> typeVars e
   TyFun ps r -> concatMap typeVars ps <> typeVars r
@@ -509,7 +522,7 @@ isGround t = case t of
   TyVar _ -> False
   TyUnion ts -> all isGround ts
   TyArray e -> isGround e
-  TyMap e -> isGround e
+  TyMap k e -> isGround k && isGround e
   TyRecord fs -> all (isGround . fieldType) (Map.elems fs)
   TyAsync e -> isGround e
   TyFun ps r -> all isGround ps && isGround r
@@ -524,7 +537,7 @@ wellFormed = go True
     go voidOk t = case t of
       TyVoid -> voidOk
       TyArray e -> go False e
-      TyMap e -> go False e
+      TyMap k e -> go False k && go False e
       TyRecord fs -> all (go False . fieldType) (Map.elems fs)
       TyAsync e -> go True e
       TyFun ps r -> all (go False) ps && go True r

@@ -388,7 +388,7 @@ This chapter defines the types of values that Lask handles, type annotations, ty
   - `Runnable`: An environment together with the run options it is run with (10.2): what a command execution needs. Its values are constructed only by `runnable` (15.5) and its sugar `#head{...}` (6.7), and as the session `with_container` gives its body (15.5). `Environment` conforms to it (4.4); serialization is as for `Environment`.
 - Composite types
   - `Array<T>`: An array whose element type is `T`
-  - `Map<T>`: A map with string keys and value type `T`
+  - `Map<K, T>`: A map with keys of type `K` and values of type `T`. `K` is keyable (4.4): `String` or `Number`
   - `Record<field1: T1, field2: T2, ...>`: A record with fixed fields
   - `AsyncHandle<T>`: A handle referring to the result `T` of an asynchronous execution
   - `Function<T1, T2, ..., R>`: A function type consisting of positional parameters only. The last type argument is the return type.
@@ -410,7 +410,7 @@ UnionType         = SingleType { "|" SingleType } .
 SingleType        = BaseType | ArrayType | MapType | RecordType | AsyncHandleType | FunctionType | NamedType .
 BaseType          = "Any" | "Number" | "String" | "Bool" | "Null" | "Void" | "Environment" | "Runnable" .
 ArrayType         = "Array" "<" Type ">" .
-MapType           = "Map" "<" Type ">" .
+MapType           = "Map" "<" Type "," Type ">" .
 RecordType        = "Record" "<" [ RecordFieldType { "," RecordFieldType } ] ">" .
 RecordFieldType   = ( lower_id | string_lit ) [ "?" ] ":" Type .
 AsyncHandleType   = "AsyncHandle" "<" Type ">" .
@@ -422,7 +422,7 @@ TypeParams        = "<" TypeParam { "," TypeParam } ">" .
 TypeParam         = upper_id [ ":" Bound ] .
 Bound             = BoundPart { "+" BoundPart } | Type .
 BoundPart         = NamedBound | ClassName .
-NamedBound        = "comparable" | "orderable" | "stringifiable" .
+NamedBound        = "comparable" | "orderable" | "stringifiable" | "keyable" .
 TypeAliasDecl     = "type" upper_id [ TypeParams ] "=" RefinedType .
 ```
 
@@ -455,10 +455,11 @@ Type parameters:
 Bounds:
 
 - A type parameter may carry a **bound**, written after a `:`, which limits the types it may be instantiated to (4.4). One parameter has at most one bound, and that bound may join named bounds and classes with `+`: `<T: orderable + stringifiable>` admits the types that satisfy both, and gives what each gives. A type bound stands alone: one joined with `+` is ill-formed (`E-TYPE-ILLFORMED`).
-- A **named bound** is one of three predicates, written in lower case:
+- A **named bound** is one of four predicates, written in lower case:
   - `comparable`: the comparable types of 6.2.
   - `orderable`: the types `sort` orders (15.4): `Number` and `String`, and each type with an instance of `orderable` (4.6), which is a class.
   - `stringifiable`: the stringifiable types of 6.6.
+  - `keyable`: the types a map may be keyed by (4.4): `String` and `Number`.
 - The set of named bounds is closed: a program cannot declare one. A named bound is recognized only in bound position. There it cannot be mistaken for a type, since no type is written in lower case, and elsewhere the words are ordinary identifiers.
 - A **class bound** names a class (4.6), by a `lower_id` that is not a named bound or by a namespace member `m.ord`, and admits the types that have an instance of it. Any other lower-case word in bound position is an undefined reference error (`E-NAME-UNDEFINED`).
 - A **type bound** is any other type. It admits the types that conform to it (4.4), so `<T: Number | String>` admits `Number`, `String` and `Number | String`. It may be written through a type alias, which is how a program defines a bound of its own:
@@ -486,7 +487,7 @@ Parameterised type aliases:
 - The number of type arguments must equal the number of declared parameters. A parameterised alias referenced without arguments, a plain alias referenced with them, and a count mismatch are all static errors (`E-TYPE-ARITY`).
 - A reference expands by substituting the arguments for the parameters, and well-formedness (below) is checked on the result, so that `type Bad<A> = Array<A>` is legal while `Bad<Void>` is `E-TYPE-ILLFORMED` at the position that wrote it.
 - The prohibition on a self-referencing alias (below) is unchanged and applies to the alias name however many parameters it takes.
-- Examples: `type Opt<A> = A | Null`, `type Table<V> = Map<Array<V>>`.
+- Examples: `type Opt<A> = A | Null`, `type Table<V> = Map<String, Array<V>>`.
 
 Union types:
 
@@ -523,7 +524,7 @@ Optional fields:
 
 - An absent key and a null value are different things and stay different: an absent optional key is not a null, and a null is not an absent key. Where the difference is observable is at the two boundaries — `cast` accepts a value whose optional keys are missing and rejects one whose required keys are (15.8), and serialization omits an absent optional field while writing an explicit `null` for a null one (13.1).
 - `?` may be written on a field name in either form, `a?: String` or `"X-Api-Key"?: String`, and nowhere else in a type: it is not a type suffix. (In an expression, `?` is the conditional operator, 6.2.)
-- Reading an optional field yields `T | Null`, an absent key reading as null (6.8). In memory, then, a program sees the two cases the same way; a program that must tell them apart moves the record to a `Map<T>` with `cast` and asks `has_key` (15.4).
+- Reading an optional field yields `T | Null`, an absent key reading as null (6.8). In memory, then, a program sees the two cases the same way; a program that must tell them apart moves the record to a `Map<String, T>` with `cast` and asks `has_key` (15.4).
 
 Record field names:
 
@@ -550,8 +551,8 @@ Examples:
   - `Array<Number>`
   - `Array<Record<name: String, age: Number>>`
 - Map types
-  - `Map<String>`
-  - `Map<Array<Number>>`
+  - `Map<String, String>`
+  - `Map<Number, Array<Number>>`
 - Record types
   - `Record<name: String, age: Number>`
   - `Record<env: Environment, tags: Array<String>>`
@@ -593,9 +594,9 @@ Type annotations are optional, and the following type inference rules apply wher
 - For an object literal `{k1: e1, ...}` with no expected type, it is inferred as `Record<k1: T1, ...>` (`Ti` is the inferred type of each `ei`). When a key is a string literal, that string is the field name (per the record field name rules of 4.2).
 - An object literal with an expected type is checked for consistency with the expected type by the following rules.
   - When the expected type is `Record<...>`: the literal must give every required field, may give any of the optional fields (4.2), and must give nothing else (key identity follows the field name rules of 4.2); each value expression must conform to the corresponding field type. A missing required key, an extra key and type nonconformance are type errors. A key written as `b?: String` may be omitted, and when written must hold a `String` -- `{b: null}` is a type error unless the field is `b?: String | Null`.
-  - When the expected type is `Map<T>`: when every value expression conforms to `T`, the literal's type is `Map<T>`. If any value does not conform, it is a type error (keys are always treated as `String`. 4.4).
+  - When the expected type is `Map<String, T>`: when every value expression conforms to `T`, the literal's type is `Map<String, T>`. If any value does not conform, it is a type error. The keys of an object literal are strings, so against a map with any other key type only the empty literal `{}` is well-typed; such a map is built with `from_entries` or `set` (15.4), and a literal with keys is a type error (`E-TYPE-MISMATCH`).
   - When the expected type is `Any`: inferred as `Record<...>` in the same way as when there is no expected type.
-  - When the expected type is a union: if exactly one of its members is a `Record<...>` or a `Map<T>`, the literal is checked against that member by the rules above, so `f(): Record<a: Number, b?: String> | Null = {a: 1}` is well-typed. Otherwise the literal is inferred as when there is no expected type, and the inferred type must conform to the union (4.4).
+  - When the expected type is a union: if exactly one of its members is a `Record<...>` or a `Map<K, T>`, the literal is checked against that member by the rules above, so `f(): Record<a: Number, b?: String> | Null = {a: 1}` is well-typed. Otherwise the literal is inferred as when there is no expected type, and the inferred type must conform to the union (4.4).
   - Any other expected type is a type error.
 - When the expected type is a union `U1 | ... | Un`, the expression is checked against it by the conformance relation of 4.4, and an expected type is propagated into the branches of an `IfExpr` and of a conditional expression `c ? a : b` (6.2), and the arms of a `CaseExpr` (6.4), unchanged. Therefore `f(): String | Null = if (c) { "x" } else { null }` is well-typed: each branch is checked against `String | Null`, and both `String` and `Null` conform to it.
 - When a variable or function declaration has no annotation, the type of the right-hand-side expression is adopted as the declared type.
@@ -639,9 +640,9 @@ Examples of type inference:
 - `mixed = [1, "a"]` is inferred as `mixed: Array<Any>`.
 - `empty = []` is inferred as `empty: Array<Any>` when there is no expected type.
 - `user = {name: "alice", age: 20}` is inferred as `user: Record<name: String, age: Number>`.
-- `envMap: Map<String> = {"APP_ENV": "prod", "REGION": "ap-northeast-1"}` is typed as `Map<String>` due to the expected type `Map<String>`.
+- `envMap: Map<String, String> = {"APP_ENV": "prod", "REGION": "ap-northeast-1"}` is typed as `Map<String, String>` due to the expected type `Map<String, String>`.
 - `hdrs = {"X-Api-Key": "secret"}` is inferred as `hdrs: Record<"X-Api-Key": String>` because there is no expected type.
-- `bad: Map<Number> = {"a": "x"}` is a type error because the value `"x"` does not conform to `Number`.
+- `bad: Map<String, Number> = {"a": "x"}` is a type error because the value `"x"` does not conform to `Number`.
 - For `add(x: Number, y: Number) = x + y`, the call `add(1, 2)` is inferred to have result type `Number`.
 - `identity(x) = x` is inferred as `identity<T>(x: T): T`: nothing in the body says what `x` is, so its type is a type parameter (Inference of parameter types, above).
 - `inc(x) = x + 1` is inferred as `inc(x: Number): Number`, `shout(s) = to_upper(s)` as `shout(s: String): String`, and `count(xs) = size(xs)` as `count<T>(xs: Array<T>): Number`.
@@ -659,7 +660,7 @@ Type conformance relation:
 - Union introduction: a type `T` that is not a union conforms to `U1 | ... | Un` when `T` conforms to some `Ui`.
 - Union elimination: `T1 | ... | Tm` conforms to `U` when every `Ti` conforms to `U`.
 - Environments: `Environment` conforms to `Runnable`. An environment is a runnable with no run options (10.1), so it may be placed wherever a command execution needs a runnable. `Runnable` does not conform to `Environment`.
-- Containers: `Array<T>` conforms to `Array<U>`, `Map<T>` to `Map<U>`, and `AsyncHandle<T>` to `AsyncHandle<U>`, when `T` conforms to `U` (covariance).
+- Containers: `Array<T>` conforms to `Array<U>`, `Map<K, T>` to `Map<K, U>`, and `AsyncHandle<T>` to `AsyncHandle<U>`, when `T` conforms to `U` (covariance). The key types of the two maps are the same: no keyable type conforms to another (below), so a map is covariant in its values alone.
 - Records: `Record<...>` conforms to `Record<...>` when the two have the same required fields and the same optional fields (4.2), and the type of each field conforms to the type of the same field in the other.
 - Functions: `Function<T1, ..., Tn, R>` conforms to `Function<U1, ..., Un, S>` when each `Ui` conforms to `Ti` (contravariance in the parameters), and `R` conforms to `S` (covariance in the result), except that a result of `Void` conforms only to `Void` and nothing else conforms to `Void`: a function that returns no value cannot stand for one that returns one.
 - No conformance relation exists for any pair of types other than the above.
@@ -683,9 +684,12 @@ The meaning of types is defined by the following rules.
 - `Null` and `Void` are not identified with each other. Placing `Void` in a position requiring `Null`, or vice versa, is a type mismatch.
 - `Array<T>` denotes an array whose elements are uniformly `T`.
 - An array with mixed element types is treated as `Array<Any>`.
-- `Map<T>` is a built-in composite type denoting a dynamic associative array with string keys; the key type is always fixed to `String`.
+- `Map<K, T>` is a built-in composite type denoting a dynamic associative array from keys of type `K` to values of type `T`. `K` must be **keyable**: `String`, `Number`, or a type parameter whose bound entails `keyable` (4.2). Any other key type -- `Any`, `Bool`, a union such as `Number | String`, an array or a record -- is a static error (`E-TYPE-BOUND`), and so is a type parameter used as a key without such a bound. `Map<T>`, with one type argument, is a syntax error.
+- The keyable types are those whose order the language fixes and no instance can change (4.6): strings by Unicode code point and numbers by value, as `sort` orders them (15.4). A map therefore traverses its keys in the order `sort` puts them in, and no user `compare` runs inside a map operation. Two keys are one key exactly when `==` says they are equal; a number is exact (4.1), so `1` and `1.0` are one key.
+- A key type is not refined (4.7): a refinement on it, written there or through an alias, is ill-formed (`E-TYPE-ILLFORMED`), since nothing would check it. The keys are checked where the map is built.
+- Keys of any other type are held as an array of entries, `Array<Record<key: K, value: T>>`, or turned into strings first.
 - `Record<...>` denotes a structure whose field set and field types are statically fixed.
-- The division of roles is: `Map<T>` for structures whose key set may vary at runtime, and `Record<...>` for structures with a key set fixed by specification.
+- The division of roles is: `Map<K, T>` for structures whose key set may vary at runtime, and `Record<...>` for structures with a key set fixed by specification.
 - `T1 | T2 | ...` denotes the values of any one member. A value of a union type carries no tag of its own: it is a value of exactly one member type at runtime, and which one is observed by the runtime type check of `cast` (15.8) or by `case` type dispatch (6.4).
 - `AsyncHandle<T>` is a runtime handle managing the lifecycle of an asynchronous computation, and is resolved to `T` by `await`.
 - Conformance between function types `Function<T1, T2, ..., R>` follows the conformance relation at the beginning of this section: the number of positional parameters must be the same, the parameters conform the other way round, and the results conform as they are (Variance, above).
@@ -722,6 +726,7 @@ Entailment:
 - A bound **entails** a named bound, or a class, when every type it admits satisfies it.
 - A class entails itself, its superclass (4.6), and what its superclass entails: `<T: ord>` for `class ord<T: comparable>` entails `ord` and `comparable`. Nothing else entails a class.
 - `orderable` entails `comparable`, as well as itself: it is a class whose superclass is `comparable` (4.6). It does not entail `stringifiable`, since a type ordered by its instance need not be one. `comparable` and `stringifiable` entail only themselves.
+- `keyable` entails itself, `comparable`, `orderable` and `stringifiable`: `String` and `Number`, the types it admits, satisfy all four. A type parameter bounded by it is ordered as those types are, by the language and not by an instance.
 - A bound joined with `+` entails what any of its parts entails, and a bound entails one joined with `+` when it entails each part.
 - A part of a joined bound that is written twice, or that another part entails (`orderable + comparable`), adds nothing. It is not an error, and is reported as the advisory `W-BOUND-REDUNDANT` (14.2).
 - A type bound `B` entails a named bound that `B` itself satisfies, except that `Any` entails nothing: every type conforms to `Any`. So `<T: Number | String>` entails `comparable` and `stringifiable`, but not `orderable`, since the union admits itself and a union is not orderable.
@@ -739,7 +744,7 @@ Type parameters within the body of their declaration (rigidity):
 
 - Directly serializable
   - `Any`, `Number`, `String`, `Bool`, `Null`
-  - `Array<T>`, `Map<T>` and `Record<field1: T1, field2: T2, ...>` whose element, value and field types are directly serializable
+  - `Array<T>`, `Map<K, T>` and `Record<field1: T1, field2: T2, ...>` whose element, value and field types are directly serializable
   - `T1 | T2 | ...` whose members are all directly serializable
 - Not directly serializable
   - `Void`, `Environment`, `Runnable`
@@ -809,7 +814,7 @@ Instances:
 
 The built-in classes:
 
-- The named bounds (4.2) are classes of the language. `comparable` and `stringifiable` are **closed**: their instances are the types 6.2 and 6.6 make comparable and stringifiable, and an instance declared for either is `E-TYPE-INSTANCE`. Equality and interpolation therefore mean the same for every type.
+- The named bounds (4.2) are classes of the language. `comparable`, `stringifiable` and `keyable` are **closed**: their instances are the types 6.2 and 6.6 make comparable and stringifiable, and `String` and `Number` for `keyable` (4.4), and an instance declared for any of them is `E-TYPE-INSTANCE`. Equality, interpolation and the keys of a map therefore mean the same for every type.
 - `orderable` is **open**. It is the class
 
   ```lask fragment
@@ -1072,7 +1077,7 @@ internal command { "mv", "rm", "ls" } on #local
 
 Command schemas:
 
-- A command declaration may give its words **command schemas** after `schema`: what options and subcommands each program takes, against which the command strings that run it are checked before execution. The expression has the expected type `Map<CommandSchema>`, keyed by words of the declaration, and must be a static value, known without evaluation as the command words are. `CommandSchema` and the types it is made of are built-in type aliases.
+- A command declaration may give its words **command schemas** after `schema`: what options and subcommands each program takes, against which the command strings that run it are checked before execution. The expression has the expected type `Map<String, CommandSchema>`, keyed by words of the declaration, and must be a static value, known without evaluation as the command words are. `CommandSchema` and the types it is made of are built-in type aliases.
 - The check applies to a command execution expression whose environment is selected by dispatch (10.9), to each simple command whose command word is plainly written and has a schema. It changes nothing about what runs: a finding is a static error (`E-TYPE-COMMAND-OPTION`) or an advisory (`W-COMMAND-OPTION`, 14.2), and an invalid schema is `E-TYPE-COMMAND-SCHEMA`.
 - The types of a schema, what makes one valid, and how a command string is read against one are defined in Appendix A.
 
@@ -1350,7 +1355,7 @@ Meaning of the parameter notation:
 - Positional parameters are bound only by positional arguments. All are required and cannot have default values.
 - Keyword parameters are bound only by name (`name = expression` in in-language calls, `--name <value>` on the CLI; 11.2). A keyword parameter with a default value expression is optional: when unspecified, it is completed with the default value. One without a default value expression is **required**: every call must bind it, and a call that does not is a static error (`E-TYPE-KEYWORD`). Like a positional parameter, a required keyword parameter without a type annotation has the type its uses give it (4.3).
 - Required and optional keyword parameters may be declared in any order among the keyword parameters. A default value expression may refer to a required keyword parameter declared before it (8.3): `deploy(--target: String, --url = "https://#{target}.example.com")`.
-- A default value expression is checked once, at the declaration, against the declared type of its parameter. Where the declaration has type parameters (4.2) they are opaque during that check, as everywhere else in the declaration (4.4), so the default has to be one that holds for every instantiation. This admits `--y: T = x` where `x` is a preceding parameter of type `T` (the evaluation environment of a default includes the parameters bound before it, 8.3), `--xs: Array<T> = []`, `--m: Map<T> = {}`, `--y: T | Null = null` and an identity lambda, and rejects `--y: T = 1`, whose type would otherwise depend on the instantiation. No rule forbids a default on a parameter whose type mentions a type parameter; conformance decides it.
+- A default value expression is checked once, at the declaration, against the declared type of its parameter. Where the declaration has type parameters (4.2) they are opaque during that check, as everywhere else in the declaration (4.4), so the default has to be one that holds for every instantiation. This admits `--y: T = x` where `x` is a preceding parameter of type `T` (the evaluation environment of a default includes the parameters bound before it, 8.3), `--xs: Array<T> = []`, `--m: Map<String, T> = {}`, `--y: T | Null = null` and an identity lambda, and rejects `--y: T = 1`, whose type would otherwise depend on the instantiation. No rule forbids a default on a parameter whose type mentions a type parameter; conformance decides it.
 - Binding a positional parameter by name, and binding a keyword parameter by position, are not possible (`E-TYPE-KEYWORD`).
 - `--` is a lexeme that appears only as the declaration marker of a keyword parameter, and is not interpreted as a sequence of the operator `-`.
 - Parameter names are used for references within the function body and for the binding interface of keyword parameters (references within the body use `name` for every kind).
@@ -1496,7 +1501,7 @@ The types of the operators are as follows.
 - `<`, `<=`, `>`, `>=` are `<T: orderable> Function<T, T, Bool>` (4.4), and their operands are typed as the arguments of a call of it are: both have one orderable type, the wider of the two when one conforms to the other, as for `==`, and an empty literal takes the type of the other operand, on either side, as with `[] < xs` and `xs > []`. That type is orderable -- `Number`, `String`, a type with an instance of `orderable` (4.6), or a type parameter whose bound entails `orderable` -- and a type that is not orderable is `E-TYPE-BOUND`. Numbers are ordered by value, and strings by Unicode code point, as `sort` orders them (15.4); a value of another type by the `compare` of its instance, `a < b` being `compare(a, b) < 0`.
 - `&&`, `||` are typed as `Function<Bool, Bool, Bool>`.
 - `==`, `!=` are well-typed only when the type of one side conforms to the type of the other (4.4) and the wider of the two — the one conformed to — is a comparable type; the result type is `Bool`. In the terms of 4.4 they are `<T: comparable> Function<T, T, Bool>`, instantiated at the wider type, and a type that is not comparable is `E-TYPE-BOUND`. So `xs == ys` with `xs: Array<String>` and `ys: Array<String | Null>` compares at `Array<String | Null>`. An empty literal, `[]` or `{}`, is checked against the type of the other side, on either side, so `xs == []` and `[] == xs` compare two lists of the elements of `xs`; `[] == []` has nothing to give it a type, and is a comparison at `Array<Any>`. A comparison with an `Any` side is never well-typed, since `Any` is not comparable.
-- The comparable types are limited to `Number`, `String`, `Bool`, `Null`, `Environment`, `Runnable`, `Array<T>` / `Map<T>` / `Record<...>` whose element, value, and field types are all comparable types, a union all of whose members are comparable types, and a type parameter whose bound entails `comparable` (4.4). This is the named bound `comparable` (4.2).
+- The comparable types are limited to `Number`, `String`, `Bool`, `Null`, `Environment`, `Runnable`, `Array<T>` / `Map<K, T>` / `Record<...>` whose element, value, and field types are all comparable types, a union all of whose members are comparable types, and a type parameter whose bound entails `comparable` (4.4). This is the named bound `comparable` (4.2).
 - Therefore `x == null` is well-typed when `x: String | Null`, since `Null` conforms to `String | Null` and that union is comparable. It compares values and does not by itself narrow the type of `x`; narrowing is a property of `case` (6.4).
 - Applying `==` / `!=` to types containing `Function`, `AsyncHandle`, `Void`, or `Any` is a static error. To compare values of `Any`, first move to a concrete type with `cast` (15.8), or narrow with `case` (6.4), and then compare.
 - Equality of structured values (`Array` / `Map` / `Record`) is determined by recursive structural comparison of elements, keys, and fields. Equality of `Environment` and `Runnable` follows 8.8.
@@ -1641,7 +1646,7 @@ Within the body of an arm, the scrutinee is known to be narrower than its declar
 - When the scrutinee's declared type is `Any` rather than a union, the arm rules above apply unchanged — an arm with the type heads `M1, ..., Mk` narrows the name to `M1 | ... | Mk` — and the `else` arm leaves the name `Any`. A type cannot be subtracted from `Any`, since `Any` has no members to remove, and a failed test tells a program nothing about what the value is.
 - Narrowing is a property of `case` alone. `if (x == null) { ... } else { ... }` does not narrow `x` in either block.
 
-The narrowed name is a binding of the arm body, so it shadows the outer binding inside that body and is invisible outside it (7.3). Where the narrowed type is a single type other than the declared one, the narrowed name is bound to the result of the same check-and-convert that `cast` performs at that type (15.8), so that a record value narrowed to `Map<T>`, or the reverse, reaches the body in the representation its type promises. Where the narrowed type is a union of two or more members, or is the declared type unchanged, the value is passed to the body as it is.
+The narrowed name is a binding of the arm body, so it shadows the outer binding inside that body and is invisible outside it (7.3). Where the narrowed type is a single type other than the declared one, the narrowed name is bound to the result of the same check-and-convert that `cast` performs at that type (15.8), so that a record value narrowed to `Map<String, T>`, or the reverse, reaches the body in the representation its type promises. Where the narrowed type is a union of two or more members, or is the declared type unchanged, the value is passed to the body as it is.
 
 A type parameter has no run-time check: it is not a type `cast` may target (4.4), and within the body it is opaque, so its values need no particular representation. The conversion therefore treats each position of the narrowed type that is a type parameter as `Any`, which passes without checking (15.8). `x: T | Null` narrowed to `T` is passed as it is, and `xs: Array<T> | Null` narrowed to `Array<T>` is checked to be an array and its elements passed as they are:
 
@@ -1671,7 +1676,7 @@ Evaluation rules:
 - A `ForExpr` evaluates the target collection, then traverses the elements from left to right, applies the body block, and aggregates the results into an array in the same order (following `map` of 8.5).
 - A `CaseExpr` with a scrutinee evaluates the scrutinee exactly once, before any arm head. It then tests the heads in order, top to bottom and left to right within an arm, and stops at the first head that selects: a value head selects when it is equal to the scrutinee, and a type head selects when the scrutinee passes the runtime type check for that type. The remaining heads are not evaluated or tested, and only the body of the selected arm is evaluated. When no head selects, the body of the `else` arm is evaluated.
 - A type head is tested and never evaluated: it is a type, not an expression, so it can neither fail nor have an effect.
-- Because 15.8 accepts a record value and a map value for either of `Record<...>` and `Map<T>`, two type heads of one `case` can both match the same runtime value. Order decides, as it does for value heads: the first arm that selects wins. The same holds of `Runnable` and `Environment`: an environment value passes the check for `Runnable`, which it conforms to (4.4), so an `Environment` arm placed after a `Runnable` arm is never selected.
+- Because 15.8 accepts a record value and a string-keyed map value for either of `Record<...>` and `Map<String, T>`, and a record whose field names are numbers' text for `Map<Number, T>` as well, two type heads of one `case` can both match the same runtime value. Order decides, as it does for value heads: the first arm that selects wins. The same holds of `Runnable` and `Environment`: an environment value passes the check for `Runnable`, which it conforms to (4.4), so an `Environment` arm placed after a `Runnable` arm is never selected.
 - A `CaseExpr` without a scrutinee evaluates the conditions in order and stops at the first that is `true`, evaluating only that arm's body. When none is `true`, the body of the `else` arm is evaluated.
 - If evaluation of the scrutinee or of an arm head fails, the whole expression fails at that point, and no further head or body is evaluated (8.10).
 - The interior of a `Block` follows the same statement rules as a `do` block (6.5), and the value of the block is the value of its final statement. The value of an empty block with no statements is `Void` (6.5).
@@ -2124,7 +2129,7 @@ Typing rules for field access:
 Typing rules for index access:
 
 - `e[i]` is well-typed when `e: Array<T>` and `i: Number`, and the type of the expression is `T`. Indexing is zero-based.
-- `e[k]` is well-typed when `e: Map<T>` and `k: String`, and the type of the expression is `T`.
+- `e[k]` is well-typed when `e: Map<K, T>` and `k: K`, and the type of the expression is `T`.
 - `e[k]` is also well-typed when the type of `e` is `Record<...>` and `k` is a string literal containing no interpolation whose string matches a field name; the type of the expression is that field's type. `e.f` and `e["f"]` refer to the same field.
 - An index expression on a record other than a string literal, and a string literal that does not match any field name, are static errors (`E-TYPE-ACCESS`) (because the key set is statically fixed; use `Map` for dynamic keys).
 - Any other combination of target type and index type is a static error (`E-TYPE-ACCESS`).
@@ -2143,7 +2148,7 @@ userName = user.name
 xs = [10, 20, 30]
 first = xs[0]
 
-envMap: Map<String> = { "APP_ENV": "prod" }
+envMap: Map<String, String> = { "APP_ENV": "prod" }
 appEnv = envMap["APP_ENV"]
 
 hdrs = { "X-Api-Key": "secret" }
@@ -2510,7 +2515,7 @@ Evaluation of the condition of a type-head arm (6.4):
 
 1. The scrutinee has already been evaluated and bound, so nothing further is evaluated to test a type head.
 2. The bound value is checked against the head type by the runtime type check rules of `cast` (15.8). The check yields `true` or `false`; unlike `cast` it neither converts the value nor fails.
-3. When the arm is selected and the scrutinee is a narrowed name whose narrowed type calls for the conversion of 6.4, the value bound in the branch is the result of the corresponding `cast`, so that a record value narrowed to `Map<T>`, or the reverse, is converted before the body runs. A position of the narrowed type that is a type parameter is converted as `Any` is, passing as it is (6.4). The conversion follows a check that has just succeeded, or, in an `else` arm, a narrowing that leaves one member of the scrutinee's own type, so it cannot fail.
+3. When the arm is selected and the scrutinee is a narrowed name whose narrowed type calls for the conversion of 6.4, the value bound in the branch is the result of the corresponding `cast`, so that a record value narrowed to `Map<String, T>`, or the reverse, is converted before the body runs. A position of the narrowed type that is a type parameter is converted as `Any` is, passing as it is (6.4). The conversion follows a check that has just succeeded, or, in an `else` arm, a narrowing that leaves one member of the scrutinee's own type, so it cannot fail.
 
 Evaluation of `map(xs, body)`:
 
@@ -2975,7 +2980,7 @@ The host running Lask is a POSIX system, such as Linux or macOS. Windows is not 
   - The image is named by the head of the environment expression (6.7), in one of two forms.
     - **Registry reference**: `#<reference>`, an image in a registry. It may carry a registry, a tag or a digest, or none of them: a bare repository name names its `latest`. Whatever a reference names upstream, the lock pins the image it resolved to when it was materialized (10.3), so a reference that moves upstream does not move a run.
     - **Recipe**: `#./<path>`, a Dockerfile, with the image options `context`, naming its build context, and `build_args`, supplying the build arguments the recipe hash covers (10.3). `context` defaults to the directory containing the Dockerfile. `context` and `build_args` given to a registry reference are static errors (`E-TYPE-ENV-CONSTRUCT`), because there is then no build for them to reach.
-  - Image options: `platform` (`String`) for either form, and `context` (`String`), `build_args` (`Map<String>`) and `build_network` (`"none"` or `"default"`, 10.3) for a recipe. They decide which image is materialized and run: `platform` selects a variant of a multi-platform image, or the platform a recipe is built for. They are given only in a head's own argument list, as literals containing no interpolation (6.7), so that the set of images a program uses is determinable by reading its source (10.3).
+  - Image options: `platform` (`String`) for either form, and `context` (`String`), `build_args` (`Map<String, String>`) and `build_network` (`"none"` or `"default"`, 10.3) for a recipe. They decide which image is materialized and run: `platform` selects a variant of a multi-platform image, or the platform a recipe is built for. They are given only in a head's own argument list, as literals containing no interpolation (6.7), so that the set of images a program uses is determinable by reading its source (10.3).
   - The Dockerfile and `context` are relative to the directory of the module in which the expression is written, and must resolve inside the tree of that module. A path escaping that tree is a static error (`E-TYPE-ENV-CONSTRUCT`). A recipe is therefore covered by the module's content hash (Chapter 5) and cannot be altered without invalidating the pin.
   - Both keep naming the same file wherever the environment is later used: from a module that imports it, or from a project that depends on the tree. A library can therefore ship the recipes of its environments beside them.
   - Run options configure the container. They are given to `runnable` (15.5), or in braces after a head (6.7), and make a `Runnable`. Implementations may provide further run options (e.g. `memory`, `cpus`); an unknown option name must be a static error (7.7).
@@ -2994,8 +2999,8 @@ The run options this implementation provides:
 | Network | `network`, `egress`, `dns`, `dns_search`, `add_hosts`, `publish` |
 | Host filesystem | `base_mount`, `base_access`, `volumes` |
 
-- `ulimits`, `tmpfs`, `cap_drop`, `dns`, `dns_search`, `publish` and `volumes` are `Array<String | Null>`, and `egress` is `Array<String | Null> | Null`, since an empty `egress` is not one left out (10.12); `env` and `add_hosts` are `Map<String | Null>`; `init` and `read_only` are `Bool | Null`; `cpus`, `cpu_shares`, `pids_limit` and `blkio_weight` are `Number | Null`; `base_access` is `String | Map<String> | Null`; the rest are `String | Null`.
-- A value already typed `Array<String>` or `Map<String>`, or for `egress` `Array<String> | Null`, conforms to these types (4.4); it holds no null to leave out.
+- `ulimits`, `tmpfs`, `cap_drop`, `dns`, `dns_search`, `publish` and `volumes` are `Array<String | Null>`, and `egress` is `Array<String | Null> | Null`, since an empty `egress` is not one left out (10.12); `env` and `add_hosts` are `Map<String, String | Null>`; `init` and `read_only` are `Bool | Null`; `cpus`, `cpu_shares`, `pids_limit` and `blkio_weight` are `Number | Null`; `base_access` is `String | Map<String> | Null`; the rest are `String | Null`.
+- A value already typed `Array<String>` or `Map<String, String>`, or for `egress` `Array<String> | Null`, conforms to these types (4.4); it holds no null to leave out.
 - An option given `null` is left out, as if it had not been written; so is a `null` element of a list or a `null` value of a table, and an empty list or table gives nothing, except for `egress`, which lists what a container may reach rather than what it is given, so that an empty list admits no destination (10.12). This is how an argument says "not given" — a function that builds a runnable passes its own optional parameters straight through. Any other value is passed as given, the empty string included: `env = {"PAGER": ""}` sets the variable to the empty string.
 - `workdir` is the explicit working directory 10.5 gives precedence over the default.
 - `env` sets variables of the container over those its image and engine give, and over the proxy's of `egress` (10.6).
@@ -3663,7 +3668,7 @@ Type conformance rules:
 - A function that declares type parameters (4.2), or whose parameters' inferred types have them (4.3), is invoked with each type parameter instantiated as follows, and its arguments are decoded and checked against the resulting types.
   - An unbounded one is instantiated at `Any`. This is sound because it is opaque within the body (4.4): whatever the CLI hands over, the body can only pass it along.
   - One with a type bound `B` is instantiated at `B`, the widest type it admits.
-  - One with a named bound is decoded at `Any`, then instantiated from the types of the decoded values, as a call instantiates it from the types of its arguments (4.4). Each value in a position of the parameter's type contributes the type a literal of it would have (4.3). The values must agree on one type, and that type must satisfy the bound; otherwise it is a usage error (`E-CLI-USAGE`) before evaluation begins. A body may compare, sort or interpolate such a value, so it cannot be handed one outside its bound.
+  - One with a named bound is decoded at `Any`, then instantiated from the types of the decoded values, as a call instantiates it from the types of its arguments (4.4). Each value in a position of the parameter's type contributes the type a literal of it would have (4.3). The values must agree on one type, and that type must satisfy the bound; otherwise it is a usage error (`E-CLI-USAGE`) before evaluation begins. A body may compare, sort or interpolate such a value, so it cannot be handed one outside its bound. A map keyed by such a parameter is decoded with `String` keys, since the keys of a JSON object are text, so a parameter `m: Map<K, T>` instantiates `K` at `String`; a parameter that wants number keys is annotated `Map<Number, T>`, whose keys are read by the rule of 15.8.
   - One with a class bound (4.6), `orderable` included, is decoded and instantiated in the same way, and the type the values agree on must be one with an instance of the class: for `orderable`, `Number`, `String` or a type with an instance declared. The instance it selects is the one the function runs with, so the values must give a type: when they give none, as an empty array gives none for its elements, it is a usage error (`E-CLI-USAGE`) as well. A JSON object gives a record type, so `--arg-decode json` can select the instance for a record type such as `Version` (4.6). A parametric instance gives types without end, and the CLI selects among those it gives with a type the program has an instance for, or `Number`, `String` or `Bool`, put in for each of its type parameters: `Array<Version>` and `Array<Number>`, but not `Array<Array<Number>>`, for the instance above. Another type is a usage error (`E-CLI-USAGE`).
   - One that a parameter written without an annotation gave rise to (4.3), with a named bound that admits `String`, is instantiated at `String`, and its values are taken as the text written. A body that does no more with a value than interpolate or compare it does not say it wants a number, so `--version 1.0` stays `"1.0"` and is not read as the number `1`. Annotating the parameter, or writing the type parameter, chooses another decoding.
 - Functions with positional parameters of type `Environment` or `Runnable` are excluded from direct CLI invocation (since no decoding mode can construct such a value, this is a pre-execution error). Keyword parameters of these types are completed with their default values, but values cannot be supplied from the CLI. To select the environment externally, receive a `String` etc. and choose inside the function among environments written there (`case (target) { "amd64" -> #alpine:3.20(platform = "linux/amd64") ... }`); every image stays written as a head (6.7). A run option may be taken from such a value directly, and given to `runnable` (15.5).
@@ -4839,8 +4844,8 @@ For `json` / `pretty-json`, the following mapping rules must be satisfied.
 - `Void`: not directly serializable (4.5). When output is required, convert to the tagged metadata `{"$type":"Void"}` (treated equivalently to `FunctionRef` in 13.2).
 - `Environment`, `Runnable`: not directly serializable (4.5). When output is required, convert to the tagged metadata `{"$type":"Environment","kind":"<environment kind>","params":{...}}`. `kind` is the environment kind name, and `params` is the normalized parameter set: the image with its image options, and the run options that are set (e.g., `{"$type":"Environment","kind":"docker","params":{"image":"alpine:3.20"}}`). A value with at least one run option set is tagged `"$type":"Runnable"` instead; a runnable with none is its environment (8.8). A session (15.5) is converted as the environment it was started on. Parameters containing secret information are masked according to the rules in Chapter 12.
 - `Array<T>`: maps to a JSON array preserving element order.
-- `Map<T>`: maps to a JSON object with string keys.
-- The keys of an object written from a `Map<T>` or a `Record<...>` are in ascending Unicode code point order, the order `keys` and `entries` traverse a map in (15.4), in JSON and in every format of 15.8. The same value is therefore always written as the same text.
+- `Map<K, T>`: maps to a JSON object. A `String` key is the object's key as it is, and a `Number` key is the text the number is written as (above), so a map from `1` to `"a"` is written `{"1":"a"}`. Reading an object as `Map<Number, T>` accepts exactly these texts (15.8), so a number-keyed map reads back as the map it was written from.
+- The keys of an object written from a `Map<K, T>` or a `Record<...>` are in ascending Unicode code point order of their text, in JSON and in every format of 15.8. For a string-keyed map that is the order `keys` and `entries` traverse it in (15.4); a number-keyed map, which they traverse by value, is written in the order of the text, so `10` comes before `2`. The same value is therefore always written as the same text.
 - `Record<...>`: maps to a JSON object with field names as keys. An optional field (4.2) that is absent contributes no key at all; one that is present contributes its key, including when its value is null. This is where the difference between an absent key and a null value is written down.
 
 Rules for unions:
@@ -4866,7 +4871,7 @@ Numeric rules:
 Key and ordering rules:
 
 - `Record<...>` may be output in definition order.
-- `Map<T>` does not guarantee ordering.
+- `Map<K, T>` is written in the key order of the rule above.
 - Duplicate identical keys are not permitted.
 
 Character encoding:
@@ -5249,7 +5254,7 @@ Policy:
 - Referentially transparent pure functions are preferred.
 - Functions with external side effects are clearly distinguished by name and contract, and are grouped into sections of their own: command execution (15.5), filesystem access (15.11), diagnostic output (15.12), and nondeterministic generation (15.13). Every other section of this chapter is pure, except for the functions of 15.7 that wait (`retry`, `retry_if`, `until`, `timeout`), which pass time and write to the execution log.
 - Access to the filesystem is never implicit. Every function that reads or writes it takes the target `Environment` as a required positional argument (the last one; 15.11), just as `run` does, so the filesystem a program touches is always the one it names.
-- There is no overloading: one built-in name has exactly one signature, because a name resolves to a single type scheme (4.4). Where the same operation is wanted for both `String` and `Array<T>`, the array form carries the `_array` suffix (`concat_array`, `contains_array`, `index_of_array`), and where the same operation is wanted for both `Array<T>` and `Map<T>`, the map case is written by composing with `keys` / `values` / `entries` rather than by a second function.
+- There is no overloading: one built-in name has exactly one signature, because a name resolves to a single type scheme (4.4). Where the same operation is wanted for both `String` and `Array<T>`, the array form carries the `_array` suffix (`concat_array`, `contains_array`, `index_of_array`), and where the same operation is wanted for both `Array<T>` and `Map<K, T>`, the map case is written by composing with `keys` / `values` / `entries` rather than by a second function.
 
 Naming of the absent case:
 
@@ -5377,10 +5382,10 @@ The built-in library provides at least the following functions.
 - `for_each`: `Function<Array<T>, Function<T, U>, Void>`
 - `append`: `Function<Array<T>, T, Array<T>>`
 - `concat_array`: `Function<Array<T>, Array<T>, Array<T>>`
-- `get`: `Function<Map<T>, String, T>`
-- `has_key`: `Function<Map<T>, String, Bool>`
-- `keys`: `Function<Map<T>, Array<String>>`
-- `values`: `Function<Map<T>, Array<T>>`
+- `get<K: keyable, T>`: `Function<Map<K, T>, K, T>`
+- `has_key<K: keyable, T>`: `Function<Map<K, T>, K, Bool>`
+- `keys<K: keyable, T>`: `Function<Map<K, T>, Array<K>>`
+- `values<K: keyable, T>`: `Function<Map<K, T>, Array<T>>`
 - `size`: `Function<Array<T>, Number>`
 - `is_empty`: `Function<Array<T>, Bool>`
 - `first`: `Function<Array<T>, T>`
@@ -5404,13 +5409,13 @@ The built-in library provides at least the following functions.
 - `unique<T: comparable>`: `Function<Array<T>, Array<T>>`
 - `range`: `Function<Number, Number, Array<Number>>`
 - `enumerate`: `Function<Array<T>, Array<Record<index: Number, value: T>>>`
-- `set`: `Function<Map<T>, String, T, Map<T>>`
-- `remove`: `Function<Map<T>, String, Map<T>>`
-- `merge`: `Function<Map<T>, Map<T>, Map<T>>`
-- `get_or`: `Function<Map<T>, String, T, T>`
-- `entries`: `Function<Map<T>, Array<Record<key: String, value: T>>>`
-- `from_entries`: `Function<Array<Record<key: String, value: T>>, Map<T>>`
-- `map_values`: `Function<Map<T>, Function<T, U>, Map<U>>`
+- `set<K: keyable, T>`: `Function<Map<K, T>, K, T, Map<K, T>>`
+- `remove<K: keyable, T>`: `Function<Map<K, T>, K, Map<K, T>>`
+- `merge<K: keyable, T>`: `Function<Map<K, T>, Map<K, T>, Map<K, T>>`
+- `get_or<K: keyable, T>`: `Function<Map<K, T>, K, T, T>`
+- `entries<K: keyable, T>`: `Function<Map<K, T>, Array<Record<key: K, value: T>>>`
+- `from_entries<K: keyable, T>`: `Function<Array<Record<key: K, value: T>>, Map<K, T>>`
+- `map_values<K: keyable, T, U>`: `Function<Map<K, T>, Function<T, U>, Map<K, U>>`
 
 Semantics:
 
@@ -5472,7 +5477,8 @@ Map operations:
 - `set(m, k, v)`, `remove(m, k)`, and `merge(m1, m2)` return new maps and leave their arguments unchanged. `set` replaces the value when the key is already present; `remove` returns the map unchanged when the key is absent; `merge` gives the right operand priority on a key present in both.
 - `get_or(m, k, fallback)` returns the value bound to `k`, or `fallback` when the key is absent. It never fails, and it is the form to prefer over testing with `has_key` and then calling `get`, which looks the key up twice.
 - `entries(m)` returns one record `{key: ..., value: ...}` per entry, and `from_entries(es)` is its inverse, giving a later element priority on a duplicate key. The two exist so that a map can be traversed with `map` / `filter` / `reduce`, which take arrays.
-- `entries` and `keys` traverse in ascending Unicode code point order of the key, so that a traversal of a map is deterministic. `values(m)` is `map(entries(m), \(e) -> e.value)` and follows the same order.
+- `entries` and `keys` traverse in ascending order of the key, the order `sort` puts the keys in: Unicode code point order for `String` keys and numeric order for `Number` keys (4.4). A traversal of a map is therefore deterministic, and `keys(m)` is always `sort(keys(m))`. `values(m)` is `map(entries(m), \(e) -> e.value)` and follows the same order.
+- A map keyed by numbers is built with `from_entries` or `set`, since the keys of an object literal are strings (4.3): `from_entries([{key: 404, value: "not found"}, {key: 500, value: "server error"}])` is a `Map<Number, String>`.
 - `map_values(m, f)` applies `f` to every value and keeps the keys unchanged.
 
 ### 15.5 Command Execution Functions
@@ -5701,7 +5707,7 @@ JSON conversion rules of `from_json` / `decode`:
 - JSON boolean -> `Bool`
 - JSON null -> `Null`
 - JSON array -> array value (elements have these rules applied recursively)
-- JSON object -> a record, whose fields are the object's keys. `cast` (and a type head of `case`, 6.4) accepts it as a `Map<T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two.
+- JSON object -> a record, whose fields are the object's keys. `cast` (and a type head of `case`, 6.4) accepts it as a `Map<String, T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two, and as a `Map<Number, T>` when every key is the text of a number.
 - Tagged metadata representations (objects with a `$type` field) are also not treated specially, and are converted as ordinary objects under the above rules. Restoration of `Void`, `Environment`, and `FunctionRef` is not performed (round-trip rules of 13.1).
 
 Type migration via `cast`:
@@ -5715,10 +5721,10 @@ Runtime type check rules for `cast`:
 
 - Basic types: the kind of the runtime value matches the target type. An environment value also passes the check for `Runnable`, which it conforms to (4.4).
 - `Array<T>`: the value is an array value and every element conforms at runtime to `T`.
-- `Map<T>`: every value conforms at runtime to `T`.
+- `Map<K, T>`: every value conforms at runtime to `T`, and every key reads as a `K`. For `Map<String, T>` a key reads as itself. For `Map<Number, T>` a number key reads as itself, and a string key, as an object read from text has, reads as the number it is the text of, where it is exactly the text that number is written as (13.1): `"1"`, `"-2.5"` and `"1000000"` read as numbers, and `"01"`, `"1.0"`, `"1e6"`, `" 1"` and `"x"` fail. Since only one text reads as each number, no two keys read as one. A number key never reads as a `String`.
 - `Record<...>`: every required field of the target type is present, no key outside its field set is present, and each value conforms at runtime to the corresponding field type. An optional field (4.2) may be absent, and is checked only when present. A missing required key fails, as it always has.
-- Record values and map values are mutually acceptable. When the structural conditions are satisfied, the value is converted to the target type's representation (record or map), so a decoded object can be used as either.
-- `T1 | T2 | ...`: the value conforms when it conforms to some member. Members are tried in the canonical order of 4.2 and the first that matches decides the result, which matters only where two members can accept one value, as `Record<...>` and `Map<T>` can by the rule above.
+- Record values and map values are mutually acceptable, a map value for a `Record<...>` when its keys are strings. When the structural conditions are satisfied, the value is converted to the target type's representation (record or map), so a decoded object can be used as either.
+- `T1 | T2 | ...`: the value conforms when it conforms to some member. Members are tried in the canonical order of 4.2 and the first that matches decides the result, which matters only where two members can accept one value, as `Record<...>` and `Map<K, T>` can by the rule above, and `Map<String, T>` and `Map<Number, T>` can for an empty object.
 - Positions of `Any` within the target type pass without checking.
 - If the check fails, it is a runtime error (`E-RUNTIME-CAST`). The diagnostics should include the failing position (field path, index).
 - The target is a type, and a refinement is not part of it (4.7): `p: Port = cast(v)` casts to `Number`, and the annotation then checks the predicate of `Port`, a value that breaks it failing with `E-RUNTIME-REFINEMENT`.
@@ -6025,13 +6031,20 @@ cfg: Record<env: Environment, retries: Number> =
 
 retryCount(): Number = cfg.retries
 
-envMap: Map<String> =
+envMap: Map<String, String> =
   { "APP_ENV": "prod", "REGION": "ap-northeast-1" }
 
 appEnv(): String = envMap["APP_ENV"]
 
 region(): String =
   get(envMap, "REGION")
+
+statusText: Map<Number, String> =
+  from_entries([{key: 404, value: "not found"}, {key: 200, value: "ok"}])
+
+reason(code: Number): String = get_or(statusText, code, "unknown")
+
+codes(): Array<Number> = keys(statusText)
 ```
 
 Command and expected behavior:
@@ -6054,13 +6067,20 @@ $ lask eval appEnv
 
 $ lask eval region
 "ap-northeast-1"
+
+$ lask eval reason 404
+"not found"
+
+$ lask eval codes
+[200, 404]
 ```
 
 - The argument of `labels` is interpreted as a JSON array by the default `--arg-decode auto` and bound to `Array<String>`.
 - `user.name` and `cfg.retries` are record field accesses (`.` is exclusive to `Record`; 6.8). Referencing a nonexistent field is a static error (`E-TYPE-ACCESS`).
 - `labels(xs)[0]` is array index access (0-based). An out-of-range index is a runtime error (`E-RUNTIME-ACCESS`; 8.9).
 - `envMap["APP_ENV"]` is map index access, and has the same failure contract as `get(envMap, "APP_ENV")` (a missing key is `E-RUNTIME-ACCESS`). `region` performs the same retrieval using the built-in library's `get`.
-- `user`, `cfg`, and `envMap` are value declarations that are not functions, and are not targets of direct invocation from the CLI.
+- `statusText` is keyed by numbers, so it is built with `from_entries` rather than an object literal, whose keys are strings (4.3). `keys` returns its keys in numeric order (15.4), and `get_or` looks one up by a `Number`.
+- `user`, `cfg`, `envMap` and `statusText` are value declarations that are not functions, and are not targets of direct invocation from the CLI.
 
 ### 16.5 Procedural Notation and Command Execution with Environments
 
@@ -6242,7 +6262,7 @@ $ lask run release
 This appendix defines the command schemas a command declaration may give its words (Chapter 5): their types, their validity, and how a command string is checked against them. It is normative. A schema is a lint over command strings: it changes neither the type nor the evaluation of any expression.
 
 
-- A command declaration may give its words **command schemas** after `schema`: what options and subcommands each program takes, against which the command strings that run it are checked before execution. The expression is checked against the expected type `Map<CommandSchema>`, keyed by words of the declaration; a word with no key has no schema. A key that is not one of them is a static error (`E-TYPE-COMMAND-SCHEMA`) where the map is a literal written in the declaration, and is ignored where it comes from a top-level value the declaration refers to: a module may publish the schemas of several words as one map, `schema tools.python.schema`, of which a declaration uses those it declares.
+- A command declaration may give its words **command schemas** after `schema`: what options and subcommands each program takes, against which the command strings that run it are checked before execution. The expression is checked against the expected type `Map<String, CommandSchema>`, keyed by words of the declaration; a word with no key has no schema. A key that is not one of them is a static error (`E-TYPE-COMMAND-SCHEMA`) where the map is a literal written in the declaration, and is ignored where it comes from a top-level value the declaration refers to: a module may publish the schemas of several words as one map, `schema tools.python.schema`, of which a declaration uses those it declares.
 - The types of a schema are built-in type aliases, and must not be overridden by user-defined type aliases or value declarations:
 
   ```lask fragment
@@ -6269,7 +6289,7 @@ This appendix defines the command schemas a command declaration may give its wor
 
   type CommandSchema = Record<
     root: CommandSpec,
-    subcommands?: Map<CommandSpec>   // keyed by path: "test", "mod tidy"
+    subcommands?: Map<String, CommandSpec>   // keyed by path: "test", "mod tidy"
   >
   ```
 

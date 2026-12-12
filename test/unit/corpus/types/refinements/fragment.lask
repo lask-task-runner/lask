@@ -37,4 +37,4 @@ listed(xs: Array<String>, x: String where contains_array(xs, it)): String = x //
 lambda(x: Number where (\(y) -> y)(it) > 0): Number = x // expect: E-TYPE-REFINEMENT
 type Alias = Number where it > limit // expect: E-TYPE-REFINEMENT
 indexed(xs: Array<Number> where it[0] > 0): Number = 0 // expect: E-TYPE-REFINEMENT
-mapped(m: Map<Number> where it["a"] > 0): Number = 0 // expect: E-TYPE-REFINEMENT
+mapped(m: Map<String, Number> where it["a"] > 0): Number = 0 // expect: E-TYPE-REFINEMENT

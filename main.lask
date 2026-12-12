@@ -2,17 +2,17 @@ home = get_env("HOME")
 
 install_path = path_join([home, ".local", "bin"])
 
-envs: Map<Environment> = { "local": #local, "docker": #./tools/dev-image/Dockerfile }
+envs: Map<String, Environment> = { "local": #local, "docker": #./tools/dev-image/Dockerfile }
 
 // Where each shell looks for completion scripts, and what the file has
 // to be called there.
-completion_dirs: Map<String> = {
+completion_dirs: Map<String, String> = {
   "bash": path_join([home, ".bash_completion.d"]),
   "zsh": path_join([home, ".zsh", "completions"]),
   "fish": path_join([home, ".config", "fish", "completions"])
 }
 
-completion_files: Map<String> = {
+completion_files: Map<String, String> = {
   "bash": "lask",
   "zsh": "_lask",
   "fish": "lask.fish"
@@ -20,7 +20,7 @@ completion_files: Map<String> = {
 
 // The one line each shell still needs in its startup file. Only fish
 // loads a completion script from its directory unprompted.
-completion_hints: Map<String> = {
+completion_hints: Map<String, String> = {
   "bash": "add to ~/.bash_profile (macOS) or ~/.bashrc: source $HOME/.bash_completion.d/lask",
   "zsh": "add to ~/.zshrc, above compinit: fpath=($HOME/.zsh/completions $fpath)",
   "fish": "nothing else to do"
@@ -335,7 +335,7 @@ ci() = do {
 }
 
 // The targets a release is built for, and the archive each ships in.
-release_archives: Map<String> = {
+release_archives: Map<String, String> = {
   "linux-amd64": "tar.gz",
   "macos-amd64": "tar.gz",
   "macos-arm64": "tar.gz"

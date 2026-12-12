@@ -391,6 +391,7 @@ boundViolation ctx sp callee v b t =
         BoundNamed BOrderable -> " (Number and String are orderable, and a type with an instance orderable<...> in effect here)"
         BoundNamed BStringifiable -> " (only String, Number, Bool and Any are stringifiable; use to_json for structured values)"
         BoundNamed BComparable -> " (functions, handles, Void and Any cannot be compared)"
+        BoundNamed BKeyable -> " (only String and Number are keyable)"
         BoundType _ -> ""
         BoundClass c -> " (no instance " <> crName c <> "<" <> renderType t <> "> is in effect here)"
         BoundAll _ -> ""

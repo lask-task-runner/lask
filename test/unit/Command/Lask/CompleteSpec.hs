@@ -39,7 +39,7 @@ memResolver files =
 buildModule :: Text
 buildModule =
   T.unlines
-    [ "envs: Map<Environment> = { \"local\": #local, \"docker\": #alpine:3.20 }",
+    [ "envs: Map<String, Environment> = { \"local\": #local, \"docker\": #alpine:3.20 }",
       "",
       "// Build the project and publish the artifact.",
       "//",

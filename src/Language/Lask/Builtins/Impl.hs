@@ -215,11 +215,12 @@ callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
   ("for_each", [VArray xs, f]) -> V.mapM_ (\x -> apply f [x] []) xs >> pure VVoid
   ("append", [VArray xs, x]) -> pure (VArray (V.snoc xs x))
   ("concat_array", [VArray a, VArray b]) -> pure (VArray (a <> b))
-  ("get", [VMap m, VString k]) -> case Map.lookup k m of
+  ("get", [VMap m, kv]) | Just k <- valueKey kv -> case Map.lookup k m of
     Just v -> pure v
-    Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> k <> "'"))
-  ("has_key", [VMap m, VString k]) -> pure (VBool (Map.member k m))
-  ("keys", [VMap m]) -> pure (VArray (V.fromList (map VString (Map.keys m))))
+    Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> keyText k <> "'"))
+  ("has_key", [VMap m, kv]) | Just k <- valueKey kv -> pure (VBool (Map.member k m))
+  -- In ascending order of the key (spec 15.4), which is Map's own.
+  ("keys", [VMap m]) -> pure (VArray (V.fromList (map keyValue (Map.keys m))))
   ("values", [VMap m]) -> pure (VArray (V.fromList (Map.elems m)))
   ("size", [VArray xs]) -> num (fromIntegral (V.length xs))
   ("is_empty", [VArray xs]) -> pure (VBool (V.null xs))
@@ -294,17 +295,17 @@ callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
       [ VRecord (Map.fromList [("index", VNumber (fromIntegral i)), ("value", x)])
       | (i, x) <- zip [(0 :: Int) ..] (V.toList xs)
       ]
-  ("set", [VMap m, VString k, v]) -> pure (VMap (Map.insert k v m))
-  ("remove", [VMap m, VString k]) -> pure (VMap (Map.delete k m))
+  ("set", [VMap m, kv, v]) | Just k <- valueKey kv -> pure (VMap (Map.insert k v m))
+  ("remove", [VMap m, kv]) | Just k <- valueKey kv -> pure (VMap (Map.delete k m))
   -- The right operand wins on a duplicate key (spec 15.4).
   ("merge", [VMap a, VMap b]) -> pure (VMap (Map.union b a))
-  ("get_or", [VMap m, VString k, fallback]) -> pure (Map.findWithDefault fallback k m)
+  ("get_or", [VMap m, kv, fallback]) | Just k <- valueKey kv -> pure (Map.findWithDefault fallback k m)
   ("entries", [VMap m]) ->
     pure . VArray . V.fromList $
-      [VRecord (Map.fromList [("key", VString k), ("value", v)]) | (k, v) <- Map.toAscList m]
+      [VRecord (Map.fromList [("key", keyValue k), ("value", v)]) | (k, v) <- Map.toAscList m]
   ("from_entries", [VArray es]) ->
     pure . VMap . Map.fromList $
-      [(k, v) | VRecord r <- V.toList es, Just (VString k) <- [Map.lookup "key" r], Just v <- [Map.lookup "value" r]]
+      [(k, v) | VRecord r <- V.toList es, Just k <- [valueKey =<< Map.lookup "key" r], Just v <- [Map.lookup "value" r]]
   ("map_values", [VMap m, f]) -> VMap <$> traverse (\v -> apply f [v] []) m
   -- 15.5 command execution --------------------------------------------------
   -- Called as a value, positionally: no run options to give (spec 7.5).

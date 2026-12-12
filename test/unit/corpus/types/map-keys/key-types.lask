@@ -1,0 +1,7 @@
+// A map's key type is keyable: String or Number (4.4). Anything else is E-TYPE-BOUND.
+a: Map<String, Number> = {}
+b: Map<Number, String> = {}
+c: Map<Any, String> = {} // expect: E-TYPE-BOUND
+d: Map<Bool, String> = {} // expect: E-TYPE-BOUND
+e: Map<Number | String, String> = {} // expect: E-TYPE-BOUND
+f: Map<Array<String>, String> = {} // expect: E-TYPE-BOUND

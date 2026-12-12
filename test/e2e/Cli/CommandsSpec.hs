@@ -52,7 +52,7 @@ spec = beforeAll findLask $ do
         [ ( "main.lask",
             "command { \"go\" } on golang\n\
             \golang = #golang:1.22\n\
-            \envs: Map<Environment> = { \"a\": #alpine:3.20, \"b\": #debian:13 }\n\
+            \envs: Map<String, Environment> = { \"a\": #alpine:3.20, \"b\": #debian:13 }\n\
             \build() = $ go build ./...\n\
             \clean() = $[#local] rm -rf dist && { echo done >&2; }\n\
             \pick(--env: String = \"a\") = $[envs[env]] make\n\
@@ -190,7 +190,7 @@ spec = beforeAll findLask $ do
             \  Null -> []\n\
             \  else -> [\"#{dir}:#{target}\"]\n\
             \}\n\
-            \export setup(--region: String | Null = null, --config_dir: String | Null = null): Record<env: Map<String | Null>, volumes: Array<String>> = {\n\
+            \export setup(--region: String | Null = null, --config_dir: String | Null = null): Record<env: Map<String, String | Null>, volumes: Array<String>> = {\n\
             \  env: { \"REGION\": region },\n\
             \  volumes: mount(config_dir, \"/root/.cfg:ro\")\n\
             \}\n\
@@ -291,7 +291,7 @@ spec = beforeAll findLask $ do
             \counted(): String within { secrets: false } = $[#alpine:3.20] echo #{length(token)} #{token == \"\"}\n\
             \cfg = {user: \"me\", pass: token}\n\
             \user_only(): String within { secrets: false } = $[#alpine:3.20] echo #{cfg.user}\n\
-            \vars_of(t: String): Map<String> = merge({\"A\": t}, {\"B\": \"b\"})\n\
+            \vars_of(t: String): Map<String, String> = merge({\"A\": t}, {\"B\": \"b\"})\n\
             \built(): String within { secrets: [token] } = $[#alpine:3.20{env: vars_of(token)}] true\n\
             \absent_of(--key!!: String | Null = null): Runnable = #alpine:3.20{env: {\"K\": key}}\n\
             \absent(): String within { secrets: false } = $[absent_of()] true\n\

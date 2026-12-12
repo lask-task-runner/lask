@@ -125,7 +125,7 @@ spec = do
       (masked, remasked) <- registered ss (\reg -> do o <- maskSecrets reg (T.intercalate n ss); t <- maskSecrets reg o; pure (o, t))
       pure (masked === remasked)
     prop "a value holds no secret once masked, in its strings or its keys" $ \(Secret s) (Noise n) -> ioProperty $ do
-      v <- registered [s] (\reg -> maskValue reg (VRecord (Map.fromList [("k", VArray (V.fromList [VString (n <> s)])), ("m", VMap (Map.fromList [(s <> n, VString s)]))])))
+      v <- registered [s] (\reg -> maskValue reg (VRecord (Map.fromList [("k", VArray (V.fromList [VString (n <> s)])), ("m", VMap (Map.fromList [(KStr (s <> n), VString s)]))])))
       pure (counterexample (show v) (not (s `T.isInfixOf` T.pack (show v))))
 
 -- | Run with exactly these secrets registered.

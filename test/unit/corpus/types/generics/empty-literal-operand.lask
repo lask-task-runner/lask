@@ -9,7 +9,7 @@ instance<T: orderable> orderable<Array<T>> {
   compare(a, b) = size(a) - size(b)
 }
 
-uses(xs: Array<Number>, m: Map<Number>): Array<Bool> = [
+uses(xs: Array<Number>, m: Map<String, Number>): Array<Bool> = [
   xs == [],
   [] == xs,
   xs != [],
