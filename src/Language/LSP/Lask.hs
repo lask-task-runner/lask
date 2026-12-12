@@ -1172,9 +1172,14 @@ declDocs compiled docPath docSrc (Just (declPath, name)) = do
   pure $ do
     srcText <- mSrc
     declLine <- declStartLine
-    comments <- case lexTokensWithComments declPath srcText of
-      Right (_, cs) -> Just cs
-      Left _ -> Nothing
+    -- The comments the module was parsed with, when it is the text read
+    -- here: lexing a dependency again for each hover is most of what
+    -- the hover takes.
+    comments <- case Map.lookup (normalisedKey declPath) modules of
+      Just lm | lmSource lm == srcText -> Just (lmComments lm)
+      _ -> case lexTokensWithComments declPath srcText of
+        Right (_, cs) -> Just cs
+        Left _ -> Nothing
     docBlockAbove srcText comments declLine
   where
     declStartLine = do

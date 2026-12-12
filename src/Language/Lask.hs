@@ -27,7 +27,7 @@ import Data.Text (Text)
 import Language.Lask.Deps.File (defaultDepsFileName)
 import Language.Lask.Deps.Lock (defaultLockFileName)
 import Language.Lask.Confirm (validateConfirm)
-import Language.Lask.Core.Access (checkWithin, secretAdvisories, withinAdvisories, withinConstraints)
+import Language.Lask.Core.Access (checkWithinIn, programUseSites, secretAdvisoriesIn, withinAdvisories, withinConstraints)
 import Language.Lask.Core.Prove (proveRefinements)
 import Language.Lask.Core.Refine (refinementDiagnostics)
 import Data.List (isPrefixOf, sortOn)
@@ -41,10 +41,9 @@ import qualified Data.Set as Set
 import qualified Data.Text as T
 import Language.Lask.Doc (DocComment (..), docBlockAbove, emptyDoc, parseDoc)
 import Language.Lask.ErrorCode (AdvisoryCode (..))
-import Language.Lask.Lexer (lexTokensWithComments)
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Utils (kebabToSnake)
-import Language.Lask.Syntax.Parser (parseModule)
+import Language.Lask.Syntax.Parser (parseModule, parseModuleWithComments)
 import System.FilePath (normalise, splitDirectories, takeDirectory, (</>))
 import System.Directory (getFileSize, getModificationTime, pathIsSymbolicLink)
 import Language.Lask.Deps.Hash (treeStamp)
@@ -124,8 +123,10 @@ checkResolved constrained elaborate prog nameDs scopes =
       -- The access constraints are checked over the whole program
       -- (spec 10.11), which only a program that elaborated is.
       (specDs, cons) = withinConstraints prog
+      -- Walked once, for the constraints and the advice on secrets.
+      uses = programUseSites cons core
       withinDs
-        | constrained && null (nameDs <> typeDs <> specDs) = checkWithin cons core
+        | constrained && null (nameDs <> typeDs <> specDs) = checkWithinIn uses cons core
         | otherwise = []
       -- A constant that breaks the refinement it is held to (spec 4.7)
       -- is found in the declarations that elaborated, as an error
@@ -144,7 +145,7 @@ checkResolved constrained elaborate prog nameDs scopes =
       -- Where secrets are given is advised on whether or not a
       -- constraint covers them (spec 10.11).
       advised
-        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisories core <> withinAdvisories cons <> declarationAdvisories prog <> unproven)}
+        | null (nameDs <> typeDs <> specDs) = core {cpAdvisories = sortOn advSpan (cpAdvisories core <> secretAdvisoriesIn uses core <> withinAdvisories cons <> declarationAdvisories prog <> unproven)}
         | otherwise = core
    in (settleDiagnostics (nameDs <> typeDs <> specDs <> refineDs <> proveDs <> withinDs), scopes, advised)
 
@@ -158,7 +159,7 @@ declarationAdvisories :: Program -> [Advisory]
 declarationAdvisories prog = concatMap ofModule (Map.elems (progModules prog))
   where
     ofModule lm =
-      let comments = either (const []) snd (lexTokensWithComments (lmPath lm) (lmSource lm))
+      let comments = lmComments lm
           internal = AST.moduleInternal (lmModule lm)
           decls = AST.moduleDecls (lmModule lm)
        in concatMap (ofDecl (lmSource lm) comments internal) decls
@@ -363,10 +364,15 @@ checkText cache path txt = either id (const []) <$> compileText cache path txt
 -- | What the editor features compiled before, for one owner.
 data EditorCache = EditorCache
   { -- | Each module's source, by path, with its parse.
-    ecParse :: IORef (Map FilePath (Text, Either [Diagnostic] Module)),
+    ecParse :: IORef (Map FilePath (Text, Either [Diagnostic] (Module, [Span]))),
     -- | Each buffer's load and check, by path: diagnostics, semantic
     -- tokens, hover and the rest share one per version of the buffer.
-    ecCompile :: IORef (Map FilePath (Memo (Either [Diagnostic] (Program, ([Diagnostic], Map FilePath GlobalScope, CoreProgram))))),
+    -- The last 'memosPerBuffer' used are kept, the last used first:
+    -- completion compiles the buffer with what it puts in at the
+    -- cursor, which would otherwise take the place of the buffer as it
+    -- is, and the next request on it would check the whole buffer
+    -- again.
+    ecCompile :: IORef (Map FilePath [Memo (Either [Diagnostic] (Program, ([Diagnostic], Map FilePath GlobalScope, CoreProgram)))]),
     -- | The resolution and elaboration of the last program's
     -- dependencies. They do not change while the project is edited,
     -- yet are most of what a project checks, so each edit checks the
@@ -406,7 +412,7 @@ forgetDocument cache path = do
       let live =
             Set.fromList $
               concat [[k, collapseDots (normalise k)] | k <- Map.keys memos]
-                <> [p | Memo _ inputs _ <- Map.elems memos, ModuleInput p _ <- inputs]
+                <> [p | Memo _ inputs _ <- concat (Map.elems memos), ModuleInput p _ <- inputs]
           keep :: Map FilePath v -> Map FilePath v
           keep m = Map.restrictKeys m live
       atomicModifyIORef' (ecParse cache) (\m -> (keep m, ()))
@@ -418,6 +424,13 @@ forgetDocument cache path = do
 data Input
   = ModuleInput FilePath (Either Text Text)
   | FileInput FilePath (Maybe BS.ByteString)
+
+-- | How many compiles of a buffer are kept: the buffer as it is, and
+-- the three ways one completion request changes it: a hole for the
+-- word of a command string, then a placeholder for the word being
+-- typed or, when that does not parse, for its line.
+memosPerBuffer :: Int
+memosPerBuffer = 4
 
 -- | A compile of a buffer, with every file it read.
 data Memo a = Memo Text [Input] a
@@ -487,13 +500,13 @@ dependencyModules prog = Set.toList (settle cached)
       Just lm -> all (`Set.member` s) (Map.elems (lmImportKeys lm))
       Nothing -> False
 
-cachedParse :: EditorCache -> FilePath -> Text -> IO (Either [Diagnostic] Module)
+cachedParse :: EditorCache -> FilePath -> Text -> IO (Either [Diagnostic] (Module, [Span]))
 cachedParse cache path src = do
   known <- Map.lookup path <$> readIORef (ecParse cache)
   case known of
     Just (before, parsed) | before == src -> pure parsed
     _ -> do
-      let parsed = parseModule path src
+      let parsed = parseModuleWithComments path src
       atomicModifyIORef' (ecParse cache) (\m -> (Map.insert path (src, parsed) m, ()))
       pure parsed
 
@@ -512,14 +525,16 @@ remembered cache path txt compile = do
   let memo = ecCompile cache
       unchanged (ModuleInput p before) = (== before) <$> readerFor cache cacheDir p
       unchanged (FileInput p before) = (== before) <$> readMaybe p
-  known <- Map.lookup path <$> readIORef memo
-  fresh <- case known of
-    Just (Memo before inputs result) | before == txt -> do
+  known <- Map.findWithDefault [] path <$> readIORef memo
+  fresh <- case [m | m@(Memo before _ _) <- known, before == txt] of
+    Memo _ inputs result : _ -> do
       same <- and <$> mapM unchanged inputs
       pure (if same then Just result else Nothing)
-    _ -> pure Nothing
+    [] -> pure Nothing
   case fresh of
-    Just result -> pure result
+    Just result -> do
+      atomicModifyIORef' memo (\m -> (Map.adjust lastUsed path m, ()))
+      pure result
     Nothing -> do
       readsRef <- newIORef []
       let note i = atomicModifyIORef' readsRef (\is -> (i : is, ()))
@@ -543,9 +558,11 @@ remembered cache path txt compile = do
       project (takeDirectory entry)
       result <- compile (loadProgramEnv env path)
       inputs <- readIORef readsRef
-      atomicModifyIORef' memo (\m -> (Map.insert path (Memo txt inputs result) m, ()))
+      let keep others = take memosPerBuffer (Memo txt inputs result : [m | m@(Memo before _ _) <- others, before /= txt])
+      atomicModifyIORef' memo (\m -> (Map.insert path (keep (Map.findWithDefault [] path m)) m, ()))
       pure result
   where
+    lastUsed ms = [m | m@(Memo before _ _) <- ms, before == txt] <> [m | m@(Memo before _ _) <- ms, before /= txt]
     readMaybe p = either absent Just <$> try (BS.readFile p)
     absent :: IOException -> Maybe BS.ByteString
     absent _ = Nothing

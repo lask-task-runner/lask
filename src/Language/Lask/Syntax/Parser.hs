@@ -12,6 +12,7 @@
 -- token match, so they never interact with backtracking.
 module Language.Lask.Syntax.Parser
   ( parseModule,
+    parseModuleWithComments,
     parseExpr,
   )
 where
@@ -27,7 +28,8 @@ import Data.Void (Void)
 import Control.Monad.Combinators.Expr (Operator (InfixL), makeExprParser)
 import Language.Lask.Diagnostic (Diagnostic (..), mkDiagnostic, withNote)
 import Language.Lask.ErrorCode (ErrorCode (ESyntaxUnexpectedToken), Stage (StageSyntax))
-import Language.Lask.Lexer (lexLayout)
+import Language.Lask.Lexer (lexLayout, lexTokensWithComments)
+import Language.Lask.Lexer.Layout (layout)
 import Language.Lask.Lexer.Token
 import Language.Lask.Span (Position (..), Span (..), fromSourcePos)
 import Language.Lask.Syntax.AST
@@ -44,9 +46,16 @@ type P = ParsecT Void TokStream (State [Spanned Token])
 -- declaration that has one (spec 14.3). A lexical error is the only
 -- one reported.
 parseModule :: FilePath -> Text -> Either [Diagnostic] Module
-parseModule file src = do
-  toks <- either (Left . pure) Right (lexLayout file src)
-  either (Left . NE.toList) Right (runP pModule file toks)
+parseModule file src = fst <$> parseModuleWithComments file src
+
+-- | 'parseModule', with the spans of the module's comments, which the
+-- lexer finds on the way: what reads documentation comments (spec 3.1)
+-- then need not lex the source again.
+parseModuleWithComments :: FilePath -> Text -> Either [Diagnostic] (Module, [Span])
+parseModuleWithComments file src = do
+  (toks, comments) <- either (Left . pure) Right (lexTokensWithComments file src)
+  m <- either (Left . NE.toList) Right (runP pModule file (layout toks))
+  pure (m, comments)
 
 parseExpr :: FilePath -> Text -> Either Diagnostic Expr
 parseExpr file src = do
