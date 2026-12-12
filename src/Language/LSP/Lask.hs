@@ -13,6 +13,8 @@
 -- comments, interpolation contents and command heads).
 module Language.LSP.Lask
   ( serve,
+    Config (..),
+    parseConfigFrom,
     lexSemanticTokens,
     uriPath,
     hoverAt,
@@ -41,6 +43,7 @@ import Control.Lens hiding (Iso)
 import Control.Monad (forever, join)
 import Control.Monad.IO.Class
 import qualified Data.Aeson as J
+import qualified Data.Aeson.Types as J (parseEither)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -92,14 +95,31 @@ import Language.Lask.Confirm (describeRule, ruleFor)
 import qualified Language.Lask.Span as S
 import Language.Lask.Utils (Pretty (pretty))
 
-data Config = Config
-  deriving (Generic, Show)
+-- | The settings an editor gives the server, under @lask@ (spec
+-- 11.13).
+newtype Config = Config
+  { -- | Whether to show the environment dispatch derives for a command
+    -- expression as an inlay hint (10.9).
+    cfgInlayHints :: Bool
+  }
+  deriving (Generic, Show, Eq)
+
+defaultConfig' :: Config
+defaultConfig' = Config {cfgInlayHints = True}
 
 instance J.ToJSON Config where
-  toJSON _ = J.object []
+  toJSON c = J.object ["inlayHints" J..= cfgInlayHints c]
 
-instance J.FromJSON Config where
-  parseJSON _ = pure Config
+-- | A setting left out keeps the value it had; anything but an object
+-- is no settings at all.
+parseConfigFrom :: Config -> J.Value -> Either Text Config
+parseConfigFrom old v = case v of
+  J.Object _ -> either (Left . T.pack) Right (J.parseEither parse v)
+  _ -> Right old
+  where
+    parse = J.withObject "lask" $ \o -> do
+      hints <- o J..:? "inlayHints"
+      pure old {cfgInlayHints = fromMaybe (cfgInlayHints old) hints}
 
 newtype ReactorInput = ReactorAction (IO ())
 
@@ -115,18 +135,25 @@ serve = do
   rin <- atomically newTChan :: IO (TChan ReactorInput)
   runServer $
     ServerDefinition
-      { defaultConfig = Config,
-        parseConfig = \_old v -> do
-          case J.fromJSON v of
-            J.Error e -> Left (T.pack e)
-            J.Success cfg -> Right cfg,
-        onConfigChange = const $ pure (),
+      { defaultConfig = defaultConfig',
+        parseConfig = parseConfigFrom,
+        onConfigChange = const refreshInlayHints,
         configSection = "lask",
         doInitialize = \env _ -> forkIO (reactor stderrLogger rin) >> pure (Right env),
         staticHandlers = \_caps -> lspHandlers dualLogger rin,
         interpretHandler = \env -> Iso (runLspT env) liftIO,
         options = lspOptions
       }
+
+-- | Ask the editor to ask for the inlay hints again, when it can be
+-- asked: a setting that turns them on or off changes them all.
+refreshInlayHints :: LspM Config ()
+refreshInlayHints = do
+  caps <- getClientCapabilities
+  let supported = caps ^? LSP.workspace . _Just . LSP.inlayHint . _Just . LSP.refreshSupport . _Just
+  case supported of
+    Just True -> () <$ sendRequest LSP.SMethod_WorkspaceInlayHintRefresh Nothing (const (pure ()))
+    _ -> pure ()
 
 reactor :: L.LogAction IO (WithSeverity T.Text) -> TChan ReactorInput -> IO ()
 reactor logger inp = do
@@ -207,7 +234,11 @@ handle logger =
         case mdoc of
           Nothing -> responder $ Right $ LSP.InR LSP.Null
           Just file -> do
-            hints <- liftIO $ inlayHintsIn path (virtualFileText file) rng
+            cfg <- getConfig
+            hints <-
+              if cfgInlayHints cfg
+                then liftIO $ inlayHintsIn path (virtualFileText file) rng
+                else pure []
             responder $ Right $ LSP.InL hints,
       requestHandler LSP.SMethod_TextDocumentHover $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri

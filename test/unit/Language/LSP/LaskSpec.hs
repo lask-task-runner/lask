@@ -3,6 +3,7 @@
 module Language.LSP.LaskSpec (spec) where
 
 import Control.Lens ((^.))
+import qualified Data.Aeson as A
 import Control.Monad (forM_, unless)
 import Data.Char (isDigit)
 import Data.List (nub, sort)
@@ -10,7 +11,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Language.LSP.Lask (completionAt, completionTriggered, definitionsAt, documentSymbols, prepareRenameFor, referencesFor, renameEdits, signatureHelpAt, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
+import Language.LSP.Lask (Config (..), parseConfigFrom, completionAt, completionTriggered, definitionsAt, documentSymbols, prepareRenameFor, referencesFor, renameEdits, signatureHelpAt, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
 import qualified Language.LSP.Protocol.Lens as L
 import Language.LSP.Protocol.Types
 import Language.Lask (checkText)
@@ -197,6 +198,15 @@ spec = do
       ts <- semTokens "test.lask" "f() = $[#local] go test\n"
       let inCommand = [t | t@(l, c, _, typ) <- ts, l == 0, c > 15, typ == SemanticTokenTypes_Function]
       inCommand `shouldBe` []
+
+  describe "settings (spec 11.13)" $ do
+    let on = Config {cfgInlayHints = True}
+    it "reads inlayHints, and keeps a setting left out" $ do
+      parseConfigFrom on (A.object ["inlayHints" A..= False]) `shouldBe` Right (Config False)
+      parseConfigFrom (Config False) (A.object []) `shouldBe` Right (Config False)
+      parseConfigFrom on A.Null `shouldBe` Right on
+    it "rejects a setting of the wrong type" $
+      parseConfigFrom on (A.object ["inlayHints" A..= ("no" :: Text)]) `shouldSatisfy` either (const True) (const False)
 
   describe "inlay hints (spec 10.9)" $ do
     it "shows the environment dispatch derived, in the notation of the source" $ do
