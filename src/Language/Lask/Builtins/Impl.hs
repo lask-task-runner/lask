@@ -335,9 +335,9 @@ callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
     -- with it and none is left running (15.6, 8.7); they are consumed,
     -- so none is reported as never awaited (6.3). What it started
     -- runs on when it ends in any other way.
-    a <- spawnInScopes . withScope $ \sid ->
+    a <- spawnInScopes (runtimeScopes rt) . withScope (runtimeScopes rt) $ \sid ->
       apply f [] [] `catch` \(ex :: SomeAsyncException) -> do
-        cancelScope sid >>= mapM_ (trackAwaited (hookAsync hooks))
+        cancelScope (runtimeScopes rt) sid >>= mapM_ (trackAwaited (hookAsync hooks))
         throwIO ex
     trackSpawned (hookAsync hooks) (siteOf f) a
     pure (VAsync (AsyncHandle a))
@@ -413,14 +413,14 @@ callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
     | not (finiteNumber s) || s <= 0 ->
         throwIO (domainError ("timeout takes a positive number of seconds, not " <> formatNumber s))
     | otherwise -> do
-        r <- withScope $ \sid -> do
+        r <- withScope (runtimeScopes rt) $ \sid -> do
           res <- Timeout.timeout (micros s) (apply body [] [])
           case res of
             Just v -> pure (Just v)
             Nothing -> do
               -- Cancelled with the body, so none of them is left to
               -- report as never awaited (6.3).
-              cancelScope sid >>= mapM_ (trackAwaited (hookAsync hooks))
+              cancelScope (runtimeScopes rt) sid >>= mapM_ (trackAwaited (hookAsync hooks))
               pure Nothing
         -- Raised here, at the call, rather than inside the body: no
         -- try inside the body sees it.
