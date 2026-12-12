@@ -290,8 +290,8 @@ cmdRunEval printResult runOpts = do
     -- A command's span has the call that ran it as its parent (12.10).
     runnerIn <- mkCommandRunnerIn rt backend pins baseDir cmdLogSink
     let runner = runnerIn (Just (obRootSpan ob))
-    fileRunner <- mkFileRunner backend pins baseDir
-    sessions <- mkSessionOpener backend pins baseDir
+    fileRunner <- mkFileRunner rt backend pins baseDir
+    sessions <- mkSessionOpener rt backend pins baseDir
     let -- `log` (spec 15.12) writes execution log lines to stderr,
         -- through the same serialized writer as the command logs.
         logSink

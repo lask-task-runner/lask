@@ -10,9 +10,15 @@
 module Language.Lask.Runtime.Context
   ( Runtime (..),
     newRuntime,
+    Sessions (..),
   )
 where
 
+import Data.IORef (IORef, newIORef)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import Language.Lask.Access (AccessSet)
 import Language.Lask.Runtime.CancelScope (Scopes, newScopes)
 import Language.Lask.Runtime.Secrets (SecretRegistry, newSecretRegistry)
 
@@ -21,9 +27,20 @@ data Runtime = Runtime
     runtimeSecrets :: SecretRegistry,
     -- | The cancellation scopes of @timeout@, @async@ and the run
     -- itself (spec 6.3, 11.12, 15.7).
-    runtimeScopes :: Scopes
+    runtimeScopes :: Scopes,
+    -- | The sessions of @with_container@ whose body has not returned
+    -- (spec 15.5).
+    runtimeSessions :: Sessions
   }
+
+-- | The container of each open session, with what it was given, as the
+-- guard read it when the container was started (spec 10.11): a command
+-- run in the session reaches what the container does. A session value
+-- can outlive its body (returned from it, or held by a computation it
+-- started), and a command run with it then is told apart from one
+-- whose container stopped on its own by its name being gone from here.
+newtype Sessions = Sessions (IORef (Map Text (Either Text AccessSet)))
 
 -- | The state of a new run: nothing registered yet.
 newRuntime :: IO Runtime
-newRuntime = Runtime <$> newSecretRegistry <*> newScopes
+newRuntime = Runtime <$> newSecretRegistry <*> newScopes <*> (Sessions <$> newIORef Map.empty)
