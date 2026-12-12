@@ -164,6 +164,11 @@ spec = do
       ts `shouldSatisfy` notElem (0, 7, 1, SemanticTokenTypes_String)
       ts `shouldSatisfy` all (\(_, c, len, _) -> c > 14 || c + len <= 14)
       hasAtom "f() = $[#local] ls" (0, 15, 3, SemanticTokenTypes_String)
+    it "closes the env at its own bracket, not at a list inside it" $ do
+      -- f() = $[e(x = [])] ls   (inner `]` at col 15, env `]` at col 17)
+      let ts = toks "f() = $[e(x = [])] ls"
+      ts `shouldSatisfy` all (\(_, c, len, _) -> c > 17 || c + len <= 17)
+      hasAtom "f() = $[e(x = [])] ls" (0, 18, 3, SemanticTokenTypes_String)
     it "leaves the braces of a braced command out of the command string" $ do
       -- f() = $[#local] { ls }   (`{` at col 16, `}` at col 21)
       let ts = toks "f() = $[#local] { ls }"
