@@ -140,9 +140,11 @@ spec = beforeAll findLask $ describe "the language server over its protocol" $ d
     let cap k = path ["result", "capabilities", k] r
     mapM_
       (\k -> cap k `shouldSatisfy` maybe False (/= A.Null))
-      ["textDocumentSync", "hoverProvider", "completionProvider", "documentFormattingProvider", "codeActionProvider", "semanticTokensProvider", "inlayHintProvider"]
+      ["textDocumentSync", "hoverProvider", "completionProvider", "documentFormattingProvider", "codeActionProvider", "semanticTokensProvider", "inlayHintProvider", "definitionProvider", "referencesProvider", "renameProvider", "documentSymbolProvider", "signatureHelpProvider"]
     path ["result", "capabilities", "textDocumentSync", "change"] r `shouldBe` Just (A.Number 2)
     path ["result", "capabilities", "completionProvider", "triggerCharacters"] r `shouldBe` Just (A.toJSON ([".", "-", "=", "(", ",", " "] :: [Text]))
+    path ["result", "capabilities", "renameProvider", "prepareProvider"] r `shouldBe` Just (A.Bool True)
+    path ["result", "capabilities", "signatureHelpProvider", "triggerCharacters"] r `shouldBe` Just (A.toJSON (["(", ","] :: [Text]))
 
   it "publishes the errors of a document it opens, with their code" $ \lask -> withServer lask $ \s -> do
     _ <- initialize s
@@ -190,6 +192,43 @@ spec = beforeAll findLask $ describe "the language server over its protocol" $ d
     _ <- diagnosticsOf s "ok.lask"
     r2 <- request s "textDocument/formatting" (A.object ["textDocument" A..= textDoc s "ok.lask", "options" A..= A.object ["tabSize" A..= (2 :: Int), "insertSpaces" A..= True]])
     path ["result"] r2 `shouldBe` Just (A.Array V.empty)
+
+  it "answers go to definition with where the name is declared" $ \lask -> withServer lask $ \s -> do
+    _ <- initialize s
+    open s "main.lask" "greet(name: String): String = \"hi #{name}\"\nf(): String = greet(\"a\")\n"
+    _ <- diagnosticsOf s "main.lask"
+    r <- request s "textDocument/definition" (A.object ["textDocument" A..= textDoc s "main.lask", "position" A..= pos 1 15])
+    case path ["result"] r of
+      Just (A.Array locs) | [l] <- V.toList locs -> do
+        field "uri" l `shouldBe` Just (A.String (uriOf s "main.lask"))
+        path ["range", "start"] l `shouldBe` Just (pos 0 0)
+      other -> expectationFailure ("expected one location, got " <> show other)
+
+  it "renames a name in the document, and refuses a keyword" $ \lask -> withServer lask $ \s -> do
+    _ <- initialize s
+    open s "main.lask" "greet(name: String): String = \"hi #{name}\"\nf(): String = greet(\"a\")\n"
+    _ <- diagnosticsOf s "main.lask"
+    r <- request s "textDocument/rename" (A.object ["textDocument" A..= textDoc s "main.lask", "position" A..= pos 1 15, "newName" A..= ("hello" :: Text)])
+    case path ["result", "changes", uriOf s "main.lask"] r of
+      Just (A.Array edits) -> map (path ["range", "start"]) (V.toList edits) `shouldMatchList` [Just (pos 0 0), Just (pos 1 14)]
+      other -> expectationFailure ("expected the edits of main.lask, got " <> show r <> " / " <> show other)
+    r2 <- request s "textDocument/rename" (A.object ["textDocument" A..= textDoc s "main.lask", "position" A..= pos 1 15, "newName" A..= ("if" :: Text)])
+    path ["error"] r2 `shouldSatisfy` maybe False (/= A.Null)
+
+  it "shows inlay hints, and none once the editor turns them off" $ \lask -> withServer lask $ \s -> do
+    _ <- initialize s
+    open s "main.lask" "command { \"go\" } on #golang:1.25\nf() = $ go test ./...\n"
+    _ <- diagnosticsOf s "main.lask"
+    let hints = do
+          r <- request s "textDocument/inlayHint" (A.object ["textDocument" A..= textDoc s "main.lask", "range" A..= A.object ["start" A..= pos 0 0, "end" A..= pos 2 0]])
+          pure $ case path ["result"] r of
+            Just (A.Array hs) -> map (field "label") (V.toList hs)
+            _ -> []
+    hints `shouldReturn` [Just "[#golang:1.25]"]
+    notify s "workspace/didChangeConfiguration" (A.object ["settings" A..= A.object ["lask" A..= A.object ["inlayHints" A..= False]]])
+    hints `shouldReturn` []
+    notify s "workspace/didChangeConfiguration" (A.object ["settings" A..= A.object ["lask" A..= A.object ["inlayHints" A..= True]]])
+    hints `shouldReturn` [Just "[#golang:1.25]"]
 
   it "answers hover with the type of what is under the cursor" $ \lask -> withServer lask $ \s -> do
     _ <- initialize s
