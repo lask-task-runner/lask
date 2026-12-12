@@ -140,7 +140,7 @@ spec = beforeAll findLask $ describe "the language server over its protocol" $ d
     let cap k = path ["result", "capabilities", k] r
     mapM_
       (\k -> cap k `shouldSatisfy` maybe False (/= A.Null))
-      ["textDocumentSync", "hoverProvider", "completionProvider", "documentFormattingProvider", "codeActionProvider", "semanticTokensProvider", "inlayHintProvider"]
+      ["textDocumentSync", "hoverProvider", "completionProvider", "documentFormattingProvider", "codeActionProvider", "semanticTokensProvider", "inlayHintProvider", "definitionProvider"]
     path ["result", "capabilities", "textDocumentSync", "change"] r `shouldBe` Just (A.Number 2)
     path ["result", "capabilities", "completionProvider", "triggerCharacters"] r `shouldBe` Just (A.toJSON ([".", "-", "=", "(", ",", " "] :: [Text]))
 
@@ -190,6 +190,17 @@ spec = beforeAll findLask $ describe "the language server over its protocol" $ d
     _ <- diagnosticsOf s "ok.lask"
     r2 <- request s "textDocument/formatting" (A.object ["textDocument" A..= textDoc s "ok.lask", "options" A..= A.object ["tabSize" A..= (2 :: Int), "insertSpaces" A..= True]])
     path ["result"] r2 `shouldBe` Just (A.Array V.empty)
+
+  it "answers go to definition with where the name is declared" $ \lask -> withServer lask $ \s -> do
+    _ <- initialize s
+    open s "main.lask" "greet(name: String): String = \"hi #{name}\"\nf(): String = greet(\"a\")\n"
+    _ <- diagnosticsOf s "main.lask"
+    r <- request s "textDocument/definition" (A.object ["textDocument" A..= textDoc s "main.lask", "position" A..= pos 1 15])
+    case path ["result"] r of
+      Just (A.Array locs) | [l] <- V.toList locs -> do
+        field "uri" l `shouldBe` Just (A.String (uriOf s "main.lask"))
+        path ["range", "start"] l `shouldBe` Just (pos 0 0)
+      other -> expectationFailure ("expected one location, got " <> show other)
 
   it "answers hover with the type of what is under the cursor" $ \lask -> withServer lask $ \s -> do
     _ <- initialize s
