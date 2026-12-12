@@ -50,7 +50,7 @@ spec = do
     it "lists the schemes LASK_SECRETS names" $
       enabledSchemes (Map.fromList [("LASK_SECRETS", "vault, op")]) `shouldBe` ["vault", "op"]
     it "refuses a scheme it does not know, or one not enabled" $ do
-      unknown <- resolveWith [("LASK_SECRETS", "op"), ("X", "{op://a/b}")] "X"
+      unknown <- resolveWith [("LASK_SECRETS", "gcp"), ("X", "{gcp://a/b}")] "X"
       unknown `shouldFailWith` EIoSecretProvider
       disabled <- resolveWith [("X", "{vault://secret/app#password}")] "X"
       disabled `shouldFailWith` EIoSecretProvider
