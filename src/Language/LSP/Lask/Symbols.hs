@@ -13,7 +13,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Language.Lask (Partial (..), compileTextPartial)
+import Language.Lask (EditorCache, Partial (..), compileTextPartial)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask.Lexer (lexTokens)
 import qualified Language.Lask.Lexer.Token as Tok
@@ -49,9 +49,9 @@ data Outline = Outline
 
 -- | The outline of a document. A document that does not parse has
 -- none.
-outlineOf :: FilePath -> Text -> IO [Outline]
-outlineOf path src = do
-  p <- compileTextPartial path src
+outlineOf :: EditorCache -> FilePath -> Text -> IO [Outline]
+outlineOf cache path src = do
+  p <- compileTextPartial cache path src
   pure $ case partialModule p of
     Nothing -> []
     Just m -> mapMaybe (entry (partialCore p)) (AST.moduleDecls m)

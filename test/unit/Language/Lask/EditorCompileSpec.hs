@@ -12,7 +12,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as T
-import Language.Lask (Compiled (..), compileFile, compileText)
+import Language.Lask (Compiled (..), compileFile, compileText, forgetDocument, newEditorCache)
 import Language.Lask.Deps.Hash (hashTree)
 import Language.Lask.Diagnostic (Advisory, Diagnostic (..))
 import Language.Lask.Elaborate (CoreProgram (..))
@@ -77,25 +77,25 @@ edits =
   ]
 
 spec :: Spec
-spec = describe "compileText" $ do
+spec = describe "compileText" . before newEditorCache $ do
   -- The language server keeps the resolution and elaboration of a
   -- project's dependencies and checks only the project after each
   -- edit; what it finds must be what the command line finds.
-  it "checks a buffer importing a dependency as the command line does, edit after edit" $
+  it "checks a buffer importing a dependency as the command line does, edit after edit" $ \cache ->
     withProject kitSource $ \entry -> do
       forM_ edits $ \buffer -> do
-        editor <- outcome <$> compileText entry buffer
+        editor <- outcome <$> compileText cache entry buffer
         T.writeFile entry buffer
         cli <- outcome <$> compileFile entry
         editor `shouldBe` cli
       -- The edits go from valid to invalid and back.
-      found <- mapM (fmap (codes . fmap (const ())) . compileText entry) edits
+      found <- mapM (fmap (codes . fmap (const ())) . compileText cache entry) edits
       found `shouldBe` [[], [ENameUndefined], [ETypeMismatch], [], []]
 
-  it "checks a buffer importing a broken dependency as the command line does" $
+  it "checks a buffer importing a broken dependency as the command line does" $ \cache ->
     withProject (kitSource <> "export broken(): Number = missing\n") $ \entry ->
       forM_ edits $ \buffer -> do
-        editor <- outcome <$> compileText entry buffer
+        editor <- outcome <$> compileText cache entry buffer
         T.writeFile entry buffer
         cli <- outcome <$> compileFile entry
         editor `shouldBe` cli
@@ -103,22 +103,38 @@ spec = describe "compileText" $ do
           Errors ds -> ENameUndefined `elem` map diagCode ds
           Valid {} -> False
 
-  it "compiles a buffer again when a module it imports changes on disk" $
+  it "compiles a buffer again when a module it imports changes on disk" $ \cache ->
     withSystemTempDirectory "lask-editor" $ \dir -> do
       let entry = dir </> "main.lask"
           buffer = "import { greet } from \"./lib.lask\"\nhi(): String = greet()\n"
       T.writeFile (dir </> "lib.lask") "export greet(): String = \"hi\"\n"
-      codes <$> compileText entry buffer `shouldReturn` []
+      codes <$> compileText cache entry buffer `shouldReturn` []
       -- The same buffer, with the module it imports no longer exporting
       -- what it uses.
       T.writeFile (dir </> "lib.lask") "export greeting(): String = \"hi\"\n"
-      codes <$> compileText entry buffer `shouldReturn` [ENameUndefined]
+      codes <$> compileText cache entry buffer `shouldReturn` [ENameUndefined]
       T.writeFile (dir </> "lib.lask") "export greet(): String = \"hi\"\n"
-      codes <$> compileText entry buffer `shouldReturn` []
+      codes <$> compileText cache entry buffer `shouldReturn` []
 
-  it "compiles the buffer as it is now, not as it was" $
+  it "compiles the buffer as it is now, not as it was" $ \cache ->
     withSystemTempDirectory "lask-editor" $ \dir -> do
       let entry = dir </> "main.lask"
-      codes <$> compileText entry "hi(): String = \"hi\"\n" `shouldReturn` []
-      codes <$> compileText entry "hi(): String = 1\n" `shouldReturn` [ETypeMismatch]
-      codes <$> compileText entry "hi(): String = \"hi\"\n" `shouldReturn` []
+      codes <$> compileText cache entry "hi(): String = \"hi\"\n" `shouldReturn` []
+      codes <$> compileText cache entry "hi(): String = 1\n" `shouldReturn` [ETypeMismatch]
+      codes <$> compileText cache entry "hi(): String = \"hi\"\n" `shouldReturn` []
+
+  -- The language server forgets a document the editor closes (issue
+  -- #285); what it compiles after is what it would have compiled with
+  -- nothing kept.
+  it "compiles a document as before once it is forgotten, and keeps another's" $ \cache ->
+    withProject kitSource $ \entry -> do
+      let other = entry <> ".other.lask"
+          (valid, broken) = (edits !! 0, edits !! 1)
+      codes <$> compileText cache entry valid `shouldReturn` []
+      codes <$> compileText cache other broken `shouldReturn` [ENameUndefined]
+      forgetDocument cache entry
+      codes <$> compileText cache other broken `shouldReturn` [ENameUndefined]
+      codes <$> compileText cache entry broken `shouldReturn` [ENameUndefined]
+      forgetDocument cache entry
+      forgetDocument cache other
+      codes <$> compileText cache entry valid `shouldReturn` []

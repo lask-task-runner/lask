@@ -21,6 +21,7 @@ import Language.Lask.Builtins.Doc (builtinDocs, renderBuiltinDoc)
 import Language.Lask.Builtins.Sig (builtinSchemes, schemeType)
 import Language.Lask.Doc (docBlockAbove)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
+import Language.Lask (EditorCache)
 import Language.Lask.Lexer (lexTokens, lexTokensWithComments)
 import qualified Language.Lask.Lexer.Token as Tok
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
@@ -48,8 +49,8 @@ data Written = Positional | Keyword Text
 
 -- | The signature at a 0-based line and column of a document, the
 -- column counted in characters.
-signatureAt :: FilePath -> Text -> Int -> Int -> IO (Maybe Signature)
-signatureAt path src line col = case lexTokens path prefix of
+signatureAt :: EditorCache -> FilePath -> Text -> Int -> Int -> IO (Maybe Signature)
+signatureAt cache path src line col = case lexTokens path prefix of
   Left _ -> pure Nothing
   Right toks -> case openCall (reverse toks) of
     Nothing -> pure Nothing
@@ -57,10 +58,10 @@ signatureAt path src line col = case lexTokens path prefix of
       Tok.Spanned csp (Tok.TLowerId name) : _
         | adjacent csp parenSp,
           S.Span (S.Position _ cl cc) _ <- csp -> do
-            resolved <- symbolAt path src cl cc
+            resolved <- symbolAt cache path src cl cc
             resolved' <- case resolved of
               Just r -> pure (Just r)
-              Nothing -> symbolAt path (healed parenSp) cl cc
+              Nothing -> symbolAt cache path (healed parenSp) cl cc
             let qualified = case drop 1 calleeToks of
                   Tok.Spanned _ Tok.TDot : _ -> True
                   _ -> False
