@@ -216,7 +216,7 @@ runDeclaredCommand rt backend pins baseDir0 sink forceRelay guard envValue prog 
           guardHost guard
           launch ((proc (T.unpack prog) (map T.unpack argv)) {cwd = Just baseDir})
         _ -> do
-          img <- materializedImage backend pins baseDir resolved
+          img <- materializedImage rt backend pins baseDir resolved
           case img of
             Left failure -> pure (Left failure)
             Right Nothing -> pure (Left (ioFailure EIoEnvResolve "internal: a container environment resolved to the host"))
@@ -351,7 +351,7 @@ mkCommandRunnerIn rt backend pins baseDir0 sink0 = do
                   | otherwise -> Right (code, out, errOut)
         img <- case resolved of
           ResolvedSession _ _ -> pure (Right Nothing)
-          _ -> materializedImage backend pins baseDir resolved
+          _ -> materializedImage rt backend pins baseDir resolved
         case img of
           Left failure -> pure (Left failure)
           Right Nothing
@@ -521,7 +521,7 @@ mkSessionOpener rt backend pins baseDir0 = do
     Right ResolvedLocal -> body envValue
     Right (ResolvedSession _ _) -> body envValue
     Right resolved -> do
-      img <- materializedImage backend pins baseDir resolved
+      img <- materializedImage rt backend pins baseDir resolved
       case img of
         Left failure -> throwIO failure
         Right Nothing -> body envValue
@@ -640,12 +640,13 @@ shellRun baseDir name image opts mounts wantStdin cmd =
 -- the host does not have, or that leads out of the base directory,
 -- keeps the command from running (@E-IO-ENV-RESOLVE@).
 materializedImage ::
+  Runtime ->
   ContainerBackend ->
   ImagePins ->
   FilePath ->
   ResolvedEnv ->
   IO (Either LaskFailure (Maybe (Text, Map Text Value, [BaseMount], Maybe (Placement, [EgressEntry]))))
-materializedImage backend pins baseDir resolved = do
+materializedImage rt backend pins baseDir resolved = do
   img <- imageOf
   case img of
     Right (Just (image, written)) -> do
@@ -657,7 +658,7 @@ materializedImage backend pins baseDir resolved = do
           placed <- case egressOf opts of
             Left failure -> pure (Left failure)
             Right Nothing -> pure (Right (opts, Nothing))
-            Right (Just es) -> fmap (\p -> (placedOptions p opts, Just (p, es))) <$> placeEgress backend es
+            Right (Just es) -> fmap (\p -> (placedOptions p opts, Just (p, es))) <$> placeEgress (runtimePlacements rt) backend es
           pure (fmap (\(opts', p) -> Just (image, opts', ms, p)) placed)
         Left (MountInvalid e) -> pure (Left (runtimeFailure ERuntimeValue e))
         Left (MountUnresolved e) -> pure (Left (ioFailure EIoEnvResolve e))
@@ -792,7 +793,7 @@ mkFileRunner rt backend pins baseDir0 = do
       Right resolved -> do
         img <- case resolved of
           ResolvedSession _ _ -> pure (Right Nothing)
-          _ -> materializedImage backend pins baseDir resolved
+          _ -> materializedImage rt backend pins baseDir resolved
         -- The environment belongs in the diagnostic (spec 15.11): a
         -- path that is absent in a container is often present on the
         -- host, and the message has to say which filesystem was read.

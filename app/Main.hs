@@ -5,7 +5,6 @@ import Command.Lask.Entry (runRootCommand)
 import Command.Lask.Options (pRootCommand, protectArgSeparator)
 import Control.Exception (finally)
 import Data.List (isPrefixOf)
-import Language.Lask.Runtime.Egress (removeEgress)
 import Language.Lask.Runtime.Reaper (enableReaper, reaperMain, releaseReaper)
 import Options.Applicative
 import System.Environment (getArgs, getProgName)
@@ -37,10 +36,11 @@ runCli args = do
   cmd <-
     usageResult $
       execParserPure (prefs showHelpOnEmpty) (info (pRootCommand <**> helper) idm) (protectArgSeparator args)
-  -- The networks and proxies of egress live as long as the invocation
-  -- (spec 10.12), however it ends. An invocation that gets here has
-  -- removed what it started, so the reaper is let go (11.12).
-  runRootCommand cmd `finally` (removeEgress >> releaseReaper)
+  -- The networks and proxies of egress live as long as the run that
+  -- made them (spec 10.12), which removes them however it ends. An
+  -- invocation that gets here has removed what it started, so the
+  -- reaper is let go (11.12).
+  runRootCommand cmd `finally` releaseReaper
 
 -- | 'handleParseResult', except that a command line the parser rejects
 -- is a usage error, @E-CLI-USAGE@ with exit code 4 (spec 11.3), as any

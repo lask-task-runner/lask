@@ -47,8 +47,8 @@ scripted engine present script = do
 ready :: Script
 ready = [(["logs"], Right "{\"event\":\"ready\"}\n")]
 
-place :: ContainerBackend -> [Text] -> IO (Either LaskFailure Placement)
-place b es = placeEgress b [e | Right e <- map parseEgressEntry es]
+place :: Placements -> ContainerBackend -> [Text] -> IO (Either LaskFailure Placement)
+place ps b es = placeEgress ps b [e | Right e <- map parseEgressEntry es]
 
 failure :: Either LaskFailure a -> Maybe (Maybe ErrorCode, Text)
 failure = either (\lf -> Just (lfCode lf, messageOf lf)) (const Nothing)
@@ -64,6 +64,7 @@ spec :: Spec
 spec = do
   describe "sweeping what a gone invocation left (spec 10.12)" $
     it "removes the proxies and networks of a process on this host that is gone, and keeps the rest" $ withProxy $ do
+      ps <- newPlacements
       host <- takeWhile (`notElem` ("\r\n" :: String)) <$> readProcess "hostname" [] ""
       me <- fromIntegral <$> getProcessID
       ph <- spawnProcess "true" []
@@ -82,14 +83,11 @@ spec = do
             (["network", "inspect", "lask-egress-live-in"], Right ("{\"io.lask.egress.owner\":\"" <> live <> "\"}")),
             (["network", "inspect"], Right "null")
           ]
-      r <- place b ["sweep.example:443"]
+      r <- place ps b ["sweep.example:443"]
       fmap fst (failure r) `shouldBe` Just (Just EIoImageMissing)
       cs <- readIORef calls
-      if not (any (["ps"] `isPrefixOf`) cs)
-        then pendingWith "another example of this process placed a container first, which swept"
-        else do
-          [c | c <- cs, ["rm"] `isPrefixOf` c] `shouldBe` [["rm", "--force", "lask-egress-gone"]]
-          [c | c <- cs, ["network", "rm"] `isPrefixOf` c] `shouldBe` [["network", "rm", "lask-egress-gone-in"]]
+      [c | c <- cs, ["rm"] `isPrefixOf` c] `shouldBe` [["rm", "--force", "lask-egress-gone"]]
+      [c | c <- cs, ["network", "rm"] `isPrefixOf` c] `shouldBe` [["network", "rm", "lask-egress-gone-in"]]
 
   describe "the proxy image (spec 10.12)" $ do
     it "is the one LASK_EGRESS_PROXY_IMAGE names, and the release's when it is empty" $ do
@@ -97,15 +95,19 @@ spec = do
       withEnvVars [("LASK_EGRESS_PROXY_IMAGE", Just " ")] $
         proxyImage >>= (`shouldSatisfy` either (const False) ("lask-egress-proxy@sha256:" `T.isInfixOf`))
     it "is reported missing, and nothing is made, when the store does not hold it" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker False ready
-      r <- place b ["missing.example:443"]
+      r <- place ps b ["missing.example:443"]
       failure r `shouldBe` Just (Just EIoImageMissing, "the egress proxy image proxy:test is not materialized; run 'lask sync'")
-      readIORef calls `shouldReturn` []
+      -- What a gone invocation left is looked for, but nothing is made.
+      cs <- readIORef calls
+      [c | c <- cs, any (`isPrefixOf` c) [["network", "create"], ["run"]]] `shouldBe` []
 
   describe "making the networks and the proxy (spec 10.12)" $ do
     it "makes an internal network, an outside one and the proxy on both, for docker" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True ready
-      r <- place b ["b.example:443", "a.example:80", "a.example:80"]
+      r <- place ps b ["b.example:443", "a.example:80", "a.example:80"]
       p <- either (\lf -> fail (show lf)) pure r
       cs <- readIORef calls
       let creates = [c | c <- cs, ["network", "create"] `isPrefixOf` c]
@@ -120,61 +122,80 @@ spec = do
           dropWhile (/= "proxy:test") run `shouldBe` ["proxy:test", "-listen", ":3128", "a.example:80", "b.example:443"]
         other -> expectationFailure ("runs: " <> show other)
     it "uses the placement it made for the same entries, asking the client nothing" $ withProxy $ do
+      ps <- newPlacements
       (b, _) <- scripted Docker True ready
-      first <- place b ["same.example:443"]
+      first <- place ps b ["same.example:443"]
       (b', calls') <- scripted Docker True ready
-      again <- place b' ["same.example:443"]
+      again <- place ps b' ["same.example:443"]
       fmap plProxy again `shouldBe` fmap plProxy first
       readIORef calls' `shouldReturn` []
+    -- Two runs in one process (issue #339): each makes, and removes,
+    -- its own.
+    it "makes another run's placement for the same entries on its own" $ withProxy $ do
+      (b, _) <- scripted Docker True ready
+      mine <- newPlacements
+      other <- newPlacements
+      first <- place mine b ["same.example:443"]
+      (b', calls') <- scripted Docker True ready
+      again <- place other b' ["same.example:443"]
+      fmap plProxy again `shouldNotBe` fmap plProxy first
+      readIORef calls' >>= (`shouldSatisfy` any (["run"] `isPrefixOf`))
     it "finds the proxy by an alias with podman, and by its host name with nerdctl" $ withProxy $ do
+      ps <- newPlacements
       (pb, pcalls) <- scripted Podman True ready
-      Right pp <- place pb ["podman.example:443"]
+      Right pp <- place ps pb ["podman.example:443"]
       prun <- concat . filter (["run"] `isPrefixOf`) <$> readIORef pcalls
       prun `shouldSatisfy` isInfix ["--network", T.unpack (plInside pp) <> ":alias=lask-egress-proxy", "--network", T.unpack (plOutside pp)]
       (nb, ncalls) <- scripted Nerdctl True ready
-      Right np <- place nb ["nerdctl.example:443"]
+      Right np <- place ps nb ["nerdctl.example:443"]
       nrun <- concat . filter (["run"] `isPrefixOf`) <$> readIORef ncalls
       nrun `shouldSatisfy` isInfix ["--network", T.unpack (plInside np), "--network", T.unpack (plOutside np), "--hostname", "lask-egress-proxy"]
 
   describe "a placement that fails (spec 10.12)" $ do
     it "says the engine could not make the internal network, and has nothing to undo" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True ([(["network", "create", "--internal"], Left "rootless networks need slirp")] <> ready)
-      r <- place b ["inside.example:443"]
+      r <- place ps b ["inside.example:443"]
       failure r `shouldBe` Just (Just EIoEnvResolve, "egress needs a network with no route out, which docker could not create: rootless networks need slirp")
       cs <- readIORef calls
       [c | c <- cs, ["rm"] `isPrefixOf` c || ["network", "rm"] `isPrefixOf` c] `shouldBe` []
     it "removes the inside network when the outside one cannot be made" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True ([(["network", "create", "--label"], Left "address pools exhausted")] <> ready)
-      r <- place b ["outside.example:443"]
+      r <- place ps b ["outside.example:443"]
       failure r `shouldBe` Just (Just EIoEnvResolve, "cannot create the outside network of egress: address pools exhausted")
       cs <- readIORef calls
       length [c | c <- cs, ["network", "rm"] `isPrefixOf` c] `shouldBe` 2
     it "removes both networks when the proxy does not start" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True ([(["run"], Left "port in use")] <> ready)
-      r <- place b ["start.example:443"]
+      r <- place ps b ["start.example:443"]
       failure r `shouldBe` Just (Just EIoEnvResolve, "the egress proxy did not start: port in use")
       cs <- readIORef calls
       [take 2 c | c <- cs, ["rm"] `isPrefixOf` c || ["network", "rm"] `isPrefixOf` c]
         `shouldBe` [["rm", "--force"], ["network", "rm"], ["network", "rm"]]
     it "says the proxy exited, with what it logged, and removes what was made" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True [(["logs"], Right "bad flag -listen\n"), (["inspect"], Right "false\n")]
-      r <- place b ["exited.example:443"]
+      r <- place ps b ["exited.example:443"]
       failure r `shouldBe` Just (Just EIoEnvResolve, "the egress proxy did not start: it exited: bad flag -listen")
       cs <- readIORef calls
       length [c | c <- cs, ["network", "rm"] `isPrefixOf` c] `shouldBe` 2
     it "gives up on a proxy that says nothing within ten seconds" $ withProxy $ do
+      ps <- newPlacements
       (b, _) <- scripted Docker True [(["logs"], Right "starting\n"), (["inspect"], Right "true\n")]
-      r <- place b ["silent.example:443"]
+      r <- place ps b ["silent.example:443"]
       failure r `shouldBe` Just (Just EIoEnvResolve, "the egress proxy did not start: it said nothing within 10 seconds: starting")
 
   describe "what the proxy refused (spec 10.12, 12.3)" $
     it "reads the destinations refused after a mark, each once" $ withProxy $ do
+      ps <- newPlacements
       logs <- newIORef ("{\"event\":\"ready\"}\n" :: Text)
       calls <- newIORef []
       let b = (cliBackend Docker) {cbImageExists = const (pure True), cbClient = \args -> do
                 atomicModifyIORef' calls (\cs -> (cs <> [args :: [String]], ()))
                 if take 1 args == ["logs"] then Right <$> readIORef logs else pure (Right "")}
-      Right p <- place b ["denials.example:443"]
+      Right p <- place ps b ["denials.example:443"]
       mark <- denialMark p
       atomicModifyIORef' logs (\l -> (l <> "{\"event\":\"denied\",\"destination\":\"evil.example:443\"}\nnot json\n{\"event\":\"denied\",\"destination\":\"evil.example:443\"}\n{\"event\":\"allowed\",\"destination\":\"denials.example:443\"}\n", ()))
       denialsSince p mark `shouldReturn` ["evil.example:443"]
@@ -182,9 +203,10 @@ spec = do
 
   describe "the end of an invocation (spec 10.12)" $
     it "removes the proxy and both networks of every placement" $ withProxy $ do
+      ps <- newPlacements
       (b, calls) <- scripted Docker True ready
-      Right p <- place b ["removed.example:443"]
-      removeEgress
+      Right p <- place ps b ["removed.example:443"]
+      removeEgress ps
       cs <- readIORef calls
       [c | c <- cs, ["rm"] `isPrefixOf` c || ["network", "rm"] `isPrefixOf` c]
         `shouldBe` [["rm", "--force", T.unpack (plProxy p)], ["network", "rm", T.unpack (plInside p)], ["network", "rm", T.unpack (plOutside p)]]
