@@ -20,6 +20,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Language.Lask.Access (AccessSet)
 import Language.Lask.Runtime.CancelScope (Scopes, newScopes)
+import Language.Lask.Runtime.ProcessStop (Processes, newProcesses)
 import Language.Lask.Runtime.Secrets (SecretRegistry, newSecretRegistry)
 
 data Runtime = Runtime
@@ -30,7 +31,10 @@ data Runtime = Runtime
     runtimeScopes :: Scopes,
     -- | The sessions of @with_container@ whose body has not returned
     -- (spec 15.5).
-    runtimeSessions :: Sessions
+    runtimeSessions :: Sessions,
+    -- | The processes the run's commands and file operations started
+    -- that are running, which stopping at once kills (spec 8.7, 11.12).
+    runtimeProcesses :: Processes
   }
 
 -- | The container of each open session, with what it was given, as the
@@ -43,4 +47,4 @@ newtype Sessions = Sessions (IORef (Map Text (Either Text AccessSet)))
 
 -- | The state of a new run: nothing registered yet.
 newRuntime :: IO Runtime
-newRuntime = Runtime <$> newSecretRegistry <*> newScopes <*> (Sessions <$> newIORef Map.empty)
+newRuntime = Runtime <$> newSecretRegistry <*> newScopes <*> (Sessions <$> newIORef Map.empty) <*> newProcesses

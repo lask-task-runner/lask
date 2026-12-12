@@ -3,7 +3,7 @@
 module Language.Lask.Runtime.ProcessStopSpec (spec) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (async, cancel)
+import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (SomeException, try)
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Language.Lask.Runtime.ProcessStop
@@ -64,8 +64,10 @@ spec = describe "stopping a process tree (spec 8.7)" $ do
 
   it "stops the process of an action that is cancelled" $
     withSystemTempDirectory "lask-stop" $ \dir -> do
+      processes <- newProcesses
       a <- async $
         withStoppableProcess
+          processes
           (proc "sh" ["-c", "echo $$ > pids; touch ready; exec sleep 30"]) {cwd = Just dir}
           (stopProcessTree 1)
           (\(_, _, _, ph) -> waitForProcess ph)
@@ -77,9 +79,11 @@ spec = describe "stopping a process tree (spec 8.7)" $ do
 
   it "stops the process when the action fails, and lets the failure go on" $
     withSystemTempDirectory "lask-stop" $ \dir -> do
+      processes <- newProcesses
       r <-
         try
           ( withStoppableProcess
+              processes
               (proc "sh" ["-c", "echo $$ > pids; exec sleep 30"]) {cwd = Just dir}
               (stopProcessTree 1)
               (\_ -> threadDelay 200000 >> ioError (userError "boom"))
@@ -94,3 +98,35 @@ spec = describe "stopping a process tree (spec 8.7)" $ do
     Just pid <- getPid ph
     _ <- waitForProcess ph
     liveOf [fromIntegral pid] `shouldReturn` []
+
+  -- Stopping at once (spec 11.12) kills what the run started; another
+  -- run in the process keeps its processes (issue #339).
+  it "kills the processes of its own run when stopping at once, and no other's" $
+    withSystemTempDirectory "lask-stop" $ \dir -> do
+      mine <- newProcesses
+      other <- newProcesses
+      let start ps tag =
+            async $
+              withStoppableProcess
+                ps
+                (proc "sh" ["-c", "echo $$ > " <> tag <> "; exec sleep 30"]) {cwd = Just dir}
+                (stopProcessTree 1)
+                (\(_, _, _, ph) -> waitForProcess ph)
+          pidOf tag = do
+            let go n = do
+                  t <- readMaybe <$> (doesFileExist (dir </> tag) >>= \ok -> if ok then readFile (dir </> tag) else pure "")
+                  case t of
+                    Just pid -> pure [pid]
+                    Nothing | n > (0 :: Int) -> threadDelay 25000 >> go (n - 1)
+                    Nothing -> pure []
+            go 200
+      a <- start mine "mine"
+      b <- start other "other"
+      minePids <- pidOf "mine"
+      otherPids <- pidOf "other"
+      killRunningProcesses mine
+      _ <- waitCatch a
+      liveOf minePids `shouldReturn` []
+      liveOf otherPids >>= (`shouldSatisfy` (not . null))
+      cancel b
+      liveOf otherPids `shouldReturn` []

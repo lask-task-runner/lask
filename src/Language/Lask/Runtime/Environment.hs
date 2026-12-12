@@ -70,7 +70,8 @@ import Language.Lask.Runtime.Container (BaseMount (..), ContainerBackend (..), E
 import Language.Lask.Runtime.Egress (Placement (..), denialMark, denialsSince, egressOf, placeEgress, placedOptions)
 import Language.Lask.Runtime.Guard (Guard, guardHost, guardObserved, guardRun, observedAccess)
 import Language.Lask.Runtime.ProcessStop
-  ( newContainerName,
+  ( Processes,
+    newContainerName,
     stopGraceSeconds,
     stopProcessTree,
     withStoppableProcess,
@@ -714,6 +715,7 @@ runLoggedProcess rt sink summary envJson0 execNo cmd fed stopC cp = do
         stopProcess stopC ph
         mapM_ (const (emit maskedCmd ClKilled)) running
   withStoppableProcess
+    (runtimeProcesses rt)
     cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
     stop
     $ \(mIn, mOut, mErr, ph) -> do
@@ -808,14 +810,14 @@ mkFileRunner rt backend pins baseDir0 = do
                             stopSessionCommand backend name marker,
                             \_ _ -> Nothing
                           )
-                   in containerFileOp backend summary launch op
+                   in containerFileOp rt backend summary launch op
           Right Nothing -> guardHost guard >> localFileOp summary baseDir op
           Right (Just (image, opts, mounts, placed)) ->
             let launch wantStdin cmd = do
                   name <- newContainerName
                   (cp, cleanup) <- guardedRun backend guard placed (shellRun baseDir name image opts mounts wantStdin cmd)
                   pure (cp, cleanup, cbStop backend stopGraceSeconds name, cbRunFailure backend)
-             in containerFileOp backend summary launch op
+             in containerFileOp rt backend summary launch op
 
 -- | Resolve a path written by the program against the base directory
 -- (spec 10.5). An absolute path is taken as it stands.
@@ -904,6 +906,7 @@ walkTree root = go ""
 -- working directory, so a relative path means the same thing it does
 -- for a command in the same environment (spec 10.5).
 containerFileOp ::
+  Runtime ->
   ContainerBackend ->
   Text ->
   -- | The process that runs a command string, given whether it is fed
@@ -912,7 +915,7 @@ containerFileOp ::
   (Bool -> Text -> IO (CreateProcess, IO (), IO (), Int -> Text -> Maybe Text)) ->
   FileOp ->
   IO (Either LaskFailure Value)
-containerFileOp backend summary launch op = case op of
+containerFileOp rt backend summary launch op = case op of
   FileRead p ->
     interpret p (shCmd ["cat", "--", shQuote p]) Nothing $ \_ out ->
       case TE.decodeUtf8' out of
@@ -948,7 +951,7 @@ containerFileOp backend summary launch op = case op of
     run cmd mStdin = do
       r <- try $ do
         (cp, cleanup, stopC, engineFailure) <- launch (mStdin /= Nothing) cmd
-        (\x -> (x, engineFailure)) <$> (runQuietProcess stopC cp mStdin `finally` cleanup)
+        (\x -> (x, engineFailure)) <$> (runQuietProcess (runtimeProcesses rt) stopC cp mStdin `finally` cleanup)
       pure $ case r of
         Left e ->
           Left (ioFailure EIoEnvResolve ("cannot launch " <> engineName (cbEngine backend) <> ": " <> T.pack (show (e :: IOException))))
@@ -977,9 +980,10 @@ containerFileOp backend summary launch op = case op of
 -- stdout as bytes so the caller decides how to decode it. Like
 -- 'runLoggedProcess', it stops the process, and the named container,
 -- when the run is abandoned (spec 8.7).
-runQuietProcess :: IO () -> CreateProcess -> Maybe Text -> IO (Int, BS.ByteString, Text)
-runQuietProcess stopC cp mStdin =
+runQuietProcess :: Processes -> IO () -> CreateProcess -> Maybe Text -> IO (Int, BS.ByteString, Text)
+runQuietProcess processes stopC cp mStdin =
   withStoppableProcess
+    processes
     cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
     (stopProcess stopC)
     $ \(mIn, mOut, mErr, ph) -> do

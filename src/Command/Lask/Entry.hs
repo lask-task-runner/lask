@@ -311,7 +311,7 @@ cmdRunEval printResult runOpts = do
     -- its commands are stopped and its finally blocks run, and the
     -- computations it started are cancelled with it (spec 11.12). They
     -- all belong to one scope opened here, which is what is cancelled.
-    stopped <- withGracefulShutdown . withScope (runtimeScopes rt) $ \root -> do
+    stopped <- withGracefulShutdown (runtimeProcesses rt) . withScope (runtimeScopes rt) $ \root -> do
       outcome <- try $ do
         -- A use the run-time cross-check refuses ends the run, whatever
         -- would have caught a failure (spec 10.11).

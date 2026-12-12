@@ -12,8 +12,15 @@
 -- The command keeps lask's process group, so a password prompt read
 -- from the terminal and Ctrl-C behave as they do for any child. The
 -- processes to stop are found by walking the process tree instead.
+--
+-- The processes a run started are kept in its 'Processes', which the
+-- host makes with the run ('Language.Lask.Runtime.Context.Runtime').
+-- The lask CLI runs one program per process, so its 'Processes' holds
+-- every process lask started, and stopping at once kills them all.
 module Language.Lask.Runtime.ProcessStop
-  ( withStoppableProcess,
+  ( Processes,
+    newProcesses,
+    withStoppableProcess,
     stopProcessTree,
     killRunningProcesses,
     newContainerName,
@@ -36,7 +43,6 @@ import qualified Data.Text.Encoding as TE
 import System.Entropy (getEntropy)
 import System.Exit (ExitCode)
 import System.IO (Handle, hClose)
-import System.IO.Unsafe (unsafePerformIO)
 import System.Process
   ( CreateProcess,
     ProcessHandle,
@@ -59,11 +65,12 @@ stopGraceSeconds = 3
 -- process is stopped with the given action, its pipes are closed, and
 -- then the exception continues.
 withStoppableProcess ::
+  Processes ->
   CreateProcess ->
   (ProcessHandle -> IO ()) ->
   ((Maybe Handle, Maybe Handle, Maybe Handle, ProcessHandle) -> IO a) ->
   IO a
-withStoppableProcess cp stop body = mask $ \restore -> do
+withStoppableProcess (Processes running) cp stop body = mask $ \restore -> do
   -- Masked from creation until the handler is in place, so a
   -- cancellation cannot land between the two and leave the process
   -- running.
@@ -90,16 +97,19 @@ withStoppableProcess cp stop body = mask $ \restore -> do
 -- whether lask is stopping at once, after which none is started.
 data Running = Running {stopping :: Bool, liveRoots :: Set.Set Int}
 
-running :: MVar Running
-running = unsafePerformIO (newMVar (Running False Set.empty))
-{-# NOINLINE running #-}
+-- | The running processes of a run.
+newtype Processes = Processes (MVar Running)
+
+-- | None running yet.
+newProcesses :: IO Processes
+newProcesses = Processes <$> newMVar (Running False Set.empty)
 
 -- | Kill every running process 'withStoppableProcess' started, and
 -- every process they started, at once, and start no other: what lask
 -- does when it stops without its clean-up (spec 11.12). A container
 -- is not stopped by killing its client; the reaper removes it.
-killRunningProcesses :: IO ()
-killRunningProcesses = modifyMVar_ running $ \r -> do
+killRunningProcesses :: Processes -> IO ()
+killRunningProcesses (Processes running) = modifyMVar_ running $ \r -> do
   trees <- mapM descendantsOf (Set.toList (liveRoots r))
   signal "KILL" (concat trees)
   pure r {stopping = True}
