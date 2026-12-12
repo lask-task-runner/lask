@@ -21,7 +21,7 @@ module Language.Lask.Repl
   )
 where
 
-import Control.Exception (catch, try)
+import Control.Exception (catch, finally, try)
 import qualified Data.Map.Strict as Map
 import Control.Monad.IO.Class (liftIO)
 import Data.Text (Text)
@@ -46,7 +46,7 @@ import Language.Lask.Runtime.Environment (mkCommandRunner, mkFileRunner, mkSessi
 import Language.Lask.Runtime.Image (lockPins, unlockedPins)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Eval (RtCtx (..), mkRtCtx, topValue)
-import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
+import Language.Lask.Runtime.Context (Runtime (..), endRuntime, newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue, failureMessage)
@@ -152,7 +152,7 @@ runRepl modulePath = do
   -- One run for the whole session, so a secret a line registered stays
   -- masked in the lines after it (spec 12.8).
   rt <- newRuntime
-  runInputT defaultSettings (loop rt modulePath (Session baseSource []))
+  runInputT defaultSettings (loop rt modulePath (Session baseSource [])) `finally` endRuntime rt
 
 loop :: Runtime -> FilePath -> Session -> InputT IO ()
 loop rt modulePath session = do

@@ -10,6 +10,7 @@
 module Language.Lask.Runtime.Context
   ( Runtime (..),
     newRuntime,
+    endRuntime,
     Sessions (..),
   )
 where
@@ -20,6 +21,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Language.Lask.Access (AccessSet)
 import Language.Lask.Runtime.CancelScope (Scopes, newScopes)
+import Language.Lask.Runtime.Egress (Placements, newPlacements, removeEgress)
 import Language.Lask.Runtime.ProcessStop (Processes, newProcesses)
 import Language.Lask.Runtime.Secrets (SecretRegistry, newSecretRegistry)
 
@@ -34,7 +36,10 @@ data Runtime = Runtime
     runtimeSessions :: Sessions,
     -- | The processes the run's commands and file operations started
     -- that are running, which stopping at once kills (spec 8.7, 11.12).
-    runtimeProcesses :: Processes
+    runtimeProcesses :: Processes,
+    -- | The egress proxies and their networks the run made, by the
+    -- entries they forward (spec 10.12).
+    runtimePlacements :: Placements
   }
 
 -- | The container of each open session, with what it was given, as the
@@ -47,4 +52,11 @@ newtype Sessions = Sessions (IORef (Map Text (Either Text AccessSet)))
 
 -- | The state of a new run: nothing registered yet.
 newRuntime :: IO Runtime
-newRuntime = Runtime <$> newSecretRegistry <*> newScopes <*> (Sessions <$> newIORef Map.empty) <*> newProcesses
+newRuntime = Runtime <$> newSecretRegistry <*> newScopes <*> (Sessions <$> newIORef Map.empty) <*> newProcesses <*> newPlacements
+
+-- | What a run leaves outside the process is removed when it ends,
+-- however it ends: the networks and proxies of egress (spec 10.12).
+-- What a run that cannot get here left is removed by the reaper
+-- (11.12).
+endRuntime :: Runtime -> IO ()
+endRuntime = removeEgress . runtimePlacements

@@ -22,7 +22,7 @@ import Command.Lask.Options
 import Data.Functor.Const (Const (..))
 import Data.Monoid (First (..))
 import System.Directory (doesFileExist)
-import Control.Exception (IOException, SomeException, catch, fromException, toException, try)
+import Control.Exception (IOException, SomeException, catch, finally, fromException, toException, try)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
@@ -68,7 +68,7 @@ import Language.Lask.Obs.ExecLog (jsonLogSink, textLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncSite (..), AsyncTracker (..), newAsyncTracker, renderSite)
 import Language.Lask.Runtime.CancelScope (cancelScope, withScope)
 import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
-import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
+import Language.Lask.Runtime.Context (Runtime (..), endRuntime, newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Shutdown (Interrupted (..), signalName, withGracefulShutdown)
 import Language.Lask.Runtime.Value
@@ -275,7 +275,7 @@ cmdRunEval printResult runOpts = do
   writeErr <- newLineWriter stderr
   -- The run is observed, by its summary and its trace, however it
   -- ends (spec 12.9, 12.10).
-  withObservation (runObs runOpts) opts trace writeErr (if printResult then "eval" else "run") (SubjectFunction fnName) (fst key) $ \ob -> do
+  flip finally (endRuntime rt) . withObservation (runObs runOpts) opts trace writeErr (if printResult then "eval" else "run") (SubjectFunction fnName) (fst key) $ \ob -> do
     let -- Command execution logs relay to stderr in real time
         -- (spec 12.3); JSON Lines under --log-format json (12.2).
         -- The summary and the trace are read off the same log (12.9,
@@ -822,7 +822,7 @@ cmdCmd cmdOpts
             secrets <- newSecretResolver
             envValue <- evalCommandEnv rt (readEnvVar (runtimeSecrets rt) secrets) core envCore >>= either (failureExit rt opts traceId) pure
             writeErr <- newLineWriter stderr
-            withObservation (cmdObs cmdOpts) opts trace writeErr "cmd" (SubjectCommand name) (cpEntry core) $ \ob -> do
+            flip finally (endRuntime rt) . withObservation (cmdObs cmdOpts) opts trace writeErr "cmd" (SubjectCommand name) (cpEntry core) $ \ob -> do
               let sink =
                     obCommandLog ob $
                       if optLogJson opts then jsonCommandLog traceId writeErr else textCommandLog writeErr
