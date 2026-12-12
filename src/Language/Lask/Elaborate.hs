@@ -410,10 +410,10 @@ elabPredicate ctx path scope base e = do
 
 -- | The built-ins a predicate may call (spec 4.7).
 predicateBuiltins :: [Text]
-predicateBuiltins = ["length", "size", "is_empty", "floor", "ceil", "abs", "min", "max", "clamp", "is_integer", "mod", "contains", "starts_with", "ends_with", "contains_array", "regex_test"]
+predicateBuiltins = ["length", "size", "is_empty", "floor", "ceil", "abs", "min", "max", "clamp", "is_integer", "mod", "contains", "starts_with", "ends_with", "contains_array", "regex_test", "regex_full_test"]
 
 predicateBuiltinList :: Text
-predicateBuiltinList = "length, size, is_empty, floor, ceil, abs, min, max, clamp, is_integer, mod, contains, starts_with, ends_with, contains_array of a literal array and regex_test of a literal pattern"
+predicateBuiltinList = "length, size, is_empty, floor, ceil, abs, min, max, clamp, is_integer, mod, contains, starts_with, ends_with, contains_array of a literal array, and regex_test and regex_full_test of a literal pattern"
 
 -- | The fragment a predicate is written in (spec 4.7): literals, @it@,
 -- the parameters @names@ holds, fields of records, arithmetic,
@@ -458,7 +458,8 @@ predicateFragment names = go
           Just pos <- mapM positional args ->
             case (fn, pos) of
               ("contains_array", xs : rest) -> literalArray xs >> mapM_ go rest
-              ("regex_test", [x, pat]) -> go x >> literalString pat
+              ("regex_test", [x, pat]) -> go x >> literalString fn pat
+              ("regex_full_test", [x, pat]) -> go x >> literalString fn pat
               _ -> mapM_ go pos
       ECall {} -> outside sp "this call"
       _ -> outside sp "this expression"
@@ -482,9 +483,9 @@ predicateFragment names = go
     literalArray (Expr sp f) = case f of
       EArray es | all literal es -> pure ()
       _ -> outside sp "an array of contains_array that is not a literal"
-    literalString (Expr sp f) = case f of
+    literalString fn (Expr sp f) = case f of
       EString ps | all isChunk ps -> pure ()
-      _ -> outside sp "a pattern of regex_test that is not a literal"
+      _ -> outside sp ("a pattern of " <> fn <> " that is not a literal")
     outside :: Span -> Text -> TC ()
     outside sp what =
       abort . withNote ("a predicate is written with literals, arrays and records of what it is written with, interpolated strings of it, it, the parameters declared before it, fields of records, + - * /, comparisons, && || !, ? : and an if of one expression a branch, |> into a built-in it calls, and calls of " <> predicateBuiltinList) . diag ETypeRefinement sp $

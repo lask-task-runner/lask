@@ -135,7 +135,14 @@ builtinDocs =
       ( "regex_test",
         doc
           "15.3"
-          [ "`regex_test(s, pattern)` is true when the POSIX ERE `pattern` matches anywhere in `s`.",
+          [ "`regex_test(s, pattern)` is true when the POSIX ERE `pattern` matches anywhere in `s`. `^` and `$` also match at each line, so `^[0-9]+$` holds of `\"1\\nx\"`; use `regex_full_test` to match the whole string.",
+            "A malformed pattern is `E-RUNTIME-REGEX`. Write patterns as raw strings: `'\\d+'`."
+          ]
+      ),
+      ( "regex_full_test",
+        doc
+          "15.3"
+          [ "`regex_full_test(s, pattern)` is true when the POSIX ERE `pattern` matches the whole of `s`, from its first character to its last: `regex_full_test(\"1\\nx\", '[0-9]+')` is false.",
             "A malformed pattern is `E-RUNTIME-REGEX`. Write patterns as raw strings: `'\\d+'`."
           ]
       ),

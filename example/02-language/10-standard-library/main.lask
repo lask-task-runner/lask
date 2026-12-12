@@ -49,6 +49,15 @@ version_parts(line: String): Array<String> = do {
   is_empty(m) ? [] : drop(m, 1)
 }
 
+// `regex_test` is true when the pattern matches anywhere, and its `^`
+// and `$` match at every line. `regex_full_test` asks the pattern to
+// match the whole string, which is what a check of a value handed to a
+// command wants; as a refinement, the prover then knows that a string
+// built from such values follows the pattern of the whole.
+//
+// @example lask eval is-release v1.4.0
+is_release(tag: String): Bool = regex_full_test(tag, 'v\d+\.\d+\.\d+')
+
 // Splitting, padding and the rest of the text work a task needs.
 table(): Array<String> = do {
   rows = [{ key: "region", value: "eu-west-1" }, { key: "stage", value: "prod" }]

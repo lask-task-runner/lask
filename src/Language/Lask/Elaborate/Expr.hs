@@ -2370,7 +2370,7 @@ elabCall ctx path locals sp fn args mExpected = do
         -- reached: one that does not compile fails every call, which
         -- is said now (spec 15.3, 14.2).
         regexAdvisory n
-          | n `elem` ["regex_test", "regex_match", "regex_replace"],
+          | n `elem` ["regex_test", "regex_full_test", "regex_match", "regex_replace"],
             _ : Expr psp (EString [TPChunk _ pat]) : _ <- posExprs,
             Left err <- Re.compile pat =
               advise WRegexPattern psp ("this pattern does not compile, so every call of " <> n <> " fails: " <> err)

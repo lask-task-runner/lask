@@ -8,6 +8,7 @@ type Port = Number where it >= 1 && it <= 65535 && floor(it) == it
 type Name = String where length(it) > 0 && !contains(it, " ")
 type Env = String where contains_array(["dev", "prod"], it)
 type Slug = String where regex_test(it, "^[a-z-]+$")
+type Word = String where regex_full_test(it, "[a-z]+")
 type Small = Array<Number> where size(it) < 3 ? true : false
 type File = Record<kind: String, "path": String> where it.kind == "file" && length(it["path"]) > 0
 type Long = Record<name: String>
@@ -33,6 +34,7 @@ called(x: Number where to_string(it) != ""): Number = x // expect: E-TYPE-REFINE
 piped(x: Number where (it |> to_string) != ""): Number = x // expect: E-TYPE-REFINEMENT
 blocked(x: Number where if (it > 0) { y = it; y > 1 } else { false }): Number = x // expect: E-TYPE-REFINEMENT
 pattern(p: String, x: String where regex_test(it, p)): String = x // expect: E-TYPE-REFINEMENT
+full_pattern(p: String, x: String where regex_full_test(it, p)): String = x // expect: E-TYPE-REFINEMENT
 listed(xs: Array<String>, x: String where contains_array(xs, it)): String = x // expect: E-TYPE-REFINEMENT
 lambda(x: Number where (\(y) -> y)(it) > 0): Number = x // expect: E-TYPE-REFINEMENT
 type Alias = Number where it > limit // expect: E-TYPE-REFINEMENT

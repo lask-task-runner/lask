@@ -17,6 +17,7 @@ module Language.Lask.Builtins.Regex
   ( Regex,
     compile,
     test,
+    fullTest,
     matchGroups,
     replaceAll,
     translate,
@@ -40,6 +41,15 @@ compile pat = do
 
 test :: Regex -> Text -> Bool
 test = matchTest
+
+-- | Whether the pattern matches the whole subject. Matching is
+-- leftmost-longest, so when some match spans the subject the match
+-- found starts at its beginning and is that long: nothing is left on
+-- either side of it.
+fullTest :: Regex -> Text -> Bool
+fullTest re s = case matchOnceText re s of
+  Just (before, _, after) -> T.null before && T.null after
+  Nothing -> False
 
 -- | The whole match followed by each capture group, or the empty list
 -- when the pattern does not match. A group that did not participate

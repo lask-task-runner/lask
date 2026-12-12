@@ -203,6 +203,7 @@ callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
       Nothing -> throwIO (ioFailure EIoDataDecode ("'" <> s <> "' is outside the range of Number (about 1.8e308)"))
     _ -> throwIO (ioFailure EIoDataDecode ("not a number: '" <> s <> "'"))
   ("regex_test", [VString s, VString pat]) -> withRegex pat (\re -> pure (VBool (Re.test re s)))
+  ("regex_full_test", [VString s, VString pat]) -> withRegex pat (\re -> pure (VBool (Re.fullTest re s)))
   ("regex_match", [VString s, VString pat]) ->
     withRegex pat (\re -> pure (textArray (Re.matchGroups re s)))
   ("regex_replace", [VString s, VString pat, VString rep']) ->
