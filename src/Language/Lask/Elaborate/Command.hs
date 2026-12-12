@@ -49,6 +49,7 @@ import Language.Lask.Builtins.Shell (escapeCommand)
 import Language.Lask.CommandSchema (Finding (..), Schema, Static (..), StaticF (..), checkCommand, fromStatic)
 import Language.Lask.Core.AST
 import Language.Lask.Diagnostic
+import Language.Lask.Elaborate.Knot
 import Language.Lask.Elaborate.Monad
 import Language.Lask.Elaborate.Infer
 import Language.Lask.ErrorCode
@@ -62,20 +63,6 @@ import Language.Lask.Syntax.Shell (ShellReading (..), ShellWord (..), SimpleComm
 import Language.Lask.Deps.Cache (inCache)
 import Language.Lask.Types
 import System.FilePath (isAbsolute, joinPath, normalise, splitDirectories, takeDirectory, (</>))
-
--- The elaborator's entry points, through the context ('Knot').
-
-infer :: Ctx -> FilePath -> Locals -> Expr -> TC (Core, Type)
-infer ctx = knotInfer (ctxKnot ctx) ctx
-
-check :: Ctx -> FilePath -> Locals -> Expr -> Type -> TC Core
-check ctx = knotCheck (ctxKnot ctx) ctx
-
-elabString :: Ctx -> FilePath -> Locals -> Span -> [TextPart] -> TC (Core, Type)
-elabString ctx = knotString (ctxKnot ctx) ctx
-
-demandDecl :: Ctx -> Key -> TC CoreDecl
-demandDecl ctx = knotDemandDecl (ctxKnot ctx) ctx
 
 -- Commands (spec 6.6) ---------------------------------------------------------------------
 

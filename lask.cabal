@@ -67,9 +67,11 @@ library
       Language.Lask.Diagnostic
       Language.Lask.Doc
       Language.Lask.Elaborate
+      Language.Lask.Elaborate.Class
       Language.Lask.Elaborate.ClassEnv
       Language.Lask.Elaborate.Command
       Language.Lask.Elaborate.Infer
+      Language.Lask.Elaborate.Knot
       Language.Lask.Elaborate.Monad
       Language.Lask.Elaborate.Types
       Language.Lask.Embed
