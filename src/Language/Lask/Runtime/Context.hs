@@ -13,13 +13,17 @@ module Language.Lask.Runtime.Context
   )
 where
 
+import Language.Lask.Runtime.CancelScope (Scopes, newScopes)
 import Language.Lask.Runtime.Secrets (SecretRegistry, newSecretRegistry)
 
 data Runtime = Runtime
   { -- | The values masked in what the run writes out (spec 12.8).
-    runtimeSecrets :: SecretRegistry
+    runtimeSecrets :: SecretRegistry,
+    -- | The cancellation scopes of @timeout@, @async@ and the run
+    -- itself (spec 6.3, 11.12, 15.7).
+    runtimeScopes :: Scopes
   }
 
 -- | The state of a new run: nothing registered yet.
 newRuntime :: IO Runtime
-newRuntime = Runtime <$> newSecretRegistry
+newRuntime = Runtime <$> newSecretRegistry <*> newScopes
