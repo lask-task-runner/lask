@@ -23,6 +23,7 @@ import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Container (BaseMount (..), Engine (..), RunSpec (..), resolveBaseMounts, resolveVolumes, runArgs)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Guard
 import Language.Lask.Runtime.Value
@@ -127,7 +128,8 @@ coversOf src name = do
   let runner g _ _ = do
         atomicModifyIORef' seen (\xs -> (xs <> [sort (map bdTerm (Set.toList (gdBounds g)))], ()))
         pure (Right (0, "", ""))
-  ctx0 <- mkRtCtx cp "" (RtHooks runner (\_ _ _ -> pure (Right VVoid)) (\_ _ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing) noGuard)
+  rt <- newRuntime
+  ctx0 <- mkRtCtx rt cp "" (RtHooks runner (\_ _ _ -> pure (Right VVoid)) (\_ _ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing) noGuard)
   let ctx = ctx0 {rtBounds = boundsOf cons}
   v <- topValue ctx ("main.lask", name)
   _ <- applyValue ctx v [] []

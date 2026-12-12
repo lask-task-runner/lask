@@ -78,7 +78,8 @@ import Language.Lask.Runtime.ProcessStop
     stopProcessTree,
     withStoppableProcess,
   )
-import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
+import Language.Lask.Runtime.Context (Runtime (..))
+import Language.Lask.Runtime.Secrets (SecretRegistry, maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Shutdown (withForwardedSignals)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (valueToJson)
@@ -184,6 +185,7 @@ envLogInfo _ resolved = (summary, json)
 -- relayed as the command execution log (12.3). The start and exit
 -- lines are written either way.
 runDeclaredCommand ::
+  Runtime ->
   ContainerBackend ->
   ImagePins ->
   FilePath ->
@@ -198,7 +200,7 @@ runDeclaredCommand ::
   -- | Its arguments, each preserved as one word.
   [Text] ->
   IO (Either LaskFailure Int)
-runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog argv = do
+runDeclaredCommand rt backend pins baseDir0 sink forceRelay guard envValue prog argv = do
   baseDir <- makeAbsolute baseDir0
   tty <- allTerminals
   let interactive = tty && not forceRelay
@@ -209,7 +211,7 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
           rendered = shellWords (prog : argv)
           launch cp = launchWith (pure (cp, pure ()))
           launchWith acquire = do
-            r <- try (bracket acquire snd (runAttachedProcess sink sm ej rendered interactive . fst))
+            r <- try (bracket acquire snd (runAttachedProcess (runtimeSecrets rt) sink sm ej rendered interactive . fst))
             pure (mapLaunchFailure r)
       case resolved of
         ResolvedLocal -> do
@@ -227,7 +229,7 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
             -- terminal; a terminal is allocated only when all three
             -- streams are one.
             Right (Just (image, opts, mounts, placed)) ->
-              withDenials sink sm ej 1 rendered (fst <$> placed) $
+              withDenials (runtimeSecrets rt) sink sm ej 1 rendered (fst <$> placed) $
                 launchWith
                   . guardedRun
                     backend
@@ -256,6 +258,7 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
 -- not interactive, stderr is relayed line by line as @2|@ entries
 -- instead of being attached (spec 11.8).
 runAttachedProcess ::
+  SecretRegistry ->
   CommandLogSink ->
   Text ->
   A.Value ->
@@ -264,8 +267,8 @@ runAttachedProcess ::
   Bool ->
   CreateProcess ->
   IO Int
-runAttachedProcess sink summary envJson0 rendered interactive cp = do
-  maskedCmd <- maskSecrets rendered
+runAttachedProcess reg sink summary envJson0 rendered interactive cp = do
+  maskedCmd <- maskSecrets reg rendered
   emit maskedCmd ClStart
   (_, _, mErr, ph) <-
     createProcess
@@ -291,7 +294,7 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
   where
     emit maskedCmd kind = do
       now <- getCurrentTime
-      envJson <- maskSecretsJson envJson0
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson 1 maskedCmd kind Nothing Nothing)
 
     relayErr maskedCmd h = go ""
@@ -306,8 +309,8 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
               go rest
     emitLine maskedCmd l = do
       now <- getCurrentTime
-      masked <- maskSecrets l
-      envJson <- maskSecretsJson envJson0
+      masked <- maskSecrets reg l
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson 1 maskedCmd (ClLine 2 masked) Nothing Nothing)
     splitLines t = case T.breakOn "\n" t of
       (_, rest) | T.null rest -> ([], t)
@@ -320,14 +323,14 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
 -- (spec 12.3). Allocated in IO: it carries the execution-number
 -- counter, unique within the top-level execution even across
 -- concurrent commands (12.3).
-mkCommandRunner :: ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO CommandRunner
-mkCommandRunner backend pins baseDir sink = ($ Nothing) <$> mkCommandRunnerIn backend pins baseDir sink
+mkCommandRunner :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO CommandRunner
+mkCommandRunner rt backend pins baseDir sink = ($ Nothing) <$> mkCommandRunnerIn rt backend pins baseDir sink
 
 -- | A runner for each span commands are run in (spec 12.10): every
 -- execution gets a span of its own, whose parent is the one given, and
 -- its log lines carry both. The execution numbers are shared by all.
-mkCommandRunnerIn :: ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO (Maybe SpanId -> CommandRunner)
-mkCommandRunnerIn backend pins baseDir0 sink0 = do
+mkCommandRunnerIn :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO (Maybe SpanId -> CommandRunner)
+mkCommandRunnerIn rt backend pins baseDir0 sink0 = do
   -- The base directory is mounted into containers (spec 10.5), and a
   -- bind mount requires an absolute path.
   baseDir <- makeAbsolute baseDir0
@@ -341,7 +344,7 @@ mkCommandRunnerIn backend pins baseDir0 sink0 = do
         execNo <- atomicModifyIORef' counter (\n -> (n + 1, n + 1))
         let (summary, envJson) = envLogInfo envValue resolved
             run' fed stopC acquire engineFailure = do
-              r <- try (bracket acquire snd (\(cp, _) -> runLoggedProcess sink summary envJson execNo cmd fed stopC cp))
+              r <- try (bracket acquire snd (\(cp, _) -> runLoggedProcess rt sink summary envJson execNo cmd fed stopC cp))
               pure $ case r of
                 Left e ->
                   Left (ioFailure EIoEnvResolve ("cannot launch command: " <> T.pack (show (e :: IOException))))
@@ -370,7 +373,7 @@ mkCommandRunnerIn backend pins baseDir0 sink0 = do
             run' Nothing (pure ()) (pure ((shell (T.unpack cmd)) {cwd = Just baseDir}, pure ())) (\_ _ -> Nothing)
           Right (Just (image, opts, mounts, placed)) -> do
             name <- newContainerName
-            withDenials sink summary envJson execNo cmd (fst <$> placed) $
+            withDenials (runtimeSecrets rt) sink summary envJson execNo cmd (fst <$> placed) $
               run' (Just cmd) (cbStop backend stopGraceSeconds name) (guardedRun backend guard placed (shellRunFed baseDir name image opts mounts)) (cbRunFailure backend)
 
 -- Container sessions (spec 15.5) -------------------------------------------
@@ -601,15 +604,15 @@ mkSessionOpener backend pins baseDir0 = do
 -- | Run a command in a container placed with an egress proxy, and log
 -- each destination the proxy refused while it ran as a line of the
 -- command (spec 10.12, 12.3), whether it succeeded or not.
-withDenials :: CommandLogSink -> Text -> A.Value -> Int -> Text -> Maybe Placement -> IO a -> IO a
-withDenials _ _ _ _ _ Nothing act = act
-withDenials sink summary envJson execNo cmd (Just p) act = do
+withDenials :: SecretRegistry -> CommandLogSink -> Text -> A.Value -> Int -> Text -> Maybe Placement -> IO a -> IO a
+withDenials _ _ _ _ _ _ Nothing act = act
+withDenials reg sink summary envJson execNo cmd (Just p) act = do
   mark <- denialMark p
   r <- act
   denied <- denialsSince p mark
   unless (null denied) $ do
-    maskedCmd <- maskSecrets cmd
-    envJson' <- maskSecretsJson envJson
+    maskedCmd <- maskSecrets reg cmd
+    envJson' <- maskSecretsJson reg envJson
     mapM_
       ( \d -> do
           now <- getCurrentTime
@@ -702,6 +705,7 @@ materializedImage backend pins baseDir resolved = do
 -- @killed@ when the run is abandoned before the process exits and the
 -- process is stopped (8.7).
 runLoggedProcess ::
+  Runtime ->
   CommandLogSink ->
   -- | Environment summary for log lines.
   Text ->
@@ -718,10 +722,10 @@ runLoggedProcess ::
   IO () ->
   CreateProcess ->
   IO (Int, Text, Text)
-runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
+runLoggedProcess rt sink summary envJson0 execNo cmd fed stopC cp = do
   -- Masked against the registry as it stands now (spec 12.8), before
   -- the command runs and before any sink can retain the log record.
-  maskedCmd <- maskSecrets cmd
+  maskedCmd <- maskSecrets reg cmd
   let stop ph = do
         -- A process already reaped exited on its own, and its exit
         -- line may already be written.
@@ -750,12 +754,14 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
       emit maskedCmd (ClExit code)
       pure (code, out, errOut)
   where
+    reg = runtimeSecrets rt
+
     -- `cmd` (unmasked) already drove `cp` before this function was
     -- even called, so passing the masked copy here only affects what
     -- gets logged, never execution.
     emit maskedCmd kind = do
       now <- getCurrentTime
-      envJson <- maskSecretsJson envJson0
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson execNo maskedCmd kind Nothing Nothing)
 
     -- Read a stream in chunks: accumulate the raw text verbatim for
@@ -780,7 +786,7 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
                   pending' = last pieces
               mapM_ relayLine completeLines
               go (chunk : rawAcc) pending'
-        relayLine line = maskSecrets (stripCR line) >>= emit maskedCmd . ClLine fd
+        relayLine line = maskSecrets reg (stripCR line) >>= emit maskedCmd . ClLine fd
         stripCR = T.dropWhileEnd (== '\r')
 
 -- | Build the filesystem runner behind the built-ins of spec 15.11.

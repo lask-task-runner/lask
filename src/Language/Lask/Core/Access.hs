@@ -87,6 +87,7 @@ import Language.Lask.Lexer.Token (Spanned (..))
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
 import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), buildScopes)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
 import Language.Lask.Runtime.Image (Recipe (..))
 import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure)
@@ -832,7 +833,9 @@ staticRun core binds c
   | otherwise = do
       scope <- traverse (\x -> knownValue =<< Map.lookup x binds) (Map.fromSet id locals)
       unsafePerformIO $ do
-        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
+        -- A run of its own: a secret it registers is no run's.
+        rt <- newRuntime
+        ctx <- withStepLimit staticSteps =<< mkRtCtx rt core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
         Just <$> try (evaluate . forceValue =<< evalCore ctx scope c)
   where
     -- The locals the expression reads that the walk has a value for;

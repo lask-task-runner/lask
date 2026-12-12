@@ -22,6 +22,7 @@ import Language.Lask.Builtins.Impl (FileOp (..))
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog (noCommandLog)
 import Language.Lask.Runtime.Container
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Environment
 import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Runtime.Image (lockedPins, unlockedPins)
@@ -164,7 +165,7 @@ spec = do
 
   describe "sessions of with_container (spec 15.5)" $ do
     it "runs commands and filesystem functions in the session's container, and removes it after the body" $ inBase $ \dir b seen -> do
-      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> (newRuntime >>= \rt -> mkCommandRunner rt b (unlockedPins Map.empty) dir noCommandLog)
       files <- ($ noGuard) <$> mkFileRunner b (unlockedPins Map.empty) dir
       said <- newIORef []
       opener <- ($ noGuard) <$> mkSessionOpener b (unlockedPins Map.empty) dir
@@ -185,7 +186,7 @@ spec = do
       runner s "echo late" >>= failsWith ERuntimeSessionClosed
       files s (FileRead "s.txt") >>= failsWith ERuntimeSessionClosed
     it "stops a command abandoned in a session, and only that command" $ inBase $ \dir b _ -> do
-      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> (newRuntime >>= \rt -> mkCommandRunner rt b (unlockedPins Map.empty) dir noCommandLog)
       v <- session b dir alpine $ \s -> do
         start <- getMonotonicTime
         (other, abandoned) <-
@@ -232,21 +233,21 @@ spec = do
 
   describe "commands in a container (spec 8.7, 10.4)" $ do
     it "runs a command string the container's shell reads from its stdin" $ inBase $ \dir b _ -> do
-      runner <- ($ noGuard) <$> mkCommandRunner b (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> (newRuntime >>= \rt -> mkCommandRunner rt b (unlockedPins Map.empty) dir noCommandLog)
       r <- runner alpine "printf '%s' \"$(pwd)\" | wc -c >/dev/null; echo 'quoted \"words\"'; exit 4"
       fmap (\(c, out, _) -> (c, out)) r `shouldBe` Right (4, "quoted \"words\"\n")
     it "reports the engine's own failure and a client it cannot launch as E-IO-ENV-RESOLVE" $ inBase $ \dir b _ -> do
       let refusing = b {cbRunProcess = \_ -> pure (proc "sh" ["-c", "cat >/dev/null; echo 'pull access denied' >&2; exit 125"], pure ())}
-      runner <- ($ noGuard) <$> mkCommandRunner refusing (unlockedPins Map.empty) dir noCommandLog
+      runner <- ($ noGuard) <$> (newRuntime >>= \rt -> mkCommandRunner rt refusing (unlockedPins Map.empty) dir noCommandLog)
       r <- runner alpine "true"
       failsWith EIoEnvResolve r
       either (\lf -> messageOf lf `shouldBe` "pull access denied") (const (pure ())) r
       let throwing = b {cbRunProcess = \_ -> ioError (userError "no client")}
-      runner' <- ($ noGuard) <$> mkCommandRunner throwing (unlockedPins Map.empty) dir noCommandLog
+      runner' <- ($ noGuard) <$> (newRuntime >>= \rt -> mkCommandRunner rt throwing (unlockedPins Map.empty) dir noCommandLog)
       runner' alpine "true" >>= failsWith EIoEnvResolve
 
   describe "lask cmd in a container (spec 11.8)" $ do
-    let declared b pins dir e prog args = runDeclaredCommand b pins dir noCommandLog True noGuard e prog args
+    let declared b pins dir e prog args = newRuntime >>= \rt -> runDeclaredCommand rt b pins dir noCommandLog True noGuard e prog args
     it "runs the program with its argument vector, and gives back its exit code" $ inBase $ \dir b _ -> do
       declared b (unlockedPins Map.empty) dir alpine "sh" ["-c", "exit 3"] `shouldReturn` Right 3
       declared b (unlockedPins Map.empty) dir (EnvValue "local" Map.empty) "sh" ["-c", "exit 5"] `shouldReturn` Right 5

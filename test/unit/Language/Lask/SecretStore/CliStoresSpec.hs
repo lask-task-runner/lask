@@ -13,6 +13,7 @@ import qualified Data.Text as T
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.SecretStore.Keychain
 import Language.Lask.SecretStore.OnePassword
+import Language.Lask.Runtime.Secrets (newSecretRegistry)
 import Language.Lask.SecretStore.Resolve (newSecretResolverWith, readEnvVar)
 import Language.Lask.SecretStore.Types
 import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
@@ -110,7 +111,8 @@ spec = do
       calls dir >>= (`shouldSatisfy` all (not . ("read" `T.isPrefixOf`) . T.pack))
     it "resolves a reference through the resolver" $ withTool "op" fakeOp $ \dir -> do
       sr <- newSecretResolverWith (Map.fromList [("PATH", dir), ("LASK_SECRETS", "op"), ("GH", "{op://Private/GitHub/token}")])
-      readEnvVar sr "GH" `shouldReturn` Just "ghp_x"
+      reg <- newSecretRegistry
+      readEnvVar reg sr "GH" `shouldReturn` Just "ghp_x"
 
   describe "the keychain scheme on macOS (spec 9.8)" $ do
     let fakeSecurity =

@@ -42,6 +42,7 @@ import Language.Lask.Core.AST
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.Events
+import Language.Lask.Runtime.Context (Runtime (..))
 import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (functionRefJson, valueToJson)
@@ -49,7 +50,9 @@ import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Types (Field (..), Type (..), renderType, requiredNames)
 
 data RtCtx = RtCtx
-  { rtProgram :: CoreProgram,
+  { -- | The state of the run this evaluation belongs to (issue #285).
+    rtRuntime :: Runtime,
+    rtProgram :: CoreProgram,
     rtTopCache :: IORef (Map (FilePath, Text) Value),
     rtStdin :: Text,
     rtHooks :: RtHooks,
@@ -128,11 +131,11 @@ producedSize name args = case (name, args) of
       | d >= fromIntegral (maxBound :: Int) = maxBound
       | otherwise = ceiling d
 
-mkRtCtx :: CoreProgram -> Text -> RtHooks -> IO RtCtx
-mkRtCtx prog stdinText hooks = do
+mkRtCtx :: Runtime -> CoreProgram -> Text -> RtHooks -> IO RtCtx
+mkRtCtx rt prog stdinText hooks = do
   cache <- newIORef Map.empty
   traceId <- newTraceId
-  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing (const []) Nothing)
+  pure (RtCtx rt prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing (const []) Nothing)
 
 -- | Top-level values are evaluated once, on first reference.
 topValue :: RtCtx -> (FilePath, Text) -> IO Value
@@ -356,11 +359,11 @@ applyValue ctx fv pos kw = case fv of
     evalCore inner scope3 (lamBody lam)
   VBuiltin name -> do
     case rtSteps ctx of
-      Nothing -> callBuiltin (applyValue ctx) (rtHooks ctx) name pos kw
+      Nothing -> callBuiltin (applyValue ctx) (rtRuntime ctx) (rtHooks ctx) name pos kw
       Just _ -> do
         let before = producedSize name pos
         spend ctx before
-        v <- callBuiltin (applyValue ctx) (rtHooks ctx) name pos kw
+        v <- callBuiltin (applyValue ctx) (rtRuntime ctx) (rtHooks ctx) name pos kw
         when (before == 0) (spend ctx (sizeOf v))
         pure v
   other ->
@@ -390,7 +393,7 @@ checkContractShown secret ctx scope what k v = do
   case r of
     Nothing -> pure ()
     Just (path, (name, p), bad) -> do
-      shown <- if secret then pure "<secret>" else maskSecrets (renderRefuted bad)
+      shown <- if secret then pure "<secret>" else maskSecrets (runtimeSecrets (rtRuntime ctx)) (renderRefuted bad)
       throwIO . runtimeFailure ERuntimeRefinement $
         what
           <> (if null path then "" else " at " <> T.dropWhile (== '.') (T.concat [if "[" `T.isPrefixOf` c then c else "." <> c | c <- path]))
@@ -522,7 +525,7 @@ instrument ctx lam args action
     -- (spec 12.8): a secret passed to a function is in its CallEvent.
     emitIn spanId kind payload = do
       now <- getCurrentTime
-      masked <- traverse (traverse maskSecretsJson) payload
+      masked <- traverse (traverse (maskSecretsJson (runtimeSecrets (rtRuntime ctx)))) payload
       rtEmit ctx (Event kind (rtTraceId ctx) now (functionRefJson lam) masked spanId (rtSpan ctx))
 
 binOp :: RtCtx -> PrimOp -> Value -> Value -> IO Value

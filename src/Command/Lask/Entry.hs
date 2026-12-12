@@ -68,6 +68,7 @@ import Language.Lask.Obs.ExecLog (jsonLogSink, textLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncSite (..), AsyncTracker (..), newAsyncTracker, renderSite)
 import Language.Lask.Runtime.CancelScope (cancelScope, withScope)
 import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
+import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Shutdown (Interrupted (..), signalName, withGracefulShutdown)
 import Language.Lask.Runtime.Value
@@ -180,6 +181,8 @@ cmdRunEval printResult runOpts = do
   let opts = runCommon runOpts
   skipStatic <- skipStaticWithin
   compiled <- if skipStatic then compileUnconstrainedOrExit opts else compileOrExit opts
+  -- The state of the one run this command makes (issue #285).
+  rt <- newRuntime
   let core = compiledCore compiled
       baseDir = cpBaseDir core
 
@@ -246,7 +249,7 @@ cmdRunEval printResult runOpts = do
     [] -> pure ()
     missing -> do
       traceId <- fst <$> resolveTrace opts
-      failureExit opts traceId (ioFailure EIoCommandMissing (missingMessage missing))
+      failureExit rt opts traceId (ioFailure EIoCommandMissing (missingMessage missing))
   -- What the function leaves to its parameters is checked against the
   -- access constraints covering it with what the command line gives
   -- them, before anything is evaluated (spec 10.11).
@@ -285,7 +288,7 @@ cmdRunEval printResult runOpts = do
     pins <- loadPins core
     backend <- resolveBackend
     -- A command's span has the call that ran it as its parent (12.10).
-    runnerIn <- mkCommandRunnerIn backend pins baseDir cmdLogSink
+    runnerIn <- mkCommandRunnerIn rt backend pins baseDir cmdLogSink
     let runner = runnerIn (Just (obRootSpan ob))
     fileRunner <- mkFileRunner backend pins baseDir
     sessions <- mkSessionOpener backend pins baseDir
@@ -299,7 +302,7 @@ cmdRunEval printResult runOpts = do
         logIn = obExecLog ob logSink
     tracker <- newAsyncTracker
     secrets <- newSecretResolver
-    ctx0 <- mkRtCtx core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar secrets) noGuard)
+    ctx0 <- mkRtCtx rt core stdinText (RtHooks runner fileRunner sessions (logIn (Just (obRootSpan ob))) tracker (readEnvVar (runtimeSecrets rt) secrets) noGuard)
     let sink
           | optLogJson opts = writeErr . encodeEvent
           | otherwise = noSink
@@ -327,7 +330,7 @@ cmdRunEval printResult runOpts = do
         -- already: a failure nobody awaited is not lost.
         unawaited <- drainUnawaited tracker
         forM_ unawaited $ \u -> do
-          masked <- maskOutcome u
+          masked <- maskOutcome rt u
           writeErr (unawaitedDiagnostic opts traceId masked)
           obDiagnostic ob SevWarn (advisoryText WAsyncUnawaited) "runtime" (unawaitedDiagnostic opts {optLogJson = False} traceId masked)
         let failures = [unawaitedFailure ex | (_, Left ex) <- unawaited]
@@ -344,14 +347,14 @@ cmdRunEval printResult runOpts = do
       Right r -> pure r
       Left sig -> do
         obInterrupted ob
-        failureExitReporting (obDiagnostic ob) opts traceId $
+        failureExitReporting (obDiagnostic ob) rt opts traceId $
           LaskFailure
             (Just ERuntimeInterrupted)
             (errorValue (fromIntegral (128 + fromIntegral sig :: Int)) ("the run was stopped by " <> signalName sig))
             []
             Nothing
     case result of
-      Left lf -> failureExitReporting (obDiagnostic ob) opts traceId lf
+      Left lf -> failureExitReporting (obDiagnostic ob) rt opts traceId lf
       Right v -> do
         when printResult $ case v of
           VVoid -> pure ()
@@ -390,10 +393,10 @@ staticOf v = case v of
 
 -- | A computation's outcome with the failure it ended in masked, for
 -- the advisory that reports it (spec 12.8).
-maskOutcome :: (AsyncSite, Either SomeException Value) -> IO (AsyncSite, Either SomeException Value)
-maskOutcome (site, Left ex)
-  | Just lf <- fromException ex = (\m -> (site, Left (toException m))) <$> maskFailure lf
-maskOutcome outcome = pure outcome
+maskOutcome :: Runtime -> (AsyncSite, Either SomeException Value) -> IO (AsyncSite, Either SomeException Value)
+maskOutcome rt (site, Left ex)
+  | Just lf <- fromException ex = (\m -> (site, Left (toException m))) <$> maskFailure (runtimeSecrets rt) lf
+maskOutcome _ outcome = pure outcome
 
 -- | The failure of a computation nothing awaited, as the run's own
 -- (spec 6.3).
@@ -604,16 +607,16 @@ encodeResult enc v = case enc of
 -- | Uncaught failure: report to stderr (with the collected stack
 -- trace, spec 12.3) and exit with the error value's code, normalized
 -- to 1..255 (spec 8.10, 11.3).
-failureExit :: CommonOpts -> TraceId -> LaskFailure -> IO a
+failureExit :: Runtime -> CommonOpts -> TraceId -> LaskFailure -> IO a
 failureExit = failureExitReporting (\_ _ _ _ -> pure ())
 
 -- | 'failureExit', also reporting the diagnostic, as text, to an
 -- observation of the run (spec 12.11).
-failureExitReporting :: (Severity -> Text -> Text -> Text -> IO ()) -> CommonOpts -> TraceId -> LaskFailure -> IO a
-failureExitReporting report opts traceId uncaught = do
+failureExitReporting :: (Severity -> Text -> Text -> Text -> IO ()) -> Runtime -> CommonOpts -> TraceId -> LaskFailure -> IO a
+failureExitReporting report rt opts traceId uncaught = do
   -- The message of a failed command is its stderr, so a secret it
   -- printed is in the failure as much as in the relayed lines (12.8).
-  lf <- maskFailure uncaught
+  lf <- maskFailure (runtimeSecrets rt) uncaught
   let codeLabel = maybe "E-RUNTIME" codeText (lfCode lf)
       -- Stage discriminates error-diagnostic lines in the JSON Lines
       -- stream (spec 12.2: code + stage).
@@ -808,15 +811,16 @@ cmdCmd cmdOpts
                 TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
                 exitWith (ExitFailure 1)
             trace@(traceId, _) <- resolveTrace opts
+            rt <- newRuntime
             images <- lockedImages core
             img <- commandImage core envCore
             case img of
               Just (key, _)
                 | Just False <- Map.lookup name . liCommands =<< Map.lookup key images ->
-                    failureExit opts traceId (ioFailure EIoCommandMissing (missingMessage [(name, key)]))
+                    failureExit rt opts traceId (ioFailure EIoCommandMissing (missingMessage [(name, key)]))
               _ -> pure ()
             secrets <- newSecretResolver
-            envValue <- evalCommandEnv (readEnvVar secrets) core envCore >>= either (failureExit opts traceId) pure
+            envValue <- evalCommandEnv rt (readEnvVar (runtimeSecrets rt) secrets) core envCore >>= either (failureExit rt opts traceId) pure
             writeErr <- newLineWriter stderr
             withObservation (cmdObs cmdOpts) opts trace writeErr "cmd" (SubjectCommand name) (cpEntry core) $ \ob -> do
               let sink =
@@ -827,13 +831,13 @@ cmdCmd cmdOpts
               -- What the word runs is held to the module constraint at
               -- run time as well (spec 10.11).
               let guard = guardWith (boundsOf cons (declaring, "")) (Just ("command \"" <> name <> "\"")) noGuard
-              r <- runDeclaredCommand backend pins (cpBaseDir core) sink (optLogJson opts) guard envValue name (cmdArgs cmdOpts)
+              r <- runDeclaredCommand rt backend pins (cpBaseDir core) sink (optLogJson opts) guard envValue name (cmdArgs cmdOpts)
                 `catch` \(WithinMissed lf) -> pure (Left lf)
               case r of
                 -- Failures before the program starts keep the existing
                 -- classification (spec 11.8); the program's own exit code
                 -- passes through verbatim.
-                Left failure -> failureExitReporting (obDiagnostic ob) opts traceId failure
+                Left failure -> failureExitReporting (obDiagnostic ob) rt opts traceId failure
                 Right 0 -> exitSuccess
                 Right code -> exitWith (ExitFailure code)
 
@@ -912,7 +916,8 @@ commandRows core table = do
   mapM (row backend pins) (Map.toList table)
   where
     row backend pins (name, envCore) = do
-      r <- evalCommandEnv readEnvVarUnresolved core envCore
+      rt <- newRuntime
+      r <- evalCommandEnv rt readEnvVarUnresolved core envCore
       case r >>= resolveEnv of
         Left lf -> pure (name, "?", "<" <> failureMessage lf <> ">", False)
         Right resolved -> do

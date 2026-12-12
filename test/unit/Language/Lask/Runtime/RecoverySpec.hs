@@ -28,6 +28,7 @@ import Language.Lask.ErrorCode
 import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue)
@@ -98,7 +99,8 @@ runF src = do
     Right (prog, scopes) -> case elaborateProgram prog scopes of
       Left ds -> pure (Left (Nothing, "static: " <> T.pack (show (map diagCode ds))))
       Right cp -> do
-        ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ _ env k -> k env) sink noAsyncTracker (\_ -> pure Nothing) noGuard)
+        rt <- newRuntime
+        ctx <- mkRtCtx rt cp "" (RtHooks runner noFiles (\_ _ env k -> k env) sink noAsyncTracker (\_ -> pure Nothing) noGuard)
         res <- try $ do
           v <- topValue ctx ("main.lask", "f")
           case v of

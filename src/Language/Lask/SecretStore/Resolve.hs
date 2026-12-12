@@ -29,7 +29,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.ErrorCode (ErrorCode (..))
-import Language.Lask.Runtime.Secrets (registerSecret)
+import Language.Lask.Runtime.Secrets (SecretRegistry, registerSecret)
 import Language.Lask.SecretStore.Aws (awsSmProvider, awsSsmProvider)
 import Language.Lask.SecretStore.Keychain (keychainProvider)
 import Language.Lask.SecretStore.OnePassword (opProvider)
@@ -87,10 +87,11 @@ newSecretResolverWith env = SecretResolver env <$> newMVar Map.empty <*> newMVar
 
 -- | A variable as @get_env@, @find_env@ and @get_env_or@ read it: an
 -- ordinary value as it is, a reference resolved, and registered for
--- masking (spec 12.8). A reference that cannot be resolved is an
--- external I/O error naming the variable, never a value.
-readEnvVar :: SecretResolver -> Text -> IO (Maybe Text)
-readEnvVar sr name = case Map.lookup (T.unpack name) (srEnv sr) of
+-- masking (spec 12.8) in the given registry, the run's. A reference
+-- that cannot be resolved is an external I/O error naming the
+-- variable, never a value.
+readEnvVar :: SecretRegistry -> SecretResolver -> Text -> IO (Maybe Text)
+readEnvVar reg sr name = case Map.lookup (T.unpack name) (srEnv sr) of
   Nothing -> pure Nothing
   Just raw -> case detectRef (T.pack raw) of
     Nothing -> pure (Just (T.pack raw))
@@ -100,7 +101,7 @@ readEnvVar sr name = case Map.lookup (T.unpack name) (srEnv sr) of
       case r of
         Left e -> failWith e
         Right v -> do
-          registerSecret v
+          registerSecret reg v
           pure (Just v)
   where
     failWith (SecretError code msg) =

@@ -17,6 +17,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.SecretStore.Aws
+import Language.Lask.Runtime.Secrets (newSecretRegistry)
 import Language.Lask.SecretStore.Resolve (newSecretResolverWith, readEnvVar)
 import Language.Lask.SecretStore.Types
 import Network.HTTP.Types (mkStatus)
@@ -272,7 +273,8 @@ spec = do
         sr <-
           newSecretResolverWith . Map.fromList $
             [("LASK_SECRETS", "aws-sm"), ("U", "{aws-sm://prod/db#user}"), ("P", "{aws-sm://prod/db#password}"), ("W", "{aws-sm://prod/db}")] <> keysAt addr
-        mapM (readEnvVar sr) ["U", "P", "W"] `shouldReturn` [Just "app", Just "pw", Just "{\"user\":\"app\",\"password\":\"pw\"}"]
+        reg <- newSecretRegistry
+        mapM (readEnvVar reg sr) ["U", "P", "W"] `shouldReturn` [Just "app", Just "pw", Just "{\"user\":\"app\",\"password\":\"pw\"}"]
         ss <- readIORef seen
         length (filter ((== "secretsmanager.GetSecretValue") . seenAction) ss) `shouldBe` 1
   where
