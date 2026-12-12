@@ -2877,14 +2877,63 @@ Field     = ref_char { ref_char } .
 - A response is awaited for at most ten seconds.
 - A request carries the token, so it follows at most one redirect: the `307` or `308` with which a standby node names the active one, as the Vault CLI follows it. Any other redirect, a second one, or one from `https` to `http` is not followed and is `E-IO-SECRET-UNREACHABLE`.
 
+The `aws-sm` and `aws-ssm` schemes (AWS Secrets Manager and AWS Systems Manager Parameter Store):
+
+```ebnf
+AwsSmBody  = SecretId [ "?version-stage=" Param | "?version-id=" Param ] [ "#" Field ] .
+AwsSsmBody = Name [ "?version=" Version | "?label=" Param ] [ "#" Field ] .
+SecretId   = id_char { id_char } .
+Name       = id_char { id_char } .
+Param      = param_char { param_char } .
+```
+
+- `id_char` is any character other than `?` and `#`, and `param_char` any other than `&` and `#`. A body takes at most one parameter. A body outside this form is `E-IO-SECRET-REF`.
+- A `SecretId` is a secret's name or ARN, and a `Name` a parameter's name as `aws ssm get-parameter` takes it: `{aws-sm://prod/db#password}`, `{aws-ssm:///prod/db/password}`. A secret named by ARN is read in the ARN's region.
+- `version-stage` or `version-id` selects a version of a secret, `AWSCURRENT` when neither is given; `version` or `label` selects a version of a parameter, the latest when neither is given. A parameter is read decrypted.
+- Without a field, the reference names the whole value. With one, the value must be a JSON object, and the field names one of its keys; a key whose value is not a string is given as JSON, and a `null` one is absent. A binary secret is given as its base64 encoding, as the API gives it, and has no fields.
+- Requests are made over HTTPS to the regional endpoint and signed with Signature Version 4. `AWS_ENDPOINT_URL_SECRETS_MANAGER`, `AWS_ENDPOINT_URL_SSM`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL` name other endpoints, as they do for the AWS SDKs.
+- Configuration comes from AWS's own variables and shared files, so that an environment prepared for the AWS CLI serves unchanged. The region is `AWS_REGION`, `AWS_DEFAULT_REGION` or the profile's `region`; there is no default. The profile is `AWS_PROFILE`, else `default`, read from `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` (`~/.aws/config`, `~/.aws/credentials`).
+- Credentials are taken from the first of these that is configured, the order of the AWS SDKs: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN`); `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, exchanged at STS; the profile's keys, or its `credential_process`, which is run; for a profile that signs in otherwise (SSO, an assumed role), `aws configure export-credentials`, which requires the AWS CLI; the container credentials endpoint (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or `_FULL_URI`); the instance metadata service, unless `AWS_EC2_METADATA_DISABLED` is `true`. Half of a pair, a profile that is named and absent, or no source at all is `E-IO-SECRET-PROVIDER`; a source that yields no credentials is `E-IO-SECRET-AUTH`.
+- A run obtains credentials once per scheme and asks STS `GetCallerIdentity` who they belong to, which any credentials may ask; credentials STS rejects are `E-IO-SECRET-AUTH`.
+- A response is awaited for at most ten seconds, from the instance metadata service and the container endpoint two; a command (`credential_process`, the AWS CLI) for at most sixty.
+
+The `op` scheme (1Password):
+
+```ebnf
+OpBody = Vault "/" Item "/" [ Section "/" ] Field [ "?" Query ] .
+```
+
+- The body is 1Password's own secret reference, read as the 1Password CLI reads it: `{op://Private/GitHub/token}` is the value of `op read op://Private/GitHub/token`. `Vault`, `Item`, `Section` and `Field` are non-empty and hold no `/`; what else they may hold, and the `Query` (such as `?attribute=otp`), are 1Password's. A body without three or four parts is `E-IO-SECRET-REF`.
+- The store is reached through the 1Password CLI, `op`, which must be on `PATH`; it is given the run's process environment and signs in as it would on its own: with `OP_SERVICE_ACCOUNT_TOKEN`, through a Connect server with `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` (half of that pair is `E-IO-SECRET-PROVIDER`), or through the 1Password app.
+- Each reference is one read and names the whole value; there are no fields beyond 1Password's own.
+- What `op` reports when it fails decides the code: a vault, item or field that does not exist is `E-IO-SECRET-NOT-FOUND`, a session that is not signed in or a token that is refused `E-IO-SECRET-AUTH`, and anything else `E-IO-SECRET-UNREACHABLE`.
+- A command is awaited for at most sixty seconds, which leaves time to approve a request in the 1Password app.
+
+The `keychain` scheme (the current user's keychain: on macOS the Keychain, elsewhere the Secret Service, as GNOME Keyring and KWallet serve it):
+
+```ebnf
+KeychainBody = Service [ "?account=" Account ] .
+```
+
+- `Service` is one or more characters other than `?`, and `Account` one or more other than `&`. A body outside this form is `E-IO-SECRET-REF`.
+- The reference names a generic password by its service and, when given, its account. On macOS it is read with `security find-generic-password -s Service [-a Account] -w`; elsewhere with `secret-tool lookup service Service [account Account]`, which reads the item stored with those attributes (`secret-tool store --label=... service Service account Account`). The tool must be on `PATH`.
+- An item holds one value, which the reference names whole; there are no fields.
+- No item is `E-IO-SECRET-NOT-FOUND`. On macOS a keychain that refuses (locked, or access denied) is `E-IO-SECRET-AUTH`; a Secret Service that cannot be reached is `E-IO-SECRET-UNREACHABLE`.
+- A command is awaited for at most sixty seconds, which leaves time to unlock the keychain or allow the access.
+
+Every scheme:
+
+- A store reached through a command-line tool runs it with standard input closed and its output captured: nothing it prints reaches the terminal, and a value is never shown.
+- A reference without a field names the whole value; a field asked of a value that is not a JSON object, or that the object does not have, is `E-IO-SECRET-NOT-FOUND`.
+
 Errors (14.6), all catchable and exiting with code `3` when uncaught (14.8):
 
 | Code | Condition |
 | --- | --- |
-| `E-IO-SECRET-PROVIDER` | The scheme is unknown or not enabled in `LASK_SECRETS`, or the store is not configured. |
+| `E-IO-SECRET-PROVIDER` | The scheme is unknown or not enabled in `LASK_SECRETS`, or the store is not configured (for a store reached through a tool: the tool is not on `PATH`). |
 | `E-IO-SECRET-REF` | The reference is malformed. |
-| `E-IO-SECRET-UNREACHABLE` | The store cannot be reached or does not answer, or cannot serve reads (for Vault: sealed or uninitialized). |
-| `E-IO-SECRET-AUTH` | Login fails, or the credentials do not allow reading the path. |
+| `E-IO-SECRET-UNREACHABLE` | The store cannot be reached or does not answer, or cannot serve reads (for Vault: sealed or uninitialized), or its tool does not finish. |
+| `E-IO-SECRET-AUTH` | No credentials are obtained, login fails, or the credentials do not allow reading the path. |
 | `E-IO-SECRET-NOT-FOUND` | The path, the version or the field does not exist. |
 
 ## 10. Execution Environments
@@ -4353,12 +4402,24 @@ Scope:
 
 `check` goes through each store in stages and stops a store at its first failed stage; the references to a store that stopped are reported as skipped:
 
-| Stage | What is established | Vault |
-| --- | --- | --- |
-| `config` | The scheme is enabled in `LASK_SECRETS` and the store is configured (9.8). | `VAULT_ADDR`, credentials |
-| `reachable` | The store answers and can serve reads. Reported as skipped for a store that has no such notion. | `sys/health` |
-| `auth` | The credentials log in. The report names the method, the lifetime and the policies of the session. | token lookup, AppRole login |
-| each reference | The credentials may read the path and, where the store keeps versions, the version exists. The value is not read. | `sys/capabilities-self`, the key/value metadata |
+| Stage | What is established |
+| --- | --- |
+| `config` | The scheme is enabled in `LASK_SECRETS` and the store is configured (9.8). |
+| `reachable` | The store answers and can serve reads. Reported as skipped for a store that has no such notion. |
+| `auth` | The credentials log in. The report names the method and, where the store has them, the identity, the lifetime and the policies of the session. |
+| each reference | As far as the store can tell without reading the value: the credentials may read the path, it exists and, where the store keeps versions, the version exists. The value is not read, and the report says what was not established. |
+
+What each store is asked at each stage:
+
+| Scheme | `config` | `reachable` | `auth` | each reference |
+| --- | --- | --- | --- | --- |
+| `vault` | `VAULT_ADDR`, credentials | `sys/health` | token lookup, AppRole login | `sys/capabilities-self`, the key/value metadata |
+| `aws-sm` | region, credential source | skipped | credentials obtained, STS `GetCallerIdentity` | `DescribeSecret`: the secret and its version stage or id exist; the read permission is not established |
+| `aws-ssm` | region, credential source | skipped | credentials obtained, STS `GetCallerIdentity` | `DescribeParameters`: the parameter exists and has the version; a label and the read permission are not established |
+| `op` | `op` on `PATH`, the Connect pair | skipped | `op whoami`, except through Connect; through the app, a session the app has not opened yet is not a failure | `op item list`: the vault has the item; the field is not established |
+| `keychain` | the tool on `PATH` | skipped | none: the user's own keychains | macOS: the item, without its data; the Secret Service: not established, since an item cannot be looked up there without reading it |
+
+For a store whose description is withheld from the credentials (AWS without `DescribeSecret` or `DescribeParameters`), a reference is reported `ok` with existence not established.
 
 - The stores checked are those enabled in `LASK_SECRETS` and those the references in scope name, so that a store can be checked before any variable refers to it.
 - A reference is not read by default, because reading can have effects: a store that issues a credential on every read issues one. `--read` also reads each reference and checks that its field exists; a credential issued by that read under a lease is revoked at once.

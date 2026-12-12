@@ -106,6 +106,10 @@ library
       Language.Lask.Runtime.Secrets
       Language.Lask.Runtime.Shutdown
       Language.Lask.Runtime.Value
+      Language.Lask.SecretStore.Aws
+      Language.Lask.SecretStore.Common
+      Language.Lask.SecretStore.Keychain
+      Language.Lask.SecretStore.OnePassword
       Language.Lask.SecretStore.Resolve
       Language.Lask.SecretStore.Types
       Language.Lask.SecretStore.Vault
@@ -459,6 +463,8 @@ test-suite lask-unit
       Language.Lask.Runtime.ProcessStopSpec
       Language.Lask.Runtime.RecoverySpec
       Language.Lask.Runtime.SecretsSpec
+      Language.Lask.SecretStore.AwsSpec
+      Language.Lask.SecretStore.CliStoresSpec
       Language.Lask.SecretStore.ResolveSpec
       Language.Lask.SecretStore.VaultSpec
       Language.Lask.SoundnessSpec
