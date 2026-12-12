@@ -21,6 +21,23 @@ spec = do
       test (re "^a") "aabbcc" `shouldBe` True
       test (re "^b") "aabbcc" `shouldBe` False
 
+  describe "regex_full_test (spec 15.3)" $ do
+    it "matches only the whole subject" $ do
+      fullTest (re "[a-z]+") "abc" `shouldBe` True
+      fullTest (re "[a-z]+") "abc1" `shouldBe` False
+      fullTest (re "[a-z]+") "1abc" `shouldBe` False
+      fullTest (re "b") "abc" `shouldBe` False
+    it "does not take one line for the whole" $ do
+      fullTest (re "^[0-9]+$") "12\nx" `shouldBe` False
+      fullTest (re "^[0-9]+$") "x\n12" `shouldBe` False
+      fullTest (re ".*") "a\nb" `shouldBe` False
+    it "tries every alternative, not the first that matches" $ do
+      fullTest (re "a|ab") "ab" `shouldBe` True
+      fullTest (re "^alpha|beta|rc-[0-9]+$") "rc-12" `shouldBe` True
+    it "matches the empty subject with a pattern that matches empty" $ do
+      fullTest (re "a*") "" `shouldBe` True
+      fullTest (re "a+") "" `shouldBe` False
+
   describe "regex_match" $ do
     it "returns the whole match followed by each group" $
       matchGroups (re "v([0-9]+)\\.([0-9]+)") "release v1.22.4"

@@ -1,12 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The patterns of @regex_test@ (spec 15.3) as regular expressions of
--- SMT-LIB, so that the prover knows which strings a pattern matches
--- (spec 4.7). A pattern is read as the engine reads it
--- ("Language.Lask.Builtins.Regex"): POSIX ERE, after the @\\d@ @\\w@
--- @\\s@ escapes are rewritten, matched anywhere in the string, with
--- @^@ and @$@ also matching at the start and the end of a line, and
--- with @.@ and a negated bracket expression not matching a newline.
+-- | The patterns of @regex_test@ and @regex_full_test@ (spec 15.3) as
+-- regular expressions of SMT-LIB, so that the prover knows which
+-- strings a pattern matches (spec 4.7). A pattern is read as the
+-- engine reads it ("Language.Lask.Builtins.Regex"): POSIX ERE, after
+-- the @\\d@ @\\w@ @\\s@ escapes are rewritten, with @^@ and @$@ also
+-- matching at the start and the end of a line, and with @.@ and a
+-- negated bracket expression not matching a newline.
 --
 -- What is not read here exactly is not read at all: a pattern with an
 -- anchor inside it, a named class other than @[:digit:]@ and
@@ -15,6 +15,7 @@
 -- string.
 module Language.Lask.Prover.Regex
   ( searchRegex,
+    wholeRegex,
   )
 where
 
@@ -35,10 +36,32 @@ import Language.Lask.Prover.Smt (strLit)
 -- >>> searchRegex "[[:alpha:]]"
 -- Nothing
 searchRegex :: Text -> Maybe Text
-searchRegex pat = do
+searchRegex pat = union . map search <$> anchored pat
+  where
+    search (start, r, end) = concatRe [if start then lineStart else "re.all", r, if end then lineEnd else "re.all"]
+    lineStart = "(re.union (str.to_re \"\") (re.++ re.all " <> newline <> "))"
+    lineEnd = "(re.union (str.to_re \"\") (re.++ " <> newline <> " re.all))"
+
+-- | The language of the strings a pattern matches the whole of. There
+-- a @^@ that begins an alternative is at the start of the string and a
+-- @$@ that ends one at its end, so both always match.
+--
+-- >>> wholeRegex "^[a-z]+$"
+-- Just "(re.+ (re.range \"a\" \"z\"))"
+-- >>> wholeRegex "ab|^c"
+-- Just "(re.union (re.++ (str.to_re \"a\") (str.to_re \"b\")) (str.to_re \"c\"))"
+-- >>> wholeRegex "a^b"
+-- Nothing
+wholeRegex :: Text -> Maybe Text
+wholeRegex pat = union . map (\(_, r, _) -> r) <$> anchored pat
+
+-- | The top-level alternatives of a pattern, each as whether a @^@
+-- begins it, its body, and whether a @$@ ends it.
+anchored :: Text -> Maybe [(Bool, Text, Bool)]
+anchored pat = do
   ere <- either (const Nothing) Just (translate pat)
   branches <- topLevel (T.unpack ere)
-  union <$> mapM branch branches
+  mapM branch branches
   where
     branch cs = do
       let (start, cs') = case cs of
@@ -48,9 +71,7 @@ searchRegex pat = do
             '$' : rest | not (escaped (reverse rest)) -> (True, reverse rest)
             _ -> (False, cs')
       r <- whole body
-      pure (concatRe [if start then lineStart else "re.all", r, if end then lineEnd else "re.all"])
-    lineStart = "(re.union (str.to_re \"\") (re.++ re.all " <> newline <> "))"
-    lineEnd = "(re.union (str.to_re \"\") (re.++ " <> newline <> " re.all))"
+      pure (start, r, end)
     -- A trailing dollar is escaped when an odd number of backslashes
     -- comes before it.
     escaped rest = odd (length (takeWhile (== '\\') (reverse rest)))

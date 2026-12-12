@@ -114,6 +114,7 @@ builtinSchemes =
       ("to_string", bounded "T" (BoundNamed BStringifiable) ["T"] [tv "T"] TyString),
       ("to_number", mono [TyString] TyNumber),
       ("regex_test", mono [TyString, TyString] TyBool),
+      ("regex_full_test", mono [TyString, TyString] TyBool),
       ("regex_match", mono [TyString, TyString] (TyArray TyString)),
       ("regex_replace", mono [TyString, TyString, TyString] TyString),
       -- 15.4 array/map/record

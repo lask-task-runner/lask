@@ -223,6 +223,13 @@ examples =
     is "regex_test" "regex_test(\"a1\", \"[[:digit:]]\")" "true",
     is "regex_test" "regex_test(\"abc\", \"^b\")" "false",
     fails "regex_test" "regex_test(\"a\", \"(\")" ERuntimeRegex,
+    is "regex_test" "regex_test(\"1\\nx\", \"^[0-9]+$\")" "true",
+    is "regex_full_test" "regex_full_test(\"v1.2\", 'v\\d+\\.\\d+')" "true",
+    is "regex_full_test" "regex_full_test(\"v1.2-x\", 'v\\d+\\.\\d+')" "false",
+    is "regex_full_test" "regex_full_test(\"1\\nx\", \"^[0-9]+$\")" "false",
+    is "regex_full_test" "regex_full_test(\"ab\", \"a|ab\")" "true",
+    is "regex_full_test" "regex_full_test(\"\", \"a*\")" "true",
+    fails "regex_full_test" "regex_full_test(\"a\", \"(\")" ERuntimeRegex,
     -- leftmost-longest, not leftmost-first (15.3)
     is "regex_match" "regex_match(\"ab\", \"a|ab\")" "[\"ab\"]",
     is "regex_match" "regex_match(\"x\", \"(a)?x\")" "[\"x\",\"\"]",

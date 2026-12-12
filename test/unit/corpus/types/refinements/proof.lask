@@ -156,3 +156,17 @@ flushed(): Number where it == 0 = 0.00000000000000000000000000000000000000000000
 // the range bounds n, which Z3 finds of whole numbers alone.
 type Unbounded = Number where is_integer(it)
 unbounded_square_mod4(n: Unbounded): Number where mod(it, 4) == 0 || mod(it, 4) == 1 = n * n
+// Strings joined from parts matching patterns match the pattern of
+// the whole: one line, said by a pattern of the whole string or by a
+// pattern of a line beside the absence of a newline.
+type Tag = String where regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")
+type Suffix = String where regex_full_test(it, "alpha|beta|rc-[0-9]+")
+full_version(a: Tag, b: Suffix): String where regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+-(rc-[0-9]+|alpha|beta)") = "#{a}-#{b}"
+type LineTag = String where !contains(it, "\n") && regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type LineSuffix = String where !contains(it, "\n") && regex_test(it, "^(alpha|beta|rc-[0-9]+)$")
+line_version(a: LineTag, b: LineSuffix): String where regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+-(rc-[0-9]+|alpha|beta)$") = "#{a}-#{b}"
+type Arg = String where regex_full_test(it, "[A-Za-z0-9._/-]+")
+type Word = String where regex_full_test(it, "[a-z]+")
+archive(name: Word, n: Number where floor(it) == it && it >= 0): Arg = "#{name}-#{n}.tar.gz"
+// Not proven: a line of a string is not the whole of it.
+line_whole(d: Digits): String where regex_full_test(it, "[0-9]+") = d // expect: E-TYPE-REFINEMENT-UNPROVEN
