@@ -1,0 +1,4 @@
+// has_env reads a variable of the process, as get_env does, which an
+// expression that can only compute does not (spec 10.11): what it picks
+// is not known before the run, whatever the process checking it has set.
+f() within { outbound: false } = $[#alpine:3.22.2{ network: has_env("PATH") ? "none" : "host" }] true  // expect: E-TYPE-WITHIN-UNPROVEN

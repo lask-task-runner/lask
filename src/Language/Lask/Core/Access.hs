@@ -873,7 +873,7 @@ computesOnly core = go Set.empty . pure
         | (p, n) `Set.member` seen -> go seen rest
         | Just cd <- Map.lookup (p, n) (cpDecls core) -> go (Set.insert (p, n) seen) (cdCore cd : rest)
       _ -> go seen (coreChildren e <> rest)
-    forbidden = effectfulBuiltinNames <> Set.fromList ["get_env", "find_env", "get_env_or"]
+    forbidden = effectfulBuiltinNames <> Set.fromList ["get_env", "find_env", "get_env_or", "has_env"]
 
 coreDescendants :: Core -> [Core]
 coreDescendants e = let cs = coreChildren e in cs <> concatMap coreDescendants cs
