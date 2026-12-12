@@ -387,7 +387,7 @@ staticOf v = case v of
   VNull -> Just SNull
   VNumber n -> Just (SNum (T.pack (formatScientific Generic Nothing n)))
   VArray xs -> SArr <$> mapM staticOf (V.toList xs)
-  VMap m -> SMap <$> mapM (traverse staticOf) (Map.toAscList m)
+  VMap m -> SMap <$> (mapM (traverse staticOf) . Map.toAscList =<< stringKeyed m)
   VRecord m -> SRec <$> mapM (traverse staticOf) (Map.toAscList m)
   _ -> Nothing
 

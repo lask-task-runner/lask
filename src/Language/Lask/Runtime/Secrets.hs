@@ -44,7 +44,7 @@ import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Builtins.Shell (ShellQuoting (..), shellEscape)
-import Language.Lask.Runtime.Value (EnvValue (..), LaskFailure (..), Value (..))
+import Language.Lask.Runtime.Value (EnvValue (..), LaskFailure (..), MapKey (..), Value (..))
 
 -- | The fixed replacement text for a masked secret.
 mask :: Text
@@ -154,7 +154,10 @@ maskValue reg = go
       VRecord m -> VRecord <$> traverse go m
       VEnv (EnvValue kind params) -> VEnv . EnvValue kind <$> traverse go params
       _ -> pure v
-    entry (k, x) = (,) <$> maskSecrets reg k <*> go x
+    entry (k, x) = (,) <$> key k <*> go x
+    key k = case k of
+      KStr t -> KStr <$> maskSecrets reg t
+      KNum _ -> pure k
 
 -- | A failure as an error diagnostic reports it (spec 12.8, 14.3): its
 -- error value and stack frames masked. Only for the copy written out;

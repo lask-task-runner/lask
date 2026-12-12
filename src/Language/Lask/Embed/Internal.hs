@@ -306,7 +306,7 @@ at :: E v ('TArray t) -> E v 'TNumber -> E v t
 at (E xs) (E i) = node2 NoSpan (CIndex IdxArray) xs i
 
 -- | @m[k]@: fails at run time when the key is missing (spec 6.8).
-atKey :: E v ('TMap t) -> E v 'TString -> E v t
+atKey :: E v ('TMap k t) -> E v k -> E v t
 atKey (E m) (E k) = node2 NoSpan (CIndex IdxMap) m k
 
 -- | @==@ and @!=@ (spec 6.2): both operands comparable, and one
@@ -338,8 +338,8 @@ cast (E x) = dataTy @t `seq` concrete @t `seq` node1 NoSpan (\c -> CCast c (tyOf
 list :: forall t v. (DataTy t) => [E v t] -> E v ('TArray t)
 list es = dataTy @t `seq` E (TNode NoSpan CArray (map unE es))
 
--- | A map literal, @{\"k\": v}@ at @Map<T>@ (spec 4.3).
-mapOf :: forall t v. (DataTy t) => [(Text, E v t)] -> E v ('TMap t)
+-- | A map literal, @{\"k\": v}@ at @Map<String, T>@ (spec 4.3).
+mapOf :: forall t v. (DataTy t) => [(Text, E v t)] -> E v ('TMap 'TString t)
 mapOf kvs = dataTy @t `seq` E (TNode NoSpan (CMapLit . zip (map fst kvs)) (map (unE . snd) kvs))
 
 -- | One field of a record literal: @fld \@\"name\" e@.
@@ -459,7 +459,7 @@ isEmpty :: E v ('TArray t) -> E v 'TBool
 isEmpty (E xs) = builtin NoSpan "is_empty" [xs]
 
 -- | @get_or(m, key, fallback)@: the value at a key, or the fallback.
-getOr :: E v ('TMap t) -> E v 'TString -> E v t -> E v t
+getOr :: E v ('TMap k t) -> E v k -> E v t -> E v t
 getOr (E m) (E k) (E d) = builtin NoSpan "get_or" [m, k, d]
 
 -- | @get_env_or(name, default)@. A literal name is what @lask secrets@

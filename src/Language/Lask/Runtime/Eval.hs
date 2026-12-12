@@ -24,7 +24,7 @@ import Data.Char (isLower, isUpper, toLower)
 import Data.Time.Clock (getCurrentTime)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Scientific (toBoundedInteger)
@@ -198,7 +198,7 @@ evalNode ctx scope (Core sp f) = case f of
   CVar (BuiltinRef b) -> pure (VBuiltin b)
   CVar (InstRef _ n _) -> internal ("unspecialized reference to " <> n)
   CArray es -> VArray . V.fromList <$> mapM (evalCore ctx scope) es
-  CMapLit kvs -> VMap . Map.fromList <$> mapM evalKv kvs
+  CMapLit kvs -> stringMap . Map.fromList <$> mapM evalKv kvs
   CRecordLit kvs -> VRecord . Map.fromList <$> mapM evalKv kvs
   CLam lam -> pure (VClosure (Closure lam scope (rtOwner ctx)))
   CApp fn pos kw -> at $ do
@@ -226,9 +226,9 @@ evalNode ctx scope (Core sp f) = case f of
               _ ->
                 throwIO . runtimeFailure ERuntimeAccess $
                   "array index out of range: " <> formatNumber n <> " (length " <> T.pack (show len) <> ")"
-      (IdxMap, VMap m, VString k) -> case Map.lookup k m of
+      (IdxMap, VMap m, kv) | Just k <- valueKey kv -> case Map.lookup k m of
         Just v -> pure v
-        Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> k <> "'"))
+        Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> keyText k <> "'"))
       (IdxRecord, VRecord m, VString k) -> case Map.lookup k m of
         Just v -> pure v
         Nothing -> internal ("missing record field: " <> k)
@@ -473,10 +473,10 @@ violation ctx scope = go []
               VBool True -> Nothing
               _ -> Just (path, (name, p), v)
       (KArray e, VArray xs) -> firstOf [(path <> [T.pack ("[" <> show i <> "]")], e, x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
-      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- textKeyed m]
       (KMap e, VRecord m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
       (KRecord fs, VRecord m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
-      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup (KStr n) m]]
       (KUnion ms, _) -> do
         let candidates = [c | (t, c) <- ms, matchesType t v]
         rs <- mapM (maybe (pure Nothing) (\c -> go path c v)) candidates
@@ -599,10 +599,17 @@ castValueEither = go []
       (TyRunnable, VEnv _) -> pure v
       (TyArray t, VArray xs) ->
         VArray <$> V.imapM (\i x -> go (path <> [T.pack ("[" <> show i <> "]")]) t x) xs
-      (TyMap t, VMap m) -> VMap <$> Map.traverseWithKey (\k x -> go (path <> [k]) t x) m
-      (TyMap t, VRecord m) -> VMap <$> Map.traverseWithKey (\k x -> go (path <> [k]) t x) m
+      -- An object's keys are read as the key type (15.8): a string as
+      -- itself, and as a number only when it is a number's canonical
+      -- text.
+      (TyMap kt t, VMap m)
+        | Just ks <- traverse (castKey kt) (Map.keys m) ->
+            VMap . Map.fromList <$> sequence [(,) k' <$> go (path <> [keyText k]) t x | (k', (k, x)) <- zip ks (Map.toAscList m)]
+      (TyMap kt t, VRecord m)
+        | Just ks <- traverse (castKey kt . KStr) (Map.keys m) ->
+            VMap . Map.fromList <$> sequence [(,) k' <$> go (path <> [k]) t x | (k', (k, x)) <- zip ks (Map.toAscList m)]
       (TyRecord fields, VRecord m) -> castRecord path fields m
-      (TyRecord fields, VMap m) -> castRecord path fields m
+      (TyRecord fields, VMap m) | Just r <- stringKeyed m -> castRecord path fields r
       -- Members are tried in the canonical order of 4.2 and the first
       -- that matches decides, which matters only where two of them can
       -- accept one value, as Record and Map can.
@@ -639,10 +646,10 @@ matchesType ty v = case (ty, v) of
   (TyEnvironment, VEnv e) -> not (isRunnableOnly e)
   (TyRunnable, VEnv _) -> True
   (TyArray t, VArray xs) -> V.all (matchesType t) xs
-  (TyMap t, VMap m) -> all (matchesType t) (Map.elems m)
-  (TyMap t, VRecord m) -> all (matchesType t) (Map.elems m)
+  (TyMap kt t, VMap m) -> all (isJust . castKey kt) (Map.keys m) && all (matchesType t) (Map.elems m)
+  (TyMap kt t, VRecord m) -> all (isJust . castKey kt . KStr) (Map.keys m) && all (matchesType t) (Map.elems m)
   (TyRecord fields, VRecord m) -> recordMatches fields m
-  (TyRecord fields, VMap m) -> recordMatches fields m
+  (TyRecord fields, VMap m) | Just r <- stringKeyed m -> recordMatches fields r
   (TyUnion ts, _) -> any (`matchesType` v) ts
   _ -> False
   where
@@ -650,6 +657,16 @@ matchesType ty v = case (ty, v) of
       requiredNames fields `Set.isSubsetOf` Map.keysSet m
         && Map.keysSet m `Set.isSubsetOf` Map.keysSet fields
         && and (Map.elems (Map.intersectionWith (matchesType . fieldType) fields m))
+
+-- | A key read as a map's key type (spec 15.8): a string key as a
+-- string, or as a number when it is a number's canonical text; a
+-- number key as a number only.
+castKey :: Type -> MapKey -> Maybe MapKey
+castKey kt k = case (kt, k) of
+  (TyString, KStr _) -> Just k
+  (TyNumber, KNum _) -> Just k
+  (TyNumber, KStr t) -> KNum <$> numberKey t
+  _ -> Nothing
 
 internal :: Text -> IO a
 internal msg =

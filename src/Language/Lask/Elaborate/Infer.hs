@@ -81,7 +81,7 @@ zonkWith vs = go (0 :: Int)
           TyVar v
             | Just iv <- Map.lookup v vs, Just sh <- ivShape iv -> go (d + 1) sh
           TyArray e -> TyArray (go d e)
-          TyMap e -> TyMap (go d e)
+          TyMap k e -> TyMap (go d k) (go d e)
           TyAsync e -> TyAsync (go d e)
           TyRecord fs -> TyRecord (Map.map (\f -> f {fieldType = go d (fieldType f)}) fs)
           TyFun ps r -> TyFun (map (go d) ps) (go d r)
@@ -178,7 +178,8 @@ constrain ctx sp a0 e0 = do
     structural a e = case (a, e) of
       (TyUnion ms, _) -> and <$> mapM (\m -> constrain ctx sp m e) ms
       (TyArray x, TyArray y) -> both x y
-      (TyMap x, TyMap y) -> both x y
+      -- A key type is the same on both sides (4.4).
+      (TyMap kx x, TyMap ky y) -> (&&) <$> both kx ky <*> both x y
       (TyAsync x, TyAsync y) -> both x y
       (TyRecord fa, TyRecord fe)
         | Map.keysSet fa == Map.keysSet fe,
@@ -193,7 +194,7 @@ constrain ctx sp a0 e0 = do
       _ -> pure False
     sameHead x y = case (x, y) of
       (TyArray _, TyArray _) -> True
-      (TyMap _, TyMap _) -> True
+      (TyMap _ _, TyMap _ _) -> True
       (TyAsync _, TyAsync _) -> True
       (TyRecord _, TyRecord _) -> True
       (TyFun _ _, TyFun _ _) -> True
@@ -318,7 +319,7 @@ unifyM ctx sp pat0 actual0 s0 = do
                     go p sh s
           | otherwise -> case (p, a) of
               (TyArray x, TyArray y) -> go x y s
-              (TyMap x, TyMap y) -> go x y s
+              (TyMap kx x, TyMap ky y) -> go kx ky s >>= go x y
               (TyAsync x, TyAsync y) -> go x y s
               (TyRecord fp, TyRecord fa)
                 | Map.keysSet fp == Map.keysSet fa ->
@@ -335,7 +336,7 @@ unifyM ctx sp pat0 actual0 s0 = do
     freshShape origin t = case t of
       TyVar _ -> newInferVar origin
       TyArray e -> TyArray <$> freshShape origin e
-      TyMap e -> TyMap <$> freshShape origin e
+      TyMap k e -> TyMap <$> freshShape origin k <*> freshShape origin e
       TyAsync e -> TyAsync <$> freshShape origin e
       TyRecord fs -> TyRecord <$> traverse (\f -> (\ft -> f {fieldType = ft}) <$> freshShape origin (fieldType f)) fs
       TyFun ps r -> TyFun <$> mapM (freshShape origin) ps <*> freshShape origin r

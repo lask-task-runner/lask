@@ -753,7 +753,7 @@ pSingleType = choice [pQualifiedNamed, pUnqualified]
         "Environment" -> pure (SType sp SEnvironment)
         "Runnable" -> pure (SType sp SRunnable)
         "Array" -> pGeneric1 sp SArray
-        "Map" -> pGeneric1 sp SMap
+        "Map" -> pMap sp
         "AsyncHandle" -> pGeneric1 sp SAsyncHandle
         "Record" -> do
           _ <- op OpLt
@@ -777,6 +777,19 @@ pSingleType = choice [pQualifiedNamed, pUnqualified]
         as <- sepBy1 pType (sym TComma)
         e <- closeAngle
         pure (as, Just e)
+
+    -- A map names its key type and its value type (spec 4.2). One
+    -- argument is the form maps had before keys were typed, and is
+    -- told so.
+    pMap sp = do
+      _ <- op OpLt
+      k <- pType
+      comma <- option False (True <$ sym TComma)
+      unless comma $
+        fail "Map takes a key type and a value type: write Map<String, T> for a map with string keys"
+      t <- pType
+      e <- closeAngle
+      pure (SType (sp <> e) (SMap k t))
 
     pGeneric1 sp f = do
       _ <- op OpLt

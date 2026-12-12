@@ -90,7 +90,7 @@ import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
 import Language.Lask.Runtime.Image (Recipe (..))
-import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure)
+import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure, stringKeyed, stringMap)
 import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Field (..), Type (..))
@@ -146,7 +146,7 @@ holdsEnv t = case t of
   TyRunnable -> True
   TyVar _ -> True
   TyArray e -> holdsEnv e
-  TyMap e -> holdsEnv e
+  TyMap _ e -> holdsEnv e
   TyAsync e -> holdsEnv e
   TyRecord fs -> any (holdsEnv . fieldType) (Map.elems fs)
   TyFun _ r -> holdsEnv r
@@ -907,7 +907,7 @@ toValue v = case v of
   SNull -> Just VNull
   SNum t -> VNumber <$> readMaybe (T.unpack t)
   SArr xs -> VArray . V.fromList <$> mapM toValue xs
-  SMap kvs -> VMap . Map.fromList <$> mapM (traverse toValue) kvs
+  SMap kvs -> stringMap . Map.fromList <$> mapM (traverse toValue) kvs
   SRec kvs -> VRecord . Map.fromList <$> mapM (traverse toValue) kvs
 
 fromValue :: Value -> Maybe SVal
@@ -917,7 +917,9 @@ fromValue v = case v of
   VNull -> Just SNull
   VNumber n -> Just (SNum (T.pack (formatScientific Generic Nothing n)))
   VArray xs -> SArr <$> mapM fromValue (V.toList xs)
-  VMap m -> SMap <$> mapM (traverse fromValue) (Map.toAscList m)
+  -- A static map is keyed by strings, as every map the access
+  -- analysis reads is (10.11).
+  VMap m -> SMap <$> (mapM (traverse fromValue) . Map.toAscList =<< stringKeyed m)
   VRecord m -> SRec <$> mapM (traverse fromValue) (Map.toAscList m)
   _ -> Nothing
 

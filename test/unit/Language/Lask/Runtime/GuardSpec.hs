@@ -165,7 +165,7 @@ toS v = case v of
   VString t -> SStr t
   VBool b -> SBool b
   VArray xs -> SArr (map toS (V.toList xs))
-  VMap m -> SMap [(k, toS x) | (k, x) <- Map.toAscList m]
+  VMap m -> SMap [(k, toS x) | (k, x) <- textKeyed m]
   _ -> SNull
 
 -- Generators --------------------------------------------------------------

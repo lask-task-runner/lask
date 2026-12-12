@@ -85,7 +85,7 @@ lookup(--needle: String = "web"): Record<index: Number, value: String> = do {
 // Maps have their own names for the same ideas, since nothing is
 // overloaded: `size(keys(m))` for the number of entries, `entries` to
 // traverse, `get_or` for a lookup with a fallback.
-settings: Map<String> = { "region": "eu-west-1", "stage": "prod" }
+settings: Map<String, String> = { "region": "eu-west-1", "stage": "prod" }
 
 // Everything a map is for.
 map_work(): Record<count: Number, listed: Array<String>, stage: String, extended: Array<String>> = do {

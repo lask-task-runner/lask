@@ -31,7 +31,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Language.Lask.Elaborate (StaticParams (..))
 import Language.Lask.Runtime.Eval (castValueEither, renderCastMismatch)
-import Language.Lask.Runtime.Value (Value (..))
+import Language.Lask.Runtime.Value (MapKey (..), Value (..), keyValue)
 import Language.Lask.Number (numberText)
 import Language.Lask.Serialize (valueFromJson)
 import Language.Lask.Types
@@ -260,7 +260,17 @@ instantiateForCli vs bounds ps
         [(n, at t) | (n, t) <- spKeywords ps]
         (spRequired ps)
   where
-    at = applySubst (Map.fromList [(v, widest v) | v <- vs])
+    at = textKeys . applySubst (Map.fromList [(v, widest v) | v <- vs])
+    -- A map keyed by a type parameter reads its keys from a JSON
+    -- object, whose keys are text (spec 11.2): String, where Any would
+    -- be no key type.
+    textKeys t = case t of
+      TyMap TyAny e -> TyMap TyString (textKeys e)
+      TyMap k e -> TyMap k (textKeys e)
+      TyArray e -> TyArray (textKeys e)
+      TyRecord fs -> TyRecord (Map.map (\f -> f {fieldType = textKeys (fieldType f)}) fs)
+      TyUnion (u : us) -> mkUnion (textKeys u) (map textKeys us)
+      _ -> t
     widest v = case Map.lookup v bounds of
       Just (BoundType b) -> b
       -- One that a parameter without an annotation gave rise to (4.3),
@@ -357,7 +367,7 @@ evidence :: Text -> Type -> Value -> [Type]
 evidence v pat val = case (pat, val) of
   (TyVar w, _) | w == v -> [valueType val]
   (TyArray p, VArray xs) -> concatMap (evidence v p) xs
-  (TyMap p, VMap m) -> concatMap (evidence v p) (Map.elems m)
+  (TyMap pk p, VMap m) -> concatMap (evidence v pk . keyValue) (Map.keys m) <> concatMap (evidence v p) (Map.elems m)
   (TyRecord fs, VRecord m) ->
     concat [evidence v (fieldType f) x | (k, f) <- Map.toList fs, Just x <- [Map.lookup k m]]
   _ -> []
@@ -371,10 +381,13 @@ valueType val = case val of
   VBool _ -> TyBool
   VNull -> TyNull
   VArray xs -> TyArray (common (map valueType (foldr (:) [] xs)))
-  VMap m -> TyMap (common (map valueType (Map.elems m)))
+  VMap m -> TyMap (if all isNumberKey (Map.keys m) && not (Map.null m) then TyNumber else TyString) (common (map valueType (Map.elems m)))
   VRecord m -> TyRecord (Map.map (requiredField . valueType) m)
   _ -> TyAny
   where
+    isNumberKey k = case k of
+      KNum _ -> True
+      KStr _ -> False
     common ts = case nub ts of
       [t] -> t
       _ -> TyAny

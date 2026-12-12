@@ -130,7 +130,7 @@ doubled_all(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x * 2)
 incremented(xs: PosList): PosList = for (x: xs) { x + 1 }
 positives(xs: Array<Number>): Array<Pos> = filter(xs, \(x) -> x > 0)
 sorted_pos(xs: Array<Pos>): Array<Pos> = sort_by(xs, \(x) -> x)
-pos_of(m: Map<Pos>, k: String): Pos = m[k]
+pos_of(m: Map<String, Pos>, k: String): Pos = m[k]
 // Not proven: an element less 1 may be 0.
 decremented(xs: Array<Pos>): Array<Pos> = map(xs, \(x) -> x - 1) // expect: E-TYPE-REFINEMENT-UNPROVEN
 // Not proven, not refuted: an empty array breaks no contract of its elements.

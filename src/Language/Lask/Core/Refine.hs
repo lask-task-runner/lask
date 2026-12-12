@@ -23,7 +23,7 @@ import Language.Lask.Core.Access (staticFailure, staticValue)
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
-import Language.Lask.Runtime.Value (LaskFailure (..), Value (..))
+import Language.Lask.Runtime.Value (LaskFailure (..), Value (..), stringKeyed)
 import Language.Lask.Span (Span (NoSpan))
 import Language.Lask.Types (Refinement (..))
 import Language.Lask.Utils (snakeToKebab)
@@ -150,6 +150,8 @@ valueCore v = Core NoSpan <$> case v of
   VNumber n -> Just (CNumber n)
   VString s -> Just (CStrLit s)
   VArray xs -> CArray <$> mapM valueCore (V.toList xs)
-  VMap m -> CMapLit <$> mapM (traverse valueCore) (Map.toAscList m)
+  -- A map literal is keyed by strings (4.3); a number-keyed map has
+  -- no literal.
+  VMap m -> CMapLit <$> (mapM (traverse valueCore) . Map.toAscList =<< stringKeyed m)
   VRecord m -> CRecordLit <$> mapM (traverse valueCore) (Map.toAscList m)
   _ -> Nothing

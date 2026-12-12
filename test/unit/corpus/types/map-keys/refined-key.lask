@@ -1,0 +1,3 @@
+// A key type is not refined (4.4, 4.7).
+type Port = Number where it >= 1
+m: Map<Port, String> = {} // expect: E-TYPE-ILLFORMED

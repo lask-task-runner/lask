@@ -13,7 +13,7 @@ command { "node", "npm", "npx" } on node
 // Playwright image, so the native packages npm installs (Next's SWC
 // compiler) load in both.
 node_image = #node:24.22.1-bookworm-slim
-quiet: Map<String> = { "NEXT_TELEMETRY_DISABLED": "1" }
+quiet: Map<String, String> = { "NEXT_TELEMETRY_DISABLED": "1" }
 
 node = tools.node.env(image = node_image, extra_env = quiet)
 

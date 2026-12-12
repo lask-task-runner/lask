@@ -22,7 +22,7 @@ python = tools.python.env(image = #python:3.12.14-alpine3.24)
 node = tools.node.env(image = #node:24.22.1-alpine3.24)
 // The AWS CLI, with any other variable a task gives it: a credential is
 // given as a variable rather than written into the command.
-aws_with(extra: Map<String>) = tools.aws.env(
+aws_with(extra: Map<String, String>) = tools.aws.env(
   image = #amazon/aws-cli:2.36.41,
   access_key_id = aws_access_key_id,
   secret_access_key = aws_secret_access_key,
@@ -38,7 +38,7 @@ terraform = tools.terraform.env(
     "TF_VAR_aws_region": aws_region
   }
 )
-playwright(extra: Map<String>) = tools.playwright.env(image = #mcr.microsoft.com/playwright:v1.62.1-jammy, extra_env = extra)
+playwright(extra: Map<String, String>) = tools.playwright.env(image = #mcr.microsoft.com/playwright:v1.62.1-jammy, extra_env = extra)
 
 internal as_string(v: Any): String = cast(v)
 
@@ -137,13 +137,13 @@ tf_output(): InfraOutputs = do {
   }
 }
 
-internal terraform_outputs(): Map<Any> = do {
+internal terraform_outputs(): Map<String, Any> = do {
   raw = $ terraform -chdir=infra output -json -no-color
   cast(from_json(raw))
 }
 
-internal output_field(os: Map<Any>, name: String): String = do {
-  entry: Map<Any> = cast(get(os, name))
+internal output_field(os: Map<String, Any>, name: String): String = do {
+  entry: Map<String, Any> = cast(get(os, name))
   as_string(get(entry, "value"))
 }
 

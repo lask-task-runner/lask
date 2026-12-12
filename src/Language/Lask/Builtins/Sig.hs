@@ -49,10 +49,22 @@ pairType a b = TyRecord (Map.fromList [("first", requiredField a), ("second", re
 indexedType :: Type -> Type
 indexedType t = TyRecord (Map.fromList [("index", requiredField TyNumber), ("value", requiredField t)])
 
--- | @Record<key: String, value: T>@, the element @entries@ produces
--- and @from_entries@ consumes.
-entryType :: Type -> Type
-entryType t = TyRecord (Map.fromList [("key", requiredField TyString), ("value", requiredField t)])
+-- | @Record<key: K, value: T>@, the element @entries@ produces and
+-- @from_entries@ consumes.
+entryType :: Type -> Type -> Type
+entryType kt t = TyRecord (Map.fromList [("key", requiredField kt), ("value", requiredField t)])
+
+-- | A scheme over a map's key type @K@, bounded by @keyable@ (spec
+-- 4.4, 15.4), and the given further variables.
+keyed :: [Text] -> [Type] -> Type -> Scheme
+keyed vs ps r = Scheme ("K" : vs) ps r (Map.singleton "K" (BoundNamed BKeyable))
+
+-- | The key type variable of a 'keyed' scheme, and a map keyed by it.
+keyVar :: Type
+keyVar = tv "K"
+
+mapOf :: Text -> Type
+mapOf v = TyMap keyVar (tv v)
 
 tv :: Text -> Type
 tv = TyVar
@@ -111,10 +123,10 @@ builtinSchemes =
       ("for_each", poly ["T", "U"] [TyArray (tv "T"), TyFun [tv "T"] (tv "U")] TyVoid),
       ("append", poly ["T"] [TyArray (tv "T"), tv "T"] (TyArray (tv "T"))),
       ("concat_array", poly ["T"] [TyArray (tv "T"), TyArray (tv "T")] (TyArray (tv "T"))),
-      ("get", poly ["T"] [TyMap (tv "T"), TyString] (tv "T")),
-      ("has_key", poly ["T"] [TyMap (tv "T"), TyString] TyBool),
-      ("keys", poly ["T"] [TyMap (tv "T")] (TyArray TyString)),
-      ("values", poly ["T"] [TyMap (tv "T")] (TyArray (tv "T"))),
+      ("get", keyed ["T"] [mapOf "T", keyVar] (tv "T")),
+      ("has_key", keyed ["T"] [mapOf "T", keyVar] TyBool),
+      ("keys", keyed ["T"] [mapOf "T"] (TyArray keyVar)),
+      ("values", keyed ["T"] [mapOf "T"] (TyArray (tv "T"))),
       ("size", poly ["T"] [TyArray (tv "T")] TyNumber),
       ("is_empty", poly ["T"] [TyArray (tv "T")] TyBool),
       ("first", poly ["T"] [TyArray (tv "T")] (tv "T")),
@@ -144,13 +156,13 @@ builtinSchemes =
       ("unique", bounded "T" (BoundNamed BComparable) ["T"] [TyArray (tv "T")] (TyArray (tv "T"))),
       ("range", mono [TyNumber, TyNumber] (TyArray TyNumber)),
       ("enumerate", poly ["T"] [TyArray (tv "T")] (TyArray (indexedType (tv "T")))),
-      ("set", poly ["T"] [TyMap (tv "T"), TyString, tv "T"] (TyMap (tv "T"))),
-      ("remove", poly ["T"] [TyMap (tv "T"), TyString] (TyMap (tv "T"))),
-      ("merge", poly ["T"] [TyMap (tv "T"), TyMap (tv "T")] (TyMap (tv "T"))),
-      ("get_or", poly ["T"] [TyMap (tv "T"), TyString, tv "T"] (tv "T")),
-      ("entries", poly ["T"] [TyMap (tv "T")] (TyArray (entryType (tv "T")))),
-      ("from_entries", poly ["T"] [TyArray (entryType (tv "T"))] (TyMap (tv "T"))),
-      ("map_values", poly ["T", "U"] [TyMap (tv "T"), TyFun [tv "T"] (tv "U")] (TyMap (tv "U"))),
+      ("set", keyed ["T"] [mapOf "T", keyVar, tv "T"] (mapOf "T")),
+      ("remove", keyed ["T"] [mapOf "T", keyVar] (mapOf "T")),
+      ("merge", keyed ["T"] [mapOf "T", mapOf "T"] (mapOf "T")),
+      ("get_or", keyed ["T"] [mapOf "T", keyVar, tv "T"] (tv "T")),
+      ("entries", keyed ["T"] [mapOf "T"] (TyArray (entryType keyVar (tv "T")))),
+      ("from_entries", keyed ["T"] [TyArray (entryType keyVar (tv "T"))] (mapOf "T")),
+      ("map_values", keyed ["T", "U"] [mapOf "T", TyFun [tv "T"] (tv "U")] (mapOf "U")),
       -- 15.5 command execution. The environment is positional and
       -- requiredField: there is no default execution environment (spec 10.1),
       -- and a keyword parameter must have a default (spec 6.1).

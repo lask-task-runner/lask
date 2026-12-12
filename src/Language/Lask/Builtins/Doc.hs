@@ -168,8 +168,8 @@ builtinDocs =
           ]
       ),
       ("has_key", doc "15.4" ["`has_key(m, k)` is true when `m` has key `k`.", "To read a value with a fallback, prefer `get_or`."]),
-      ("keys", doc "15.4" ["`keys(m)` returns the keys in ascending code point order."]),
-      ("values", doc "15.4" ["`values(m)` returns the values in ascending code point order of their keys."]),
+      ("keys", doc "15.4" ["`keys(m)` returns the keys in ascending order, as `sort` orders them: code points for `String` keys, value for `Number` keys."]),
+      ("values", doc "15.4" ["`values(m)` returns the values in ascending order of their keys."]),
       ("size", doc "15.4" ["`size(xs)` is the number of elements.", "For a map, use `size(keys(m))`. For a string, use `length`."]),
       ("is_empty", doc "15.4" ["`is_empty(xs)` is `size(xs) == 0`.", "For a map, use `is_empty(keys(m))`."]),
       ("first", doc "15.4" ["`first(xs)` returns the first element.", "An empty array is `E-RUNTIME-ACCESS`."]),
@@ -227,8 +227,8 @@ builtinDocs =
       ("remove", doc "15.4" ["`remove(m, k)` returns a new map without `k`. A missing key leaves the map unchanged."]),
       ("merge", doc "15.4" ["`merge(m1, m2)` returns a new map with the entries of both. `m2` wins on a shared key."]),
       ("get_or", doc "15.4" ["`get_or(m, k, fallback)` returns the value bound to `k`, or `fallback` when the key is missing. It never fails."]),
-      ("entries", doc "15.4" ["`entries(m)` returns one `{key, value}` per entry, in ascending code point order of the key."]),
-      ("from_entries", doc "15.4" ["`from_entries(es)` builds a map from `{key, value}` records. It is the inverse of `entries`, and a later duplicate key wins."]),
+      ("entries", doc "15.4" ["`entries(m)` returns one `{key, value}` per entry, in ascending order of the key."]),
+      ("from_entries", doc "15.4" ["`from_entries(es)` builds a map from `{key, value}` records. It is the inverse of `entries`, and a later duplicate key wins. It is how a map keyed by numbers is built."]),
       ("map_values", doc "15.4" ["`map_values(m, f)` applies `f` to every value and keeps the keys."]),
       -- 15.5 command execution
       ( "run",

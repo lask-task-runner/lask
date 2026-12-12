@@ -65,7 +65,7 @@ fails b e c = Case b e (Fails c)
 prelude :: Text
 prelude =
   T.unlines
-    [ "m: Map<Number> = {b: 2, a: 1}",
+    [ "m: Map<String, Number> = {b: 2, a: 1}",
       "none: Array<Number> = []",
       "no_strings: Array<String> = []",
       "no_handles: Array<AsyncHandle<Number>> = []",
@@ -368,7 +368,7 @@ examples =
     is "decode" "decode(\"A=b=c\\n# x\\nB='z'\\n\", \"dotenv\")" "{\"A\":\"b=c\",\"B\":\"z\"}",
     fails "decode" "decode(\"{\", \"json\")" EIoDataDecode,
     fails "decode" "decode(\"{}\", \"xml\")" EIoDataDecode,
-    holds "cast" "do {\n  r: Map<Number> = cast(from_json(\"{\\\"a\\\": 1}\"))\n  get(r, \"a\") == 1\n}",
+    holds "cast" "do {\n  r: Map<String, Number> = cast(from_json(\"{\\\"a\\\": 1}\"))\n  get(r, \"a\") == 1\n}",
     fails "cast" "do {\n  n: Number = cast(from_json(\"\\\"s\\\"\"))\n  n\n}" ERuntimeCast,
     is "base64_encode" "base64_encode(\"é\")" "\"w6k=\"",
     is "base64_encode" "base64_encode(\"\")" "\"\"",

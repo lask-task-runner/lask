@@ -1,0 +1,2 @@
+// keyable is a closed class: no instance is declared for it (4.6).
+instance keyable<Bool> {} // expect: E-TYPE-INSTANCE

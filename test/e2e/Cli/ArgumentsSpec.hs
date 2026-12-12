@@ -61,6 +61,18 @@ spec = beforeAll findLask $ do
         resExit m `shouldBe` 4
         resErr m `shouldContain` "more than one type"
 
+    it "reads a number-keyed map from the canonical text of its keys" $ \lask ->
+      withProject [("main.lask", "total(m: Map<Number, Number>): Number = reduce(keys(m), 0, \\(a, k) -> a + k * m[k])\nks<K: keyable, V>(m: Map<K, V>): Array<K> = keys(m)\n")] $ \dir -> do
+        r <- runLask lask dir ["eval", "total", "{\"1\": 2, \"3\": 4}"] ""
+        resExit r `shouldBe` 0
+        resOut r `shouldBe` "14\n"
+        bad <- runLask lask dir ["eval", "total", "{\"01\": 2}"] ""
+        resExit bad `shouldBe` 4
+        resErr bad `shouldContain` "expected Map<Number, Number>"
+        k <- runLask lask dir ["eval", "ks", "{\"b\": 1, \"a\": 2}"] ""
+        resExit k `shouldBe` 0
+        resOut k `shouldBe` "[\"a\",\"b\"]\n"
+
     it "decodes a type-bounded parameter against its bound" $ \lask ->
       withProject proj $ \dir -> do
         r <- runLask lask dir ["eval", "label", "5"] ""

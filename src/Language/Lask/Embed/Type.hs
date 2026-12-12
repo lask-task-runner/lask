@@ -134,7 +134,8 @@ data Ty
   | TEnv
   | TRunnable
   | TArray Ty
-  | TMap Ty
+  | -- | Key type and value type; the key type is keyable (spec 4.4).
+    TMap Ty Ty
   | -- | Build with 'Rec', which sorts the fields.
     TRecord [Field]
   | TAsync Ty
@@ -152,7 +153,7 @@ data Field = Symbol := Ty | Symbol :? Ty
 infix 4 :=, :?
 
 -- | The bound of a type parameter (spec 4.2).
-data Bound = BNone | BComparable | BOrderable | BStringifiable | BType Ty
+data Bound = BNone | BComparable | BOrderable | BStringifiable | BKeyable | BType Ty
 
 -- | A positional parameter, as in @fact(n: Number)@:
 -- @'[\"n\" ::: 'TNumber]@.
@@ -184,7 +185,7 @@ instance KnownTy 'TRunnable where tyOf = LT.TyRunnable
 
 instance (KnownTy t) => KnownTy ('TArray t) where tyOf = LT.TyArray (tyOf @t)
 
-instance (KnownTy t) => KnownTy ('TMap t) where tyOf = LT.TyMap (tyOf @t)
+instance (KnownTy k, KnownTy t) => KnownTy ('TMap k t) where tyOf = LT.TyMap (tyOf @k) (tyOf @t)
 
 instance (KnownFields fs) => KnownTy ('TRecord fs) where
   tyOf = LT.TyRecord (Map.fromList (fieldsOf @fs))
@@ -236,6 +237,8 @@ instance KnownBound 'BOrderable where boundOf = Just (LT.BoundNamed LT.BOrderabl
 
 instance KnownBound 'BStringifiable where boundOf = Just (LT.BoundNamed LT.BStringifiable)
 
+instance KnownBound 'BKeyable where boundOf = Just (LT.BoundNamed LT.BKeyable)
+
 instance (KnownTy t) => KnownBound ('BType t) where boundOf = Just (LT.BoundType (tyOf @t))
 
 -- Rendering, as Language.Lask.Types.renderType -------------------------------------
@@ -251,7 +254,7 @@ type family Render (t :: Ty) :: Symbol where
   Render 'TEnv = "Environment"
   Render 'TRunnable = "Runnable"
   Render ('TArray t) = Wrap "Array<" (Render t) ">"
-  Render ('TMap t) = Wrap "Map<" (Render t) ">"
+  Render ('TMap k t) = Wrap "Map<" (Wrap (Render k) ", " (Render t)) ">"
   Render ('TRecord fs) = Wrap "Record<" (RenderFields fs) ">"
   Render ('TAsync t) = Wrap "AsyncHandle<" (Render t) ">"
   Render ('TFun ps r) = Wrap "Function<" (Join ", " (RenderAll (Snoc ps r))) ">"
@@ -336,7 +339,7 @@ type family Rank (t :: Ty) :: Nat where
   Rank 'TEnv = 4
   Rank 'TRunnable = 4
   Rank ('TArray _) = 5
-  Rank ('TMap _) = 6
+  Rank ('TMap _ _) = 6
   Rank ('TRecord _) = 7
   Rank ('TAsync _) = 8
   Rank ('TFun _ _) = 9
@@ -457,7 +460,7 @@ type family FitsOne (ms :: [Ty]) (kvs :: [(Symbol, Ty)]) :: Bool where
 type family ObjectMembers (ts :: [Ty]) :: [Ty] where
   ObjectMembers '[] = '[]
   ObjectMembers ('TRecord fs ': ts) = 'TRecord fs ': ObjectMembers ts
-  ObjectMembers ('TMap e ': ts) = 'TMap e ': ObjectMembers ts
+  ObjectMembers ('TMap k e ': ts) = 'TMap k e ': ObjectMembers ts
   ObjectMembers (_ ': ts) = ObjectMembers ts
 
 type family GivenFit (fs :: [Field]) (kvs :: [(Symbol, Ty)]) :: Bool where
@@ -521,7 +524,7 @@ concrete = holds @(Not (HasVar t)) @('Text "cast cannot target " ':<>: 'Text (Re
 type family HasVar (t :: Ty) :: Bool where
   HasVar ('TVar _ _) = 'True
   HasVar ('TArray e) = HasVar e
-  HasVar ('TMap e) = HasVar e
+  HasVar ('TMap k e) = Or (HasVar k) (HasVar e)
   HasVar ('TAsync e) = HasVar e
   HasVar ('TRecord fs) = AnyFieldVar fs
   HasVar ('TUnion ts) = AnyVar ts
@@ -586,7 +589,7 @@ type family Conf (a :: Ty) (b :: Ty) :: Bool where
   -- field types of a record, contravariant in a function's parameters
   -- and covariant in its result, Void standing only for Void.
   Conf ('TArray a) ('TArray b) = Conf a b
-  Conf ('TMap a) ('TMap b) = Conf a b
+  Conf ('TMap k a) ('TMap k b) = Conf a b
   Conf ('TAsync a) ('TAsync b) = Conf a b
   Conf ('TRecord fs) ('TRecord gs) = FieldsConf fs gs
   Conf ('TFun ps r) ('TFun qs s) = And (ParamsConf qs ps) (ResultConf r s)
@@ -652,7 +655,7 @@ type family IsData (t :: Ty) :: Bool where
   IsData ('TFun _ _) = 'False
   IsData ('TAsync _) = 'False
   IsData ('TArray e) = IsData e
-  IsData ('TMap e) = IsData e
+  IsData ('TMap _ e) = IsData e
   IsData ('TRecord fs) = And (SortedFields fs) (AllFields IsDataF fs)
   IsData ('TUnion ts) = And (CanonicalUnion ts) (AllTys IsDataT ts)
   IsData _ = 'True
@@ -672,7 +675,7 @@ type family IsWF (t :: Ty) :: Bool where
 type family WFAt (voidOk :: Bool) (t :: Ty) :: Bool where
   WFAt v 'TVoid = v
   WFAt _ ('TArray e) = WFAt 'False e
-  WFAt _ ('TMap e) = WFAt 'False e
+  WFAt _ ('TMap k e) = And (IsKeyable k) (WFAt 'False e)
   WFAt _ ('TRecord fs) = And (SortedFields fs) (AllFields WFF fs)
   WFAt _ ('TAsync e) = WFAt 'True e
   WFAt _ ('TFun ps r) = And (AllTys WFT ps) (WFAt 'True r)
@@ -719,7 +722,7 @@ type family IsComparable (t :: Ty) :: Bool where
   IsComparable 'TEnv = 'True
   IsComparable 'TRunnable = 'True
   IsComparable ('TArray e) = IsComparable e
-  IsComparable ('TMap e) = IsComparable e
+  IsComparable ('TMap _ e) = IsComparable e
   IsComparable ('TRecord fs) = AllFields IsComparableF fs
   IsComparable ('TUnion ts) = AllTys IsComparableT ts
   IsComparable ('TVar _ b) = Entails b 'NComparable
@@ -746,6 +749,14 @@ type Orderable t = Holds (IsOrderable t) ('Text (Render t) ':<>: 'Text " is not 
 orderable :: forall t. (Orderable t) => ()
 orderable = holds @(IsOrderable t) @('Text (Render t) ':<>: 'Text " is not orderable")
 
+-- | The types a map may be keyed by (spec 4.4), as
+-- Language.Lask.Types.keyable: Number and String.
+type family IsKeyable (t :: Ty) :: Bool where
+  IsKeyable 'TNumber = 'True
+  IsKeyable 'TString = 'True
+  IsKeyable ('TVar _ b) = Entails b 'NKeyable
+  IsKeyable _ = 'False
+
 -- | Stringifiable types (spec 6.6), as Language.Lask.Types.stringifiable.
 type family IsStringifiable (t :: Ty) :: Bool where
   IsStringifiable 'TString = 'True
@@ -764,7 +775,7 @@ stringify :: forall t. (Stringify t) => ()
 stringify = holds @(IsStringifiable t) @('Text (Render t) ':<>: 'Text " cannot be interpolated: only String, Number, Bool and Any can")
 
 -- | The named bounds (spec 4.2).
-data Named = NComparable | NOrderable | NStringifiable
+data Named = NComparable | NOrderable | NStringifiable | NKeyable
 
 -- | What a bound entails (spec 4.4): orderable entails comparable; a type
 -- bound entails what it satisfies, except Any, which entails nothing.
@@ -774,10 +785,13 @@ type family Entails (b :: Bound) (k :: Named) :: Bool where
   Entails 'BOrderable 'NComparable = 'True
   Entails 'BOrderable 'NOrderable = 'True
   Entails 'BStringifiable 'NStringifiable = 'True
+  -- keyable admits Number and String, which have every named bound.
+  Entails 'BKeyable _ = 'True
   Entails ('BType 'TAny) _ = 'False
   Entails ('BType u) 'NComparable = IsComparable u
   Entails ('BType u) 'NOrderable = IsOrderable u
   Entails ('BType u) 'NStringifiable = IsStringifiable u
+  Entails ('BType u) 'NKeyable = IsKeyable u
   Entails _ _ = 'False
 
 -- Defunctionalised predicates, for the list walkers.
@@ -823,7 +837,7 @@ type SubstParams n t ps = SubstParamsL '[ '(n, t)] ps
 type family SubstL (s :: [(Symbol, Ty)]) (u :: Ty) :: Ty where
   SubstL s ('TVar n b) = LookupVar n s ('TVar n b)
   SubstL s ('TArray e) = 'TArray (SubstL s e)
-  SubstL s ('TMap e) = 'TMap (SubstL s e)
+  SubstL s ('TMap k e) = 'TMap (SubstL s k) (SubstL s e)
   SubstL s ('TRecord fs) = 'TRecord (SubstFields s fs)
   SubstL s ('TAsync e) = 'TAsync (SubstL s e)
   SubstL s ('TFun ps r) = 'TFun (SubstAll s ps) (SubstL s r)
@@ -867,7 +881,7 @@ genericVars =
 type family VarsOf (t :: Ty) :: [(Symbol, Bound)] where
   VarsOf ('TVar n b) = '[ '(n, b)]
   VarsOf ('TArray e) = VarsOf e
-  VarsOf ('TMap e) = VarsOf e
+  VarsOf ('TMap k e) = Append (VarsOf k) (VarsOf e)
   VarsOf ('TAsync e) = VarsOf e
   VarsOf ('TRecord fs) = FieldVars fs
   VarsOf ('TUnion ts) = TysVars ts
@@ -915,6 +929,7 @@ type family SatisfiesB (b :: Bound) (t :: Ty) :: Bool where
   SatisfiesB 'BComparable t = IsComparable t
   SatisfiesB 'BOrderable t = IsOrderable t
   SatisfiesB 'BStringifiable t = IsStringifiable t
+  SatisfiesB 'BKeyable t = IsKeyable t
   SatisfiesB ('BType u) t = Conf t u
 
 -- | @t@ satisfies the bound @b@ of the type parameter @n@ (@E-TYPE-BOUND@).

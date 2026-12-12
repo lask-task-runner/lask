@@ -168,7 +168,7 @@ spec = do
 
     it "rejects mutually recursive type aliases" $
       failsWith
-        [("main.lask", "type A = Array<B>\ntype B = Map<A>")]
+        [("main.lask", "type A = Array<B>\ntype B = Map<String, A>")]
         ETypeIllformed
 
     it "resolves namespace-qualified type references" $

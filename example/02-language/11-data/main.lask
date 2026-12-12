@@ -63,8 +63,8 @@ csv_ports(): Array<Number> = do {
   text = 'name,port
 api,8080
 web,443'
-  rows: Array<Map<String>> = cast(decode(text, "csv"))
-  map(rows, \(r: Map<String>) -> to_number(r["port"]))
+  rows: Array<Map<String, String>> = cast(decode(text, "csv"))
+  map(rows, \(r: Map<String, String>) -> to_number(r["port"]))
 }
 
 // dotenv is a format like any other, which is how a .env file is read
@@ -73,7 +73,7 @@ dotenv_keys(): Array<String> = do {
   text = '# a comment line
 APP_ENV=prod
 REGION="eu-west-1"'
-  m: Map<String> = cast(decode(text, "dotenv"))
+  m: Map<String, String> = cast(decode(text, "dotenv"))
   keys(m)
 }
 

@@ -145,7 +145,7 @@ matchHead vars pat0 t0 = go pat0 t0 Map.empty
             Nothing -> Just (Map.insert v t sub)
       _ -> case (pat, t) of
         (TyArray a, TyArray b) -> go a b sub
-        (TyMap a, TyMap b) -> go a b sub
+        (TyMap ka a, TyMap kb b) -> go ka kb sub >>= go a b
         (TyAsync a, TyAsync b) -> go a b sub
         (TyRecord fa, TyRecord fb)
           | Map.keysSet fa == Map.keysSet fb,
@@ -174,7 +174,7 @@ headsOverlap vs a ws b = isJust (unify (applySubst ren a) b Map.empty)
             (TyVar v, _) | v `Set.member` free -> if x == y then Just sub else Just (Map.insert v y sub)
             (_, TyVar w) | w `Set.member` free -> Just (Map.insert w x sub)
             (TyArray p, TyArray q) -> unify p q sub
-            (TyMap p, TyMap q) -> unify p q sub
+            (TyMap kp p, TyMap kq q) -> unify kp kq sub >>= unify p q
             (TyAsync p, TyAsync q) -> unify p q sub
             (TyRecord fa, TyRecord fb)
               | Map.keysSet fa == Map.keysSet fb,
