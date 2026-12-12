@@ -27,7 +27,7 @@ import System.IO (stderr)
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (Handler (Catch), Signal, installHandler, sigINT, sigTERM, signalProcess)
 import System.Posix.Types (ProcessID)
-import Language.Lask.Runtime.ProcessStop (killRunningProcesses)
+import Language.Lask.Runtime.ProcessStop (Processes, killRunningProcesses)
 
 -- | The abandonment of a run by a signal. It is an asynchronous
 -- exception, so that a @finally@ block runs for it as it runs for any
@@ -48,10 +48,11 @@ signalName s
 
 -- | Run an action with SIGINT and SIGTERM stopping it: the first one
 -- throws 'Interrupted' to the thread that runs the action, and a
--- second one exits at once with @128 + n@. The handlers lask had
--- before are put back when the action ends.
-withGracefulShutdown :: IO a -> IO a
-withGracefulShutdown action = do
+-- second one exits at once with @128 + n@, killing the given processes
+-- first. The handlers lask had before are put back when the action
+-- ends.
+withGracefulShutdown :: Processes -> IO a -> IO a
+withGracefulShutdown processes action = do
   main <- myThreadId
   received <- newIORef (0 :: Int)
   let handler sig = Catch $ do
@@ -65,7 +66,7 @@ withGracefulShutdown action = do
             TIO.hPutStrLn stderr ("lask: received " <> signalName sig <> " again: stopping at once")
             -- No finally block runs from here, and the reaper removes
             -- the containers once lask is gone.
-            killRunningProcesses
+            killRunningProcesses processes
             exitImmediately (ExitFailure (128 + fromIntegral sig))
   previous <- mapM (\s -> (,) s <$> installHandler s (handler s) Nothing) [sigINT, sigTERM]
   action `finally` mapM_ (\(s, h) -> void (installHandler s h Nothing)) previous
