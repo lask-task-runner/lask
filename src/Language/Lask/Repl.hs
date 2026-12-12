@@ -268,8 +268,8 @@ evalSession rt modulePath base source = do
       let pins = unlockedPins (lockPins (maybe mempty lockImages lock))
       backend <- resolveBackend
       runner <- mkCommandRunner rt backend pins baseDir (textCommandLog writeErr)
-      fileRunner <- mkFileRunner backend pins baseDir
-      sessions <- mkSessionOpener backend pins baseDir
+      fileRunner <- mkFileRunner rt backend pins baseDir
+      sessions <- mkSessionOpener rt backend pins baseDir
       secrets <- newSecretResolver
       ctx0 <- mkRtCtx rt core "" (RtHooks runner fileRunner sessions (textLogSink writeErr) noAsyncTracker (readEnvVar (runtimeSecrets rt) secrets) noGuard)
       -- Each use is held at run time to the constraints that cover it

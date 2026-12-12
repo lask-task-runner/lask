@@ -551,7 +551,7 @@ spec = do
 
   describe "filesystem functions (spec 15.11, real filesystem)" $ do
     let withProject act = withSystemTempDirectory "lask-fs" $ \dir -> do
-          runner <- ($ noGuard) <$> mkFileRunner docker noPins dir
+          runner <- ($ noGuard) <$> (newRuntime >>= \rt -> mkFileRunner rt docker noPins dir)
           act dir (\op -> runner (env "local" []) op)
 
     it "writes a file and reads it back" $ withProject $ \_ run -> do

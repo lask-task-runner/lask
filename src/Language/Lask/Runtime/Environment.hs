@@ -28,10 +28,7 @@ where
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, bracket, finally, throwIO, try, uninterruptibleMask_)
 import Control.Monad (forM, forM_, unless, void)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Set (Set)
-import qualified Data.Set as Set
-import System.IO.Unsafe (unsafePerformIO)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import Data.List (sort)
@@ -68,7 +65,7 @@ import Language.Lask.Builtins.Shell (shellWords)
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Obs.Events (SpanId, newSpanId)
-import Language.Lask.Access (AccessSet, EgressEntry)
+import Language.Lask.Access (EgressEntry)
 import Language.Lask.Runtime.Container (BaseMount (..), ContainerBackend (..), ExecSpec (..), MountError (..), RunSpec (..), engineName, resolveBaseMounts, resolveVolumes, runArgs)
 import Language.Lask.Runtime.Egress (Placement (..), denialMark, denialsSince, egressOf, placeEgress, placedOptions)
 import Language.Lask.Runtime.Guard (Guard, guardHost, guardObserved, guardRun, observedAccess)
@@ -78,7 +75,7 @@ import Language.Lask.Runtime.ProcessStop
     stopProcessTree,
     withStoppableProcess,
   )
-import Language.Lask.Runtime.Context (Runtime (..))
+import Language.Lask.Runtime.Context (Runtime (..), Sessions (..))
 import Language.Lask.Runtime.Secrets (SecretRegistry, maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Shutdown (withForwardedSignals)
 import Language.Lask.Runtime.Value
@@ -358,8 +355,8 @@ mkCommandRunnerIn rt backend pins baseDir0 sink0 = do
           Left failure -> pure (Left failure)
           Right Nothing
             | ResolvedSession name _ <- resolved -> do
-                guardSession guard name
-                inSession name $ \marker ->
+                guardSession (runtimeSessions rt) guard name
+                inSession (runtimeSessions rt) name $ \marker ->
                   -- No exit code is the engine's own here: the
                   -- session's container is known to be running, and
                   -- one that stops under the command ends the session.
@@ -378,26 +375,11 @@ mkCommandRunnerIn rt backend pins baseDir0 sink0 = do
 
 -- Container sessions (spec 15.5) -------------------------------------------
 
--- | The containers of the sessions whose body has not returned. A
--- session value can outlive its body — returned from it, or held by a
--- computation it started — and a command run with it then is told
--- apart from one whose container stopped on its own.
-openSessions :: IORef (Set Text)
-openSessions = unsafePerformIO (newIORef Set.empty)
-{-# NOINLINE openSessions #-}
-
--- | What the container of each open session was given, as the guard
--- read it when the container was started (spec 10.11): a command run
--- in the session reaches what the container does.
-sessionAccess :: IORef (Map Text (Either Text AccessSet))
-sessionAccess = unsafePerformIO (newIORef Map.empty)
-{-# NOINLINE sessionAccess #-}
-
 -- | Hold a command run in a session to the constraints that cover it,
 -- by what the session's container was given.
-guardSession :: Guard -> Text -> IO ()
-guardSession g name = do
-  known <- Map.lookup name <$> readIORef sessionAccess
+guardSession :: Sessions -> Guard -> Text -> IO ()
+guardSession (Sessions open) g name = do
+  known <- Map.lookup name <$> readIORef open
   mapM_ (guardObserved g) known
 
 -- | The client process of a container run, once the guard has held
@@ -422,15 +404,15 @@ egressOf' = fmap (\(p, es) -> (plInside p, es))
 -- it fails as closed if the session ends while the command runs, since
 -- its container went with it. The action is given the marker the
 -- command's processes carry, by which they are stopped (8.7).
-inSession :: Text -> (Text -> IO (Either LaskFailure a)) -> IO (Either LaskFailure a)
-inSession name act = do
-  open <- Set.member name <$> readIORef openSessions
-  if not open
+inSession :: Sessions -> Text -> (Text -> IO (Either LaskFailure a)) -> IO (Either LaskFailure a)
+inSession (Sessions open) name act = do
+  isOpen <- Map.member name <$> readIORef open
+  if not isOpen
     then pure (Left sessionClosed)
     else do
       marker <- newContainerName
       r <- act marker
-      still <- Set.member name <$> readIORef openSessions
+      still <- Map.member name <$> readIORef open
       pure (if still then r else Left sessionClosed)
 
 sessionClosed :: LaskFailure
@@ -529,8 +511,8 @@ sessionReady = "lask-session-ready"
 -- lask holds the other end. Closing it ends the container, which is
 -- removed then (@--rm@); and so does lask's exit, however it exits, so
 -- a session never outlives the run that opened it.
-mkSessionOpener :: ContainerBackend -> ImagePins -> FilePath -> IO SessionOpener
-mkSessionOpener backend pins baseDir0 = do
+mkSessionOpener :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> IO SessionOpener
+mkSessionOpener rt backend pins baseDir0 = do
   baseDir <- makeAbsolute baseDir0
   pure $ \guard say envValue body -> case resolveEnv envValue of
     Left failure -> throwIO failure
@@ -562,13 +544,13 @@ mkSessionOpener backend pins baseDir0 = do
             say ("container " <> name <> " started on " <> summary <> " for with_container")
             body (EnvValue "session" (Map.fromList [("container", VString name), ("origin", VEnv envValue)]))
   where
+    Sessions open = runtimeSessions rt
     start cp name observed = do
       r <- try (createProcess cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe})
       case r of
         Left e -> throwIO (ioFailure EIoEnvResolve ("cannot launch " <> engineName (cbEngine backend) <> ": " <> T.pack (show (e :: IOException))))
         Right p -> do
-          atomicModifyIORef' openSessions (\ss -> (Set.insert name ss, ()))
-          atomicModifyIORef' sessionAccess (\m -> (Map.insert name observed m, ()))
+          atomicModifyIORef' open (\m -> (Map.insert name observed m, ()))
           pure p
 
     -- The ready line, or the reason the container did not start.
@@ -591,8 +573,7 @@ mkSessionOpener backend pins baseDir0 = do
     -- it. Not interrupted: a second cancellation must not leave the
     -- container behind.
     close say name (mIn, mOut, mErr, ph) = uninterruptibleMask_ $ do
-      atomicModifyIORef' openSessions (\ss -> (Set.delete name ss, ()))
-      atomicModifyIORef' sessionAccess (\m -> (Map.delete name m, ()))
+      atomicModifyIORef' open (\m -> (Map.delete name m, ()))
       mapM_ closeQuietly mIn
       cbStop backend 0 name
       stopProcessTree stopGraceSeconds ph
@@ -800,8 +781,8 @@ runLoggedProcess rt sink summary envJson0 execNo cmd fed stopC cp = do
 -- No command execution log is emitted (15.11): nothing here is a
 -- command execution expression, and a read is not something the user
 -- wrote a command for.
-mkFileRunner :: ContainerBackend -> ImagePins -> FilePath -> IO FileRunner
-mkFileRunner backend pins baseDir0 = do
+mkFileRunner :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> IO FileRunner
+mkFileRunner rt backend pins baseDir0 = do
   baseDir <- makeAbsolute baseDir0
   pure $ \guard envValue op ->
     case resolveEnv envValue of
@@ -818,8 +799,8 @@ mkFileRunner backend pins baseDir0 = do
           Left failure -> pure (Left failure)
           Right Nothing
             | ResolvedSession name _ <- resolved -> do
-                guardSession guard name
-                inSession name $ \marker ->
+                guardSession (runtimeSessions rt) guard name
+                inSession (runtimeSessions rt) name $ \marker ->
                   let launch wantStdin cmd =
                         pure
                           ( cbExecProcess backend (sessionExec name wantStdin marker cmd),
