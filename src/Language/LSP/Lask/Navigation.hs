@@ -28,7 +28,7 @@ import Data.Maybe (isJust, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
-import Language.Lask (Partial (..), compileTextPartial)
+import Language.Lask (EditorCache, Partial (..), compileTextPartial)
 import Language.Lask.Builtins.Names (reservedIdentifiers)
 import Language.Lask.Elaborate (CommandUse (..), CoreProgram (..))
 import Language.Lask.Lexer (lexTokens)
@@ -93,9 +93,9 @@ data Nav = Nav
     navViews :: Map.Map FilePath View
   }
 
-loadNav :: FilePath -> Text -> IO (Maybe Nav)
-loadNav path src = do
-  p <- compileTextPartial path src
+loadNav :: EditorCache -> FilePath -> Text -> IO (Maybe Nav)
+loadNav cache path src = do
+  p <- compileTextPartial cache path src
   pure $ do
     prog <- partialProgram p
     pure
@@ -361,9 +361,9 @@ commandDeclarer nav = go []
 
 -- | What the word at a 1-based line and column of a document stands
 -- for, with the program it was resolved in.
-symbolAt :: FilePath -> Text -> Int -> Int -> IO (Maybe (Symbol, Program, Maybe CoreProgram))
-symbolAt path src line col = do
-  mnav <- loadNav path src
+symbolAt :: EditorCache -> FilePath -> Text -> Int -> Int -> IO (Maybe (Symbol, Program, Maybe CoreProgram))
+symbolAt cache path src line col = do
+  mnav <- loadNav cache path src
   pure $ do
     nav <- mnav
     o <- occurrenceAt nav line col
@@ -373,9 +373,9 @@ symbolAt path src line col = do
 
 -- | Where what is at a 1-based line and column of a document is
 -- declared, the column counted in characters.
-definitionAt :: FilePath -> Text -> Int -> Int -> IO [Target]
-definitionAt path src line col = do
-  mnav <- loadNav path src
+definitionAt :: EditorCache -> FilePath -> Text -> Int -> Int -> IO [Target]
+definitionAt cache path src line col = do
+  mnav <- loadNav cache path src
   pure $ case mnav of
     Nothing -> []
     Just nav -> maybe [] (declaration nav . occSymbol) (occurrenceAt nav line col)
@@ -435,9 +435,9 @@ topDeclaration nav k name = do
 
 -- | Every word of the program that stands for what is at a position,
 -- the declaration included when asked for.
-referencesAt :: FilePath -> Text -> Int -> Int -> Bool -> IO [Target]
-referencesAt path src line col withDeclaration = do
-  mnav <- loadNav path src
+referencesAt :: EditorCache -> FilePath -> Text -> Int -> Int -> Bool -> IO [Target]
+referencesAt cache path src line col withDeclaration = do
+  mnav <- loadNav cache path src
   pure $ case mnav of
     Nothing -> []
     Just nav -> case occurrenceAt nav line col of
@@ -504,9 +504,9 @@ occurrencesOf nav sym = case sym of
 -- it can be renamed: a local binding, a namespace, or a declaration of
 -- the project's own. A dependency is read-only, and a module and a
 -- command word are not names of the program to rename.
-prepareRenameAt :: FilePath -> Text -> Int -> Int -> IO (Either Text (S.Span, Text))
-prepareRenameAt path src line col = do
-  mnav <- loadNav path src
+prepareRenameAt :: EditorCache -> FilePath -> Text -> Int -> Int -> IO (Either Text (S.Span, Text))
+prepareRenameAt cache path src line col = do
+  mnav <- loadNav cache path src
   pure $ do
     nav <- maybe (Left "The document does not load.") Right mnav
     o <- maybe (Left "There is no name here.") Right (occurrenceAt nav line col)
@@ -563,9 +563,9 @@ inDependency nav p = cacheParts `isPrefixOf` splitDirectories (normalise (absolu
 -- Refused when the new name is not a name of the same kind, or when it
 -- would collide with a name already there (E-NAME-DUPLICATE) or be
 -- taken by a local binding of that name.
-renameAt :: FilePath -> Text -> Int -> Int -> Text -> IO (Either Text [(FilePath, Text, [S.Span])])
-renameAt path src line col new = do
-  mnav <- loadNav path src
+renameAt :: EditorCache -> FilePath -> Text -> Int -> Int -> Text -> IO (Either Text [(FilePath, Text, [S.Span])])
+renameAt cache path src line col new = do
+  mnav <- loadNav cache path src
   pure $ do
     nav <- maybe (Left "The document does not load.") Right mnav
     o <- maybe (Left "There is no name here.") Right (occurrenceAt nav line col)

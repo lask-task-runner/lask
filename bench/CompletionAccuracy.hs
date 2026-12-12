@@ -29,6 +29,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import Language.LSP.Lask (completionAt)
+import Language.Lask (EditorCache, newEditorCache)
 import qualified Language.LSP.Protocol.Lens as L
 import Language.LSP.Protocol.Types (Position (..))
 import Language.Lask.Lexer (lexTokens)
@@ -66,11 +67,14 @@ main = do
   args <- getArgs
   let roots = if null args then ["example"] else args
   files <- concat <$> mapM laskFiles roots
+  -- One cache for the whole run, as the server keeps one for its
+  -- session.
+  cache <- newEditorCache
   outcomes <- fmap concat . forM files $ \f -> do
     src <- TIO.readFile f
     let cs = spread perFile (cases f src)
     fmap concat . forM [1, 2] $ \k ->
-      forM [c | c <- cs, T.length (caseName c) > k] $ \c -> (,) k <$> run k src c
+      forM [c | c <- cs, T.length (caseName c) > k] $ \c -> (,) k <$> run cache k src c
   verbose <- lookupEnv "MISSES"
   case verbose of
     Just kind -> mapM_ putStrLn [outWhere o | (1, o) <- outcomes, outKind o == kind, outRank o == Nothing]
@@ -162,8 +166,8 @@ spread n xs
     len = length xs
 
 -- | Cut the identifier back to its first @k@ characters and ask.
-run :: Int -> Text -> Case -> IO Outcome
-run k src c = do
+run :: EditorCache -> Int -> Text -> Case -> IO Outcome
+run cache k src c = do
   let srcLines = T.splitOn "\n" src
       cut i l
         | i == caseLine c = T.take (caseCol c + k) l <> T.drop (caseCol c + T.length (caseName c)) l
@@ -171,7 +175,7 @@ run k src c = do
       edited = T.intercalate "\n" (zipWith cut [0 ..] srcLines)
       typed = T.toLower (T.take k (caseName c))
   t0 <- getMonotonicTime
-  items <- completionAt (caseFile c) edited (Position (fromIntegral (caseLine c)) (fromIntegral (caseCol c + k)))
+  items <- completionAt cache (caseFile c) edited (Position (fromIntegral (caseLine c)) (fromIntegral (caseCol c + k)))
   -- What the server sends is the answer encoded whole, so the time
   -- counts encoding it, and nothing of the analysis is kept after.
   t1 <- BL.length (J.encode items) `seq` getMonotonicTime

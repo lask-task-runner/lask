@@ -11,10 +11,13 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Language.LSP.Lask (Config (..), parseConfigFrom, completionAt, completionTriggered, definitionsAt, documentSymbols, prepareRenameFor, referencesFor, renameEdits, signatureHelpAt, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
+import Language.LSP.Lask (Config (..), parseConfigFrom, formattingEdits, lexSemanticTokens, quickFixes, uriPath)
+import qualified Language.LSP.Lask as Lsp
 import qualified Language.LSP.Protocol.Lens as L
 import Language.LSP.Protocol.Types
-import Language.Lask (checkText)
+import Language.Lask (EditorCache, newEditorCache)
+import qualified Language.Lask as Lask
+import qualified Language.Lask.Diagnostic as D
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -1134,3 +1137,47 @@ assert caseLabel ok = unless ok (expectationFailure caseLabel)
 
 labels :: FilePath -> Text -> UInt -> UInt -> IO [Text]
 labels path src l c = map (^. L.label) <$> completionAt path src (Position l c)
+
+-- The editor features, each asked with nothing compiled before, as the
+-- first request for a document is.
+fresh :: (EditorCache -> IO a) -> IO a
+fresh f = newEditorCache >>= f
+
+checkText :: FilePath -> Text -> IO [D.Diagnostic]
+checkText p src = fresh (\c -> Lask.checkText c p src)
+
+hoverAt :: FilePath -> Text -> Position -> IO (Maybe Hover)
+hoverAt p src pos = fresh (\c -> Lsp.hoverAt c p src pos)
+
+inlayHintsIn :: FilePath -> Text -> Range -> IO [InlayHint]
+inlayHintsIn p src r = fresh (\c -> Lsp.inlayHintsIn c p src r)
+
+semanticTokens :: FilePath -> Text -> IO (Either Text [SemanticTokenAbsolute])
+semanticTokens p src = fresh (\c -> Lsp.semanticTokens c p src)
+
+completionAt :: FilePath -> Text -> Position -> IO [CompletionItem]
+completionAt p src pos = fresh (\c -> Lsp.completionAt c p src pos)
+
+completionTriggered :: Maybe Text -> FilePath -> Text -> Position -> IO [CompletionItem]
+completionTriggered t p src pos = fresh (\c -> Lsp.completionTriggered c t p src pos)
+
+definitionsAt :: FilePath -> Text -> Position -> IO [Location]
+definitionsAt p src pos = fresh (\c -> Lsp.definitionsAt c p src pos)
+
+referencesFor :: FilePath -> Text -> Position -> Bool -> IO [Location]
+referencesFor p src pos d = fresh (\c -> Lsp.referencesFor c p src pos d)
+
+prepareRenameFor :: FilePath -> Text -> Position -> IO (Either Text (Range, Text))
+prepareRenameFor p src pos = fresh (\c -> Lsp.prepareRenameFor c p src pos)
+
+renameEdits :: FilePath -> Text -> Position -> Text -> IO (Either Text WorkspaceEdit)
+renameEdits p src pos new = fresh (\c -> Lsp.renameEdits c p src pos new)
+
+documentSymbols :: FilePath -> Text -> IO [DocumentSymbol]
+documentSymbols p src = fresh (\c -> Lsp.documentSymbols c p src)
+
+signatureHelpAt :: FilePath -> Text -> Position -> IO (Maybe SignatureHelp)
+signatureHelpAt p src pos = fresh (\c -> Lsp.signatureHelpAt c p src pos)
+
+documentDiagnostics :: FilePath -> Text -> IO ([Diagnostic], [Diagnostic])
+documentDiagnostics p src = fresh (\c -> Lsp.documentDiagnostics c p src)
