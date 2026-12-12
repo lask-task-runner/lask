@@ -70,6 +70,8 @@ library
       Language.Lask.Elaborate.Class
       Language.Lask.Elaborate.ClassEnv
       Language.Lask.Elaborate.Command
+      Language.Lask.Elaborate.Decl
+      Language.Lask.Elaborate.Expr
       Language.Lask.Elaborate.Infer
       Language.Lask.Elaborate.Knot
       Language.Lask.Elaborate.Monad
