@@ -18,6 +18,11 @@ module Language.Lask.Elaborate.Types
     predicateText,
     checked,
     withLocalContracts,
+    Subst,
+    unifyE,
+    unifyOrFail,
+    renderSig,
+    asWritten,
   )
 where
 
@@ -406,3 +411,62 @@ withLocalContracts f act = do
   r <- act
   modify (\s -> s {stLocalContracts = saved})
   pure r
+
+-- Type variable substitution / matching -------------------------------------------------------
+
+type Subst = Map Text Type
+
+-- | First-order matching of a scheme pattern against a concrete type.
+unifyE :: Type -> Type -> Subst -> Either Text Subst
+unifyE pat actual s = case (pat, actual) of
+  (TyVar v, t) -> case Map.lookup v s of
+    Just bound
+      | bound == t -> Right s
+      | otherwise ->
+          Left ("type variable " <> v <> " bound to both " <> renderType bound <> " and " <> renderType t)
+    Nothing -> Right (Map.insert v t s)
+  (TyArray a, TyArray b) -> unifyE a b s
+  (TyMap a, TyMap b) -> unifyE a b s
+  (TyAsync a, TyAsync b) -> unifyE a b s
+  -- Instantiating a union return type against an expected union (spec
+  -- 4.4): drop the members the two share, and bind if that leaves one
+  -- variable facing one type.
+  (TyUnion ps, TyUnion as) ->
+    let common = filter (`elem` as) ps
+        ps' = filter (`notElem` common) ps
+        as' = filter (`notElem` common) as
+     in case (ps', as') of
+          ([], []) -> Right s
+          ([p], [a]) -> unifyE p a s
+          _ -> Left (renderType pat <> " does not match " <> renderType actual)
+  (TyRecord as, TyRecord bs)
+    | Map.keysSet as == Map.keysSet bs,
+      map fieldOptional (Map.elems as) == map fieldOptional (Map.elems bs) ->
+        foldM
+          (\acc (a, b) -> unifyE (fieldType a) (fieldType b) acc)
+          s
+          (zip (Map.elems as) (Map.elems bs))
+  (TyFun aps ar, TyFun bps br)
+    | length aps == length bps -> do
+        s' <- foldM (\acc (a, b) -> unifyE a b acc) s (zip aps bps)
+        unifyE ar br s'
+  (a, b)
+    | a == b -> Right s
+    | otherwise -> Left (renderType a <> " does not match " <> renderType b)
+
+unifyOrFail :: Span -> Type -> Type -> Subst -> TC Subst
+unifyOrFail sp pat actual s = case unifyE pat actual s of
+  Right s' -> pure s'
+  Left msg ->
+    abort $
+      withExpectedActual (renderSig (applySubst s pat)) (renderType actual) $
+        diag ETypeMismatch sp ("type mismatch: " <> asWritten msg)
+
+-- | A signature's type as the source writes it: the marker that keeps
+-- a callee's type variables apart from the caller's (spec 4.4) is an
+-- implementation device and never appears in a diagnostic.
+renderSig :: Type -> Text
+renderSig = asWritten . renderType
+
+asWritten :: Text -> Text
+asWritten = T.filter (/= '#')
