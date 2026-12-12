@@ -14,10 +14,21 @@
 -- left at once on a second signal: the reaper then force-removes
 -- every container, and the networks of @egress@, labelled with the
 -- invocation as their owner.
+--
+-- Unlike the state of a run ("Language.Lask.Runtime.Context"), what
+-- this module keeps belongs to the process, and is kept once for it
+-- (issue #339). The reaper watches the process, not a run: it acts when
+-- the process is gone, which ends every run in it at once. So there is
+-- one reaper, one pipe to it, and one owner, @<host>:<pid>@, which
+-- every container and network the process starts is labelled with.
+-- Only lask's own @main@ lets the process start a reaper
+-- ('enableReaper'); a program that uses lask as a library, and the
+-- tests, never start one, so their runs share nothing here.
 module Language.Lask.Runtime.Reaper
   ( ownerLabel,
     egressOwnerLabel,
     processOwner,
+    hostName,
     ownerArgs,
     enableReaper,
     ensureReaper,
@@ -55,7 +66,8 @@ egressOwnerLabel :: Text
 egressOwnerLabel = "io.lask.egress.owner"
 
 -- | This process, as its labels name it: @<host>:<pid>@. It does not
--- change for the life of the process, so it is read once.
+-- change for the life of the process, so it is read once, the first
+-- time a label is written.
 processOwner :: Text
 processOwner = unsafePerformIO $ do
   host <- hostName
