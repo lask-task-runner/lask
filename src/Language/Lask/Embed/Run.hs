@@ -69,6 +69,7 @@ import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Obs.ExecLog (LogSink, noLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker, newAsyncTracker, noAsyncTracker)
 import Language.Lask.Runtime.Guard (Guard, noGuard)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value (EnvValue (..), LaskFailure (..), Value (..), runtimeFailure)
 import Language.Lask.Serialize (renderValueText)
@@ -88,9 +89,14 @@ type FileRunner = EnvValue -> FileOp -> IO (Either LaskFailure Value)
 -- | Run one task of a program with the given positional and keyword
 -- arguments. A failure the program does not recover from is thrown as
 -- a t'LaskFailure'.
+--
+-- Each call is a run of its own: what one run marks as a secret
+-- (spec 6.10) is not masked in, nor kept by, another, so several tasks
+-- can run in one process, one after another or at once.
 runTask :: Program -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
 runTask prog hooks name args kws = do
-  ctx <- mkRtCtx (progCore prog) "" hooks
+  rt <- newRuntime
+  ctx <- mkRtCtx rt (progCore prog) "" hooks
   f <- topValue ctx (programModule, name)
   applyValue ctx f args kws
 

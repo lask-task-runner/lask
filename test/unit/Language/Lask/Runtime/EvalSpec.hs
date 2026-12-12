@@ -21,7 +21,8 @@ import Language.Lask.Module.Resolve (validateProgram)
 import qualified Data.Map.Strict as Map
 import Language.Lask.Runtime.Eval (applyValue, castValueEither, mkRtCtx, topValue)
 import Language.Lask.Types (Type (TyEnvironment, TyRunnable))
-import Language.Lask.Runtime.Secrets (maskSecrets, resetSecretRegistryForTests)
+import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
+import Language.Lask.Runtime.Secrets (maskSecrets)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -57,6 +58,12 @@ run = runWith mockRunner
 -- | 'run' with a given command runner.
 runWith :: CommandRunner -> Text -> Text -> IO (Either (Maybe ErrorCode, Text) Text)
 runWith runner src name = do
+  rt <- newRuntime
+  runIn rt runner src name
+
+-- | 'runWith' in a given run, whose secrets the caller can then read.
+runIn :: Runtime -> CommandRunner -> Text -> Text -> IO (Either (Maybe ErrorCode, Text) Text)
+runIn rt runner src name = do
   r <- loadProgramWith reader "main.lask"
   case r of
     Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
@@ -65,7 +72,7 @@ runWith runner src name = do
       Right scopes -> case elaborateProgram prog scopes of
         Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
         Right cp -> do
-          ctx <- mkRtCtx cp "in-data\n" (RtHooks runner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
+          ctx <- mkRtCtx rt cp "in-data\n" (RtHooks runner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
           out <- try $ do
             v <- topValue ctx ("main.lask", name)
             case v of
@@ -439,13 +446,12 @@ spec = do
       evalsTo "f() = trim(stdin)" "f" "\"in-data\""
 
   describe "secret bindings (spec 6.10)" $ do
-    -- The registry is process-global, so each case clears it and
-    -- checks masking through the same path the command log uses.
+    -- Each case is a run of its own, whose registry is checked through
+    -- the same path the command log uses.
     let registeredAfter src name = do
-          resetSecretRegistryForTests
-          r <- run src name
-          masked <- maskSecrets "value=s3cr3t-value"
-          resetSecretRegistryForTests
+          rt <- newRuntime
+          r <- runIn rt mockRunner src name
+          masked <- maskSecrets (runtimeSecrets rt) "value=s3cr3t-value"
           pure (r, masked)
         masksAfterEval src name = do
           (r, masked) <- registeredAfter src name
@@ -486,10 +492,9 @@ spec = do
     -- An absent secret has no text: in particular the text null prints
     -- as must not become a masked word everywhere in a log.
     it "registers nothing for a secret that is null" $ do
-      resetSecretRegistryForTests
-      r <- run "g(--x!!: String | Null = null): String | Null = x\nf() = g()" "f"
-      masked <- maskSecrets "value=null"
-      resetSecretRegistryForTests
+      rt <- newRuntime
+      r <- runIn rt mockRunner "g(--x!!: String | Null = null): String | Null = x\nf() = g()" "f"
+      masked <- maskSecrets (runtimeSecrets rt) "value=null"
       r `shouldSatisfy` isRight
       masked `shouldBe` "value=null"
 

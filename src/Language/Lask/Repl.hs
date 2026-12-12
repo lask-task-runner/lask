@@ -46,6 +46,7 @@ import Language.Lask.Runtime.Environment (mkCommandRunner, mkFileRunner, mkSessi
 import Language.Lask.Runtime.Image (lockPins, unlockedPins)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Eval (RtCtx (..), mkRtCtx, topValue)
+import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue, failureMessage)
@@ -148,54 +149,57 @@ runRepl modulePath = do
       then TIO.readFile modulePath
       else pure ""
   putStrLn "lask repl — :help for help, :reload to reload, :quit to exit"
-  runInputT defaultSettings (loop modulePath (Session baseSource []))
+  -- One run for the whole session, so a secret a line registered stays
+  -- masked in the lines after it (spec 12.8).
+  rt <- newRuntime
+  runInputT defaultSettings (loop rt modulePath (Session baseSource []))
 
-loop :: FilePath -> Session -> InputT IO ()
-loop modulePath session = do
+loop :: Runtime -> FilePath -> Session -> InputT IO ()
+loop rt modulePath session = do
   minput <- getInputLine "lask> "
   case classifyInput . T.pack <$> minput of
     Nothing -> pure ()
     Just InputQuit -> pure ()
-    Just InputBlank -> loop modulePath session
+    Just InputBlank -> loop rt modulePath session
     Just (InputBadArgs name) -> do
       outputStrLn ("error: " <> T.unpack name <> " takes no arguments")
-      loop modulePath session
+      loop rt modulePath session
     Just (InputUnknownCommand name) -> do
       outputStrLn ("error: unknown command '" <> T.unpack name <> "'; :help lists the commands")
-      loop modulePath session
+      loop rt modulePath session
     Just InputHelp -> do
       mapM_ outputStrLn helpLines
-      loop modulePath session
+      loop rt modulePath session
     Just InputReload -> do
       r <- liftIO (reloadSession modulePath session)
       case r of
         Left ReloadMissing -> do
           outputStrLn ("error: " <> modulePath <> " not found; the previous session is kept.")
-          loop modulePath session
+          loop rt modulePath session
         Left (ReloadInvalid ds) -> do
           mapM_ (outputStrLn . pretty) ds
           outputStrLn "reload failed; the previous session is kept."
-          loop modulePath session
+          loop rt modulePath session
         Left (ReloadConflict d ds) -> do
           mapM_ (outputStrLn . pretty . typedAt modulePath (typedChunks (sessionWith d) Nothing)) ds
           outputStrLn ("reload failed: the REPL declaration '" <> T.unpack d <> "' no longer compiles; the previous session is kept.")
-          loop modulePath session
+          loop rt modulePath session
         Right session' -> do
           outputStrLn ("Ok, reloaded " <> takeFileName modulePath <> "." <> reappliedNote (length (sessionDecls session')))
-          loop modulePath session'
+          loop rt modulePath session'
     Just (InputCode code) -> case parseExpr "<repl>" code of
       Right _ -> do
         -- Expression: bind it to a synthetic name and evaluate. It is
         -- not kept, so a reload never runs it again.
         let source' = sessionSource session <> "\n" <> resultName <> " = " <> code <> "\n"
-        r <- liftIO (evalSession modulePath (sessionBase session) source')
+        r <- liftIO (evalSession rt modulePath (sessionBase session) source')
         case r of
           Left ds -> mapM_ (outputStrLn . pretty . typedAt modulePath (typedChunks session (Just code))) ds
-          Right (Left lf) -> liftIO (maskFailure lf) >>= outputStrLn . renderFailure
+          Right (Left lf) -> liftIO (maskFailure (runtimeSecrets rt) lf) >>= outputStrLn . renderFailure
           Right (Right v) -> case v of
             VVoid -> pure ()
             _ -> outputStrLn (T.unpack (encodeValue v))
-        loop modulePath session
+        loop rt modulePath session
       Left _ -> do
         -- Declaration: accumulate it if the session still compiles.
         let session' = session {sessionDecls = sessionDecls session <> [code]}
@@ -203,8 +207,8 @@ loop modulePath session = do
         case r of
           Left ds -> do
             mapM_ (outputStrLn . pretty . typedAt modulePath (typedChunks session' Nothing)) ds
-            loop modulePath session
-          Right _ -> loop modulePath session'
+            loop rt modulePath session
+          Right _ -> loop rt modulePath session'
   where
     -- The session a conflicting declaration was re-applied in: the
     -- new base, and the declarations up to and including it.
@@ -248,8 +252,8 @@ typedStdin modulePath baseLines core =
     typed (Span start _) = equalFilePath (normalise (fileName start)) (normalise modulePath) && line start > baseLines
     typed NoSpan = False
 
-evalSession :: FilePath -> Text -> Text -> IO (Either [Diagnostic] (Either LaskFailure Value))
-evalSession modulePath base source = do
+evalSession :: Runtime -> FilePath -> Text -> Text -> IO (Either [Diagnostic] (Either LaskFailure Value))
+evalSession rt modulePath base source = do
   r <- compileSession modulePath base source
   case r of
     Left ds -> pure (Left ds)
@@ -263,11 +267,11 @@ evalSession modulePath base source = do
       lock <- either (const Nothing) id <$> loadLockFile (baseDir </> defaultLockFileName)
       let pins = unlockedPins (lockPins (maybe mempty lockImages lock))
       backend <- resolveBackend
-      runner <- mkCommandRunner backend pins baseDir (textCommandLog writeErr)
+      runner <- mkCommandRunner rt backend pins baseDir (textCommandLog writeErr)
       fileRunner <- mkFileRunner backend pins baseDir
       sessions <- mkSessionOpener backend pins baseDir
       secrets <- newSecretResolver
-      ctx0 <- mkRtCtx core "" (RtHooks runner fileRunner sessions (textLogSink writeErr) noAsyncTracker (readEnvVar secrets) noGuard)
+      ctx0 <- mkRtCtx rt core "" (RtHooks runner fileRunner sessions (textLogSink writeErr) noAsyncTracker (readEnvVar (runtimeSecrets rt) secrets) noGuard)
       -- Each use is held at run time to the constraints that cover it
       -- (spec 10.11), and one that is not within them ends the line.
       let cons = snd (withinConstraints (compiledProgram compiled))

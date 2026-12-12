@@ -11,23 +11,25 @@
 -- variables (a region, a log level) are not sensitive and masking them
 -- would only make logs harder to read.
 --
--- The registry is process-global (an 'unsafePerformIO'/'NOINLINE'
--- 'IORef', the standard idiom for cross-cutting runtime state), as
--- there is no natural threading path between the builtin evaluator
--- ("Language.Lask.Builtins.Impl") and command execution logging
--- ("Language.Lask.Runtime.Environment"). Values are matched by exact
+-- The registry belongs to a run: the host makes one, as part of the
+-- run's 'Language.Lask.Runtime.Context.Runtime', and gives it both to
+-- the evaluator, whose built-ins register into it, and to the command
+-- runner, whose log lines are masked against it. Two programs run in
+-- one process (an embedded program, the REPL, a test) neither see nor
+-- keep each other's secrets. Values are matched by exact
 -- substring (one shorter than 8 characters as a whole word only), so a registered secret stays masked wherever it later
 -- appears in a command string or relayed output line, however it got
 -- there (string interpolation, a shell variable assignment, ...) — but
 -- equally, a value that has been *transformed* since registration no
 -- longer matches (spec 12.8 records this limitation).
 module Language.Lask.Runtime.Secrets
-  ( registerSecret,
+  ( SecretRegistry,
+    newSecretRegistry,
+    registerSecret,
     maskSecrets,
     maskSecretsJson,
     maskValue,
     maskFailure,
-    resetSecretRegistryForTests,
   )
 where
 
@@ -35,7 +37,7 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
 import qualified Data.Aeson.KeyMap as KM
 import Data.Char (isAlphaNum)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (nub, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (..))
@@ -43,15 +45,17 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Builtins.Shell (ShellQuoting (..), shellEscape)
 import Language.Lask.Runtime.Value (EnvValue (..), LaskFailure (..), Value (..))
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | The fixed replacement text for a masked secret.
 mask :: Text
 mask = "***"
 
-{-# NOINLINE secretRegistry #-}
-secretRegistry :: IORef [Text]
-secretRegistry = unsafePerformIO (newIORef [])
+-- | The values a run masks in what it writes out.
+newtype SecretRegistry = SecretRegistry (IORef [Text])
+
+-- | An empty registry, for one run.
+newSecretRegistry :: IO SecretRegistry
+newSecretRegistry = SecretRegistry <$> newIORef []
 
 -- | Registers a value as sensitive. The one call site is the
 -- @mark_secret@ builtin, which @!!@ desugars to (spec 6.10).
@@ -75,10 +79,10 @@ secretRegistry = unsafePerformIO (newIORef [])
 -- hole (spec 6.6) and @shell_quote@ (15.5) writes it, where that
 -- differs from the value: that is the form a command line carries, and
 -- the value itself is no longer a substring of it.
-registerSecret :: Text -> IO ()
-registerSecret value
+registerSecret :: SecretRegistry -> Text -> IO ()
+registerSecret (SecretRegistry ref) value
   | T.null value = pure ()
-  | otherwise = atomicModifyIORef' secretRegistry (\vs -> (value : quoted <> fragments <> vs, ()))
+  | otherwise = atomicModifyIORef' ref (\vs -> (value : quoted <> fragments <> vs, ()))
   where
     quoted = nub [e | e <- map (`shellEscape` value) [QuoteSingle, QuoteDouble], e /= value]
     fragments
@@ -110,9 +114,9 @@ minLineLength = 8
 -- retained result can be forced against a later registry than the one
 -- in effect when the line was produced. In IO the read is ordered with
 -- respect to 'registerSecret' by construction.
-maskSecrets :: Text -> IO Text
-maskSecrets input = do
-  secrets <- readIORef secretRegistry
+maskSecrets :: SecretRegistry -> Text -> IO Text
+maskSecrets (SecretRegistry ref) input = do
+  secrets <- readIORef ref
   let ordered = sortOn (Down . T.length) secrets
       replace s
         | T.length s < minLineLength = replaceWhole s mask
@@ -125,38 +129,40 @@ maskSecrets input = do
 -- @docker@ environment may pass variables to the container, so a
 -- secret can reach the log through the environment value as easily as
 -- through the command string.
-maskSecretsJson :: A.Value -> IO A.Value
-maskSecretsJson v = case v of
-  A.String t -> A.String <$> maskSecrets t
-  A.Array xs -> A.Array <$> traverse maskSecretsJson xs
-  A.Object o ->
-    fmap (A.Object . KM.fromList) . traverse entry $ KM.toList o
-  _ -> pure v
+maskSecretsJson :: SecretRegistry -> A.Value -> IO A.Value
+maskSecretsJson reg = go
   where
-    entry (k, x) = (,) <$> (AK.fromText <$> maskSecrets (AK.toText k)) <*> maskSecretsJson x
+    go v = case v of
+      A.String t -> A.String <$> maskSecrets reg t
+      A.Array xs -> A.Array <$> traverse go xs
+      A.Object o ->
+        fmap (A.Object . KM.fromList) . traverse entry $ KM.toList o
+      _ -> pure v
+    entry (k, x) = (,) <$> (AK.fromText <$> maskSecrets reg (AK.toText k)) <*> go x
 
 -- | 'maskSecrets' over every string a value holds, map keys included.
 -- For a value about to be written to stderr — an event's arguments or
 -- result, or an error value in a diagnostic — and never for one the
 -- program goes on to use.
-maskValue :: Value -> IO Value
-maskValue v = case v of
-  VString t -> VString <$> maskSecrets t
-  VArray xs -> VArray <$> traverse maskValue xs
-  VMap m -> VMap . Map.fromList <$> traverse entry (Map.toList m)
-  VRecord m -> VRecord <$> traverse maskValue m
-  VEnv (EnvValue kind params) -> VEnv . EnvValue kind <$> traverse maskValue params
-  _ -> pure v
+maskValue :: SecretRegistry -> Value -> IO Value
+maskValue reg = go
   where
-    entry (k, x) = (,) <$> maskSecrets k <*> maskValue x
+    go v = case v of
+      VString t -> VString <$> maskSecrets reg t
+      VArray xs -> VArray <$> traverse go xs
+      VMap m -> VMap . Map.fromList <$> traverse entry (Map.toList m)
+      VRecord m -> VRecord <$> traverse go m
+      VEnv (EnvValue kind params) -> VEnv . EnvValue kind <$> traverse go params
+      _ -> pure v
+    entry (k, x) = (,) <$> maskSecrets reg k <*> go x
 
 -- | A failure as an error diagnostic reports it (spec 12.8, 14.3): its
 -- error value and stack frames masked. Only for the copy written out;
 -- a failure the program can still catch keeps its real value.
-maskFailure :: LaskFailure -> IO LaskFailure
-maskFailure lf = do
-  err <- maskValue (lfError lf)
-  frames <- traverse maskSecrets (lfFrames lf)
+maskFailure :: SecretRegistry -> LaskFailure -> IO LaskFailure
+maskFailure reg lf = do
+  err <- maskValue reg (lfError lf)
+  frames <- traverse (maskSecrets reg) (lfFrames lf)
   pure lf {lfError = err, lfFrames = frames}
 
 -- | As 'replaceAll', for an occurrence that stands as a word of its
@@ -200,9 +206,3 @@ replaceAll :: Text -> Text -> Text -> Text
 replaceAll needle replacement haystack
   | T.null needle = haystack
   | otherwise = T.intercalate replacement (T.splitOn needle haystack)
-
--- | Test-only: clears the registry so specs don't leak secrets into
--- each other across the shared test process (the registry is
--- process-global; see the module note above).
-resetSecretRegistryForTests :: IO ()
-resetSecretRegistryForTests = writeIORef secretRegistry []

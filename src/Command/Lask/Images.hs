@@ -43,6 +43,7 @@ import Language.Lask.Runtime.EgressProxy (embeddedProxyImage)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Container (ContainerBackend (..), MountError (..), RunSpec (..), resolveBaseMounts, resolveVolumes)
 import Language.Lask.Runtime.Environment (ResolvedEnv (..), resolveEnv)
+import Language.Lask.Runtime.Context (Runtime, newRuntime)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx)
 import Language.Lask.Runtime.Image
 import Language.Lask.Runtime.Value (EnvValue, LaskFailure, Value (..), ioFailure)
@@ -294,10 +295,11 @@ data Probed
 
 -- | Evaluate the environment of a command declaration as @lask cmd@
 -- does (spec 11.8): nothing runs, no file is touched, and a secret
--- reference stays unresolved.
-evalCommandEnv :: (Text -> IO (Maybe Text)) -> CoreProgram -> Core -> IO (Either LaskFailure EnvValue)
-evalCommandEnv readEnv core c = do
-  ctx <- mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker readEnv noGuard)
+-- reference stays unresolved. A secret it marks is registered in the
+-- given run, the one the command then runs in.
+evalCommandEnv :: Runtime -> (Text -> IO (Maybe Text)) -> CoreProgram -> Core -> IO (Either LaskFailure EnvValue)
+evalCommandEnv rt readEnv core c = do
+  ctx <- mkRtCtx rt core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker readEnv noGuard)
   r <- try (evalCore ctx Map.empty c)
   pure $ case r of
     Left lf -> Left lf
@@ -315,7 +317,8 @@ evalCommandEnv readEnv core c = do
 -- one that does not evaluate: those words are not probed.
 commandImage :: CoreProgram -> Core -> IO (Maybe (Text, Map Text Value))
 commandImage core c = do
-  r <- evalCommandEnv readEnvVarUnresolved core c
+  rt <- newRuntime
+  r <- evalCommandEnv rt readEnvVarUnresolved core c
   pure $ case r >>= resolveEnv of
     Right (ResolvedDocker ref opts)
       | not (Map.member "platform" opts) -> Just (registryKey ref, opts)

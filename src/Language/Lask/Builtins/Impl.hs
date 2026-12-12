@@ -49,6 +49,7 @@ import Language.Lask.Obs.Events (summarizeValue)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker (..), siteOf)
 import Language.Lask.Runtime.CancelScope (cancelScope, spawnInScopes, withScope)
 import Language.Lask.Runtime.Guard (Guard)
+import Language.Lask.Runtime.Context (Runtime (..))
 import Language.Lask.Runtime.Secrets (maskSecrets, registerSecret)
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Number.Exact (power, roundHalfEven, squareRoot)
@@ -118,8 +119,10 @@ data RtHooks = RtHooks
     hookGuard :: Guard
   }
 
-callBuiltin :: Apply -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
-callBuiltin apply hooks name args _kwArgs = case (name, args) of
+-- | Call a built-in function in a run, whose 'Runtime' it registers
+-- secrets into and masks what it logs against (spec 12.8).
+callBuiltin :: Apply -> Runtime -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
+callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
   -- 15.2 numeric ---------------------------------------------------------
   ("add", [VNumber a, VNumber b]) -> VNumber <$> arithResult "add" (a + b)
   ("sub", [VNumber a, VNumber b]) -> VNumber <$> arithResult "sub" (a - b)
@@ -318,7 +321,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
           ]
   ("shell_quote", [VString v]) -> pure (VString (shellQuote v))
   ("with_container", [VEnv env, body]) ->
-    hookSession hooks (hookGuard hooks) (\m -> maskSecrets m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
+    hookSession hooks (hookGuard hooks) (\m -> maskSecrets (runtimeSecrets rt) m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
   -- A hole of a command string marked as substituted as it is (6.6).
   (n, [VString v]) | n == rawBuiltin -> pure (VString v)
   -- The escaping 6.6 gives every other hole, for the quoting it is in.
@@ -380,6 +383,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
               Right _ -> pure ()
               Left failure ->
                 maskSecrets
+                  (runtimeSecrets rt)
                   ( "a finally block run after its body was abandoned failed with "
                       <> maybe "E-RUNTIME" codeText (lfCode failure)
                       <> ": "
@@ -488,7 +492,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- The desugaring target of `!!` secret bindings (spec 6.10): register
   -- the value for log masking (12.8) and hand it back untouched.
   ("mark_secret", [VString value]) -> do
-    registerSecret value
+    registerSecret (runtimeSecrets rt) value
     pure (VString value)
   -- An absent secret has no text to mask, so nothing is registered: in
   -- particular not the text an absent value would print as.
@@ -505,7 +509,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- 15.12 diagnostic output. Masked at the source, so no sink can
   -- retain an unmasked copy (spec 12.8).
   ("log", [VString message]) -> do
-    masked <- maskSecrets message
+    masked <- maskSecrets (runtimeSecrets rt) message
     hookLog hooks masked
     pure VVoid
   -- 15.13 nondeterministic -----------------------------------------------
@@ -734,7 +738,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
           case (ok, ds) of
             (True, _) -> pure v
             (False, []) -> do
-              lastValue <- maskSecrets (TE.decodeUtf8 (BL.toStrict (A.encode (summarizeValue v))))
+              lastValue <- maskSecrets (runtimeSecrets rt) (TE.decodeUtf8 (BL.toStrict (A.encode (summarizeValue v))))
               throwIO . waitFailure ERuntimeUntilExhausted $
                 "condition not met after " <> tshow total <> " checks; last value: " <> lastValue
             (False, d : rest) -> do

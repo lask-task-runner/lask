@@ -12,7 +12,7 @@ import Data.IORef (readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import Language.Lask.ErrorCode (ErrorCode (..))
-import Language.Lask.Runtime.Secrets (maskSecrets, resetSecretRegistryForTests)
+import Language.Lask.Runtime.Secrets (SecretRegistry, maskSecrets, newSecretRegistry)
 import Language.Lask.Runtime.Value (LaskFailure (..))
 import Language.Lask.SecretStore.Resolve
 import Language.Lask.SecretStore.Types
@@ -83,15 +83,16 @@ spec = do
     it "reads a secret once per run, so the fields of a dynamic secret agree" $
       withFakeVault $ \fv -> do
         sr <- newSecretResolverWith (Map.fromList (vaultEnv fv <> dynamicPair))
-        values <- mapConcurrently (readEnvVar sr) (concat (replicate 5 ["AK", "SK"]))
+        reg <- newSecretRegistry
+        values <- mapConcurrently (readEnvVar reg sr) (concat (replicate 5 ["AK", "SK"]))
         values `shouldBe` concat (replicate 5 [Just "AK1", Just "SK1"])
         requestsTo fv "GET aws/creds/deploy" `shouldReturn` 1
         requestsTo fv "GET auth/token/lookup-self" `shouldReturn` 1
     it "registers a resolved value for masking" $
       withFakeVault $ \fv -> do
-        resetSecretRegistryForTests
-        _ <- resolveWith (vaultEnv fv <> [("X", "{vault://secret/app#password}")]) "X"
-        maskSecrets "echo v2pass" `shouldReturn` "echo ***"
+        reg <- newSecretRegistry
+        _ <- resolveIn reg (vaultEnv fv <> [("X", "{vault://secret/app#password}")]) "X"
+        maskSecrets reg "echo v2pass" `shouldReturn` "echo ***"
     it "names a missing field, path or version" $
       withFakeVault $ \fv -> do
         field <- resolveWith (vaultEnv fv <> [("X", "{vault://secret/app#nope}")]) "X"
@@ -193,8 +194,14 @@ vaultEnvWith fv extra =
 
 resolveWith :: [(String, String)] -> Text -> IO (Either LaskFailure (Maybe Text))
 resolveWith env name = do
+  reg <- newSecretRegistry
+  resolveIn reg env name
+
+-- | 'resolveWith', registering what it resolves in the given registry.
+resolveIn :: SecretRegistry -> [(String, String)] -> Text -> IO (Either LaskFailure (Maybe Text))
+resolveIn reg env name = do
   sr <- newSecretResolverWith (Map.fromList env)
-  try (readEnvVar sr name)
+  try (readEnvVar reg sr name)
 
 shouldFailWith :: (Show a) => Either LaskFailure a -> ErrorCode -> Expectation
 shouldFailWith r code = case r of

@@ -16,7 +16,8 @@ import Language.Lask.Runtime.Container
 import Language.Lask.Runtime.Environment
 import Language.Lask.Runtime.Guard (noGuard)
 import Language.Lask.Runtime.Image (ImagePins, Recipe (..), recipeTag, unlockedPins)
-import Language.Lask.Runtime.Secrets (registerSecret, resetSecretRegistryForTests)
+import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
+import Language.Lask.Runtime.Secrets (registerSecret)
 import Language.Lask.Runtime.Value
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel)
@@ -423,7 +424,8 @@ spec = do
 
   describe "local execution (spec 8.7, real process)" $ do
     it "runs a local command and captures streams and exit code" $ do
-      runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" noCommandLog
+      rt <- newRuntime
+      runner <- ($ noGuard) <$> mkCommandRunner rt docker noPins "/tmp" noCommandLog
       r <- runner (env "local" []) "echo out; echo err 1>&2; exit 3"
       case r of
         Right (code, out, errOut) -> do
@@ -432,23 +434,26 @@ spec = do
           errOut `shouldBe` "err\n"
         Left lf -> expectationFailure (show lf)
     it "uses the base directory as the working directory" $ do
-      runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" noCommandLog
+      rt <- newRuntime
+      runner <- ($ noGuard) <$> mkCommandRunner rt docker noPins "/tmp" noCommandLog
       r <- runner (env "local" []) "pwd"
       case r of
         Right (0, out, _) -> out `shouldSatisfy` (\o -> o == "/tmp\n" || o == "/private/tmp\n")
         other -> expectationFailure (show other)
 
   describe "command execution log relay (spec 12.3)" $ do
-    let mkLoggedRunner = do
+    let mkLoggedRunner = newRuntime >>= mkLoggedRunnerIn
+        mkLoggedRunnerIn rt = do
           logRef <- newIORef []
           -- The runner relays stdout and stderr from two concurrent
           -- threads, so a sink must be atomic: a plain read-modify-write
           -- here loses entries.
           let sink cl = atomicModifyIORef' logRef (\ls -> (ls <> [cl], ()))
-          runner <- ($ noGuard) <$> mkCommandRunner docker noPins "/tmp" sink
+          runner <- ($ noGuard) <$> mkCommandRunner rt docker noPins "/tmp" sink
           pure (runner, readIORef logRef)
-        runWithLog cmd = do
-          (runner, readLog) <- mkLoggedRunner
+        runWithLog cmd = newRuntime >>= \rt -> runWithLogIn rt cmd
+        runWithLogIn rt cmd = do
+          (runner, readLog) <- mkLoggedRunnerIn rt
           r <- runner (env "local" []) cmd
           entries <- readLog
           pure (r, entries)
@@ -493,10 +498,9 @@ spec = do
       execsOf "echo b" `shouldSatisfy` all (== 2)
 
     it "masks a registered secret out of the log without touching the captured result (spec 12.8)" $ do
-      resetSecretRegistryForTests
-      registerSecret "sup3rsecret"
-      (r, entries) <- runWithLog "echo sup3rsecret; echo sup3rsecret 1>&2"
-      resetSecretRegistryForTests
+      rt <- newRuntime
+      registerSecret (runtimeSecrets rt) "sup3rsecret"
+      (r, entries) <- runWithLogIn rt "echo sup3rsecret; echo sup3rsecret 1>&2"
       case r of
         Right (0, out, errOut) -> do
           -- The value returned to the running program is the real one.
@@ -513,7 +517,8 @@ spec = do
     it "stops the command and what it started when its thread is cancelled, and logs it as killed" $
       withSystemTempDirectory "lask-stop" $ \dir -> do
         logRef <- newIORef []
-        runner <- ($ noGuard) <$> mkCommandRunner docker noPins dir (\cl -> atomicModifyIORef' logRef (\ls -> (ls <> [clKind cl], ())))
+        rt <- newRuntime
+        runner <- ($ noGuard) <$> mkCommandRunner rt docker noPins dir (\cl -> atomicModifyIORef' logRef (\ls -> (ls <> [clKind cl], ())))
         -- The shell and the child it leaves in the background both
         -- record themselves, so both can be looked for afterwards.
         a <- async (runner (env "local" []) "echo $$ > pids; sleep 30 & echo $! >> pids; wait")
