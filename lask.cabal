@@ -123,6 +123,7 @@ library
       Language.Lask.Utils
       Language.LSP.Lask
       Language.LSP.Lask.Context
+      Language.LSP.Lask.Definition
   other-modules:
       Paths_lask
   hs-source-dirs:

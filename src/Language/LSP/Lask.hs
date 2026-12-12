@@ -21,6 +21,7 @@ module Language.LSP.Lask
     hoverMarkdown,
     completionAt,
     completionTriggered,
+    definitionsAt,
     documentDiagnostics,
     quickFixes,
     formattingEdits,
@@ -74,6 +75,7 @@ import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Syntax.Printer (formatSource)
 import Language.Lask.Syntax.Scope (enclosingCallArgs, localsAt)
 import Language.LSP.Lask.Context (Fields (..), Where (..), whereAt)
+import Language.LSP.Lask.Definition (Target (..), definitionAt)
 import Language.Lask.Core.Access (accessFieldNames)
 import Language.Lask.Types (Type (..), renderBound, renderType)
 import System.Exit (ExitCode (ExitFailure), exitSuccess, exitWith)
@@ -221,6 +223,15 @@ handle logger =
           Just file -> do
             items <- liftIO $ completionTriggered trigger path (virtualFileText file) pos
             responder $ Right $ LSP.InL items,
+      requestHandler LSP.SMethod_TextDocumentDefinition $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR $ LSP.InR LSP.Null
+          Just file -> do
+            locs <- liftIO $ definitionsAt (uriPath uri) (virtualFileText file) pos
+            responder $ Right $ LSP.InL $ LSP.Definition $ LSP.InR locs,
       requestHandler LSP.SMethod_TextDocumentCodeAction $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
             diags = req ^. LSP.params . LSP.context . LSP.diagnostics
@@ -719,6 +730,21 @@ rangeToUtf16 ls (Range a b) = Range (toUtf16 ls a) (toUtf16 ls b)
 rangeFromUtf16 :: DocLines -> Range -> Range
 rangeFromUtf16 ls (Range a b) = Range (fromUtf16 ls a) (fromUtf16 ls b)
 
+-- Definition ----------------------------------------------------------------
+
+-- | Where the name at a document position is declared (go to
+-- definition), in this document or in any module the program loads.
+definitionsAt :: FilePath -> Text -> Position -> IO [LSP.Location]
+definitionsAt path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  targets <- definitionAt path src (fromIntegral l + 1) (fromIntegral c + 1)
+  pure
+    [ LSP.Location
+        (LSP.filePathToUri (targetPath t))
+        (rangeToUtf16 (docLines (targetSource t)) (toRange (targetSpan t)))
+    | t <- targets
+    ]
+
 -- Hover -----------------------------------------------------------------------
 
 -- | The environment dispatch derived, shown in the notation the author
@@ -1145,7 +1171,11 @@ commandParts start = go start ""
 languageCompletion :: FilePath -> Text -> Position -> IO [CompletionItem]
 languageCompletion path src (Position pl pc)
   | afterDot = do
-      p <- compileTextPartial path (if context == InType then healedQualifiedType else healedDot)
+      p <- compileTextPartial path $ case context of
+        InType -> healedQualified "Any"
+        -- An inline constraint keeps the declaration whole.
+        InWithin -> healedQualified "{}"
+        _ -> healedDot
       pure (items (dotCands p))
   | InFields f seen <- context = pure (items (fieldCands f seen))
   | InType <- context = do
@@ -1232,9 +1262,9 @@ languageCompletion path src (Position pl pc)
     -- The dot and the partial member name are dropped entirely, so the
     -- receiver keeps its own type instead of becoming a bad selection.
     healedDot = replaceLine (\l -> T.take dotCol l <> T.drop col l)
-    -- A namespace is no type: the qualified name as a whole is
-    -- replaced.
-    healedQualifiedType = replaceLine (\l -> T.take (dotCol - maybe 0 T.length qualifier) l <> "Any" <> T.drop col l)
+    -- A namespace is no type, nor an access constraint: the qualified
+    -- name as a whole is replaced.
+    healedQualified placeholder = replaceLine (\l -> T.take (dotCol - maybe 0 T.length qualifier) l <> placeholder <> T.drop col l)
 
     cursor = S.Position path (lineIdx + 1) (startCol + 1)
     -- The last character of the receiver, for the hover lookup.
@@ -1305,6 +1335,7 @@ languageCompletion path src (Position pl pc)
           Nothing -> []
           Just q
             | InType <- context -> [c | c <- namespaceCands p (scopeFor p) q, candKind c == CompletionItemKind_Interface]
+            | InWithin <- context -> namespaceAccessCands p (scopeFor p) q
             | otherwise -> case namespaceCands p (scopeFor p) q of
                 [] -> recordCands p
                 cs -> cs
@@ -1455,11 +1486,33 @@ languageCompletion path src (Position pl pc)
         | (n, tgt) <- Map.toList (gsTypes gs),
           isAccess p tgt
         ]
+          -- A namespace an access constraint may be qualified with.
+          <> [ Cand n CompletionItemKind_Module Nothing Nothing 4
+             | (n, key) <- Map.toList (gsNamespaces gs),
+               not (null (accessMembers p key))
+             ]
       Nothing ->
         [ Cand n CompletionItemKind_Constant Nothing Nothing 2
         | m <- maybeToList (partialModule p),
           AST.Decl _ (AST.DAccess n _) <- AST.moduleDecls m
         ]
+
+    -- The access constraints a namespace makes public.
+    namespaceAccessCands p scope q =
+      [ Cand n CompletionItemKind_Constant Nothing Nothing 4
+      | gs <- maybeToList scope,
+        key <- maybeToList (Map.lookup q (gsNamespaces gs)),
+        n <- accessMembers p key
+      ]
+
+    accessMembers p key =
+      [ n
+      | prog <- maybeToList (partialProgram p),
+        lm <- maybeToList (Map.lookup key (progModules prog)),
+        n <- Set.toList (pubTypes (modulePublics lm)),
+        tgt <- maybeToList (Map.lookup key (partialScopes p) >>= Map.lookup n . gsTypes),
+        isAccess p tgt
+      ]
 
     -- The type parameters of the declaration the cursor is in.
     typeParamsAt p =

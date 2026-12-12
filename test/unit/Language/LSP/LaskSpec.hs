@@ -10,7 +10,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Language.LSP.Lask (completionAt, completionTriggered, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
+import Language.LSP.Lask (completionAt, completionTriggered, definitionsAt, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
 import qualified Language.LSP.Protocol.Lens as L
 import Language.LSP.Protocol.Types
 import Language.Lask (checkText)
@@ -643,6 +643,24 @@ spec = do
       let src = "access Sealed = { secrets: false }\ntype Pair = Record<a: Number>\nf() within S = 1"
       ls <- labels "test.lask" src 2 12
       ls `shouldBe` ["Sealed"]
+    it "offers the namespaces that hold access constraints after within" $
+      withSystemTempDirectory "lask-completion" $ \dir -> do
+        writeFile (dir </> "acc.lask") "access Sealed = { secrets: false }\nlimit = 1\n"
+        writeFile (dir </> "lib.lask") "type Point = Record<x: Number>\n"
+        let src = "import * as acc from \"./acc.lask\"\nimport * as lib from \"./lib.lask\"\nf() within a = 1"
+        ls <- labels (dir </> "main.lask") src 2 12
+        ls `shouldSatisfy` elem "acc"
+        ls `shouldSatisfy` notElem "lib"
+    it "offers a namespace's access constraints, and nothing else, after a dot in within" $
+      withSystemTempDirectory "lask-completion" $ \dir -> do
+        writeFile (dir </> "acc.lask") "access Sealed = { secrets: false }\naccess Offline = { outbound: false }\ntype Point = Record<x: Number>\nlimit = 1\n"
+        let imp = "import * as acc from \"./acc.lask\"\n"
+        ls1 <- labels (dir </> "main.lask") (imp <> "f() within acc. = 1") 1 15
+        sort ls1 `shouldBe` ["Offline", "Sealed"]
+        ls2 <- labels (dir </> "main.lask") (imp <> "f() within acc.Sealed & acc.O = 1") 1 29
+        sort ls2 `shouldBe` ["Offline", "Sealed"]
+        ls3 <- labels (dir </> "main.lask") (imp <> "within acc.\nf() = 1") 1 11
+        sort ls3 `shouldBe` ["Offline", "Sealed"]
     it "offers no access constraint as a type" $ do
       let src = "access Sealed = { secrets: false }\nf(x: S) = x"
       ls <- labels "test.lask" src 1 6
@@ -676,6 +694,68 @@ spec = do
       ls <- labels "test.lask" "f() w" 0 5
       ls `shouldSatisfy` elem "within"
       ls `shouldSatisfy` elem "where"
+
+  describe "go to definition" $ do
+    let lib = "access Sealed = { secrets: false }\ntype Point = Record<x: Number>\ndouble(n: Number): Number = n * 2\n"
+        outer = "export * as lib from \"./lib.lask\"\n"
+        mainSrc =
+          T.unlines
+            [ "import * as m from \"./lib.lask\"",
+              "import * as o from \"./outer.lask\"",
+              "f(p: m.Point): Number within m.Sealed = m.double(1)",
+              "g(): Number = o.lib.double(2)",
+              "h(double: Number): Number = double",
+              "k(): Number = f({ x: 1 }) + g()"
+            ]
+        withProject act = withSystemTempDirectory "lask-definition" $ \dir -> do
+          writeFile (dir </> "lib.lask") lib
+          writeFile (dir </> "outer.lask") outer
+          act dir
+        at dir l c = do
+          locs <- definitionsAt (dir </> "main.lask") mainSrc (Position l c)
+          pure [(uriToFilePath (loc ^. L.uri), loc ^. L.range . L.start) | loc <- locs]
+        inLib dir l c = [(Just (dir </> "lib.lask"), Position l c)]
+    it "goes to a declaration through a namespace, in another module" $
+      withProject $ \dir -> do
+        at dir 2 8 `shouldReturn` inLib dir 1 5
+        at dir 2 32 `shouldReturn` inLib dir 0 7
+        at dir 2 44 `shouldReturn` inLib dir 2 0
+    it "follows a namespace re-exported by another module" $
+      withProject $ \dir -> do
+        at dir 3 22 `shouldReturn` inLib dir 2 0
+        at dir 3 16 `shouldReturn` inLib dir 0 0
+    it "goes to the module a namespace or an import path names" $
+      withProject $ \dir -> do
+        at dir 2 5 `shouldReturn` inLib dir 0 0
+        at dir 0 22 `shouldReturn` inLib dir 0 0
+        at dir 1 20 `shouldReturn` [(Just (dir </> "outer.lask"), Position 0 0)]
+    it "goes to a declaration of this module" $
+      withProject $ \dir -> do
+        at dir 5 14 `shouldReturn` [(Just (dir </> "main.lask"), Position 2 0)]
+        -- The cursor just past the name.
+        at dir 5 29 `shouldReturn` [(Just (dir </> "main.lask"), Position 3 0)]
+    it "goes to a name written in the environment of a command" $
+      withSystemTempDirectory "lask-definition" $ \dir -> do
+        writeFile (dir </> "lib.lask") lib
+        let src = "import * as m from \"./lib.lask\"\nenv = #alpine:3.22\nx() = $[env] echo #{m.double(1)}\n"
+        locs <- definitionsAt (dir </> "main.lask") src (Position 2 9)
+        [loc ^. L.range . L.start | loc <- locs] `shouldBe` [Position 1 0]
+        locs2 <- definitionsAt (dir </> "main.lask") src (Position 2 25)
+        [(uriToFilePath (loc ^. L.uri), loc ^. L.range . L.start) | loc <- locs2] `shouldBe` [(Just (dir </> "lib.lask"), Position 2 0)]
+    it "goes to the command declaration of a command word, through the modules that import it" $
+      withSystemTempDirectory "lask-definition" $ \dir -> do
+        writeFile (dir </> "tools.lask") "command { \"jq\" } on #alpine:3.22\n"
+        writeFile (dir </> "outer.lask") "export command { \"jq\" } from \"./tools.lask\"\n"
+        let src = "import command { \"jq\" } from \"./outer.lask\"\nx() = ${ jq . }\n"
+            target = [(Just (dir </> "tools.lask"), Range (Position 0 10) (Position 0 14))]
+            at l c = do
+              locs <- definitionsAt (dir </> "main.lask") src (Position l c)
+              pure [(uriToFilePath (loc ^. L.uri), loc ^. L.range) | loc <- locs]
+        at 1 10 `shouldReturn` target
+        at 0 18 `shouldReturn` target
+    it "takes a local binding for none of the declarations it shadows" $
+      withProject $ \dir ->
+        at dir 4 30 `shouldReturn` []
 
   describe "completion edge cases" $ do
     it "offers builtins in an empty document" $ do
