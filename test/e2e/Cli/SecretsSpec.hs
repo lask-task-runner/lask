@@ -4,6 +4,11 @@
 module Cli.SecretsSpec (spec) where
 
 import Data.IORef (readIORef)
+import Data.Maybe (fromMaybe)
+import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
+import System.Environment (lookupEnv)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Support.FakeVault (FakeVault (..), requestsTo, withFakeVault)
 import Support.Harness
 import Test.Hspec
@@ -81,3 +86,18 @@ spec = beforeAll findLask $ do
         bad <- runLaskEnv lask dir (refs <> vaultWith fv "nope") ["secrets", "check"] ""
         resExit bad `shouldBe` 3
         resOut bad `shouldContain` "not checked: the store is not available"
+
+    it "resolves a store spoken to through its CLI the same way, and masks the value" $ \lask ->
+      withSystemTempDirectory "fake-op" $ \bin -> withProject proj $ \dir -> do
+        let op = bin </> "op"
+        writeFile op "#!/bin/sh\n[ \"$1 $2 $3\" = 'read --no-newline op://Private/db/password' ] && printf 'op-pass' && exit 0\necho '[ERROR] 2026/01/01 00:00:00 \"Work\" isn'\\''t a vault in this account' >&2\nexit 1\n"
+        getPermissions op >>= setPermissions op . setOwnerExecutable True
+        path <- fromMaybe "" <$> lookupEnv "PATH"
+        let env = [("PW", "{op://Private/db/password}"), ("LASK_SECRETS", "op"), ("PATH", bin <> ":" <> path)]
+        r <- runLaskEnv lask dir env ["run", "show"] ""
+        resExit r `shouldBe` 0
+        resErr r `shouldContain` "pw ***"
+        resErr r `shouldNotContain` "op-pass"
+        bad <- runLaskEnv lask dir (("PW", "{op://Work/db/password}") : drop 1 env) ["eval", "pw"] ""
+        resExit bad `shouldBe` 3
+        resErr bad `shouldContain` "E-IO-SECRET-NOT-FOUND: environment variable 'PW': op: \"Work\" isn't a vault in this account"

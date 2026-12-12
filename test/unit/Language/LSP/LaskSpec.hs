@@ -3,6 +3,7 @@
 module Language.LSP.LaskSpec (spec) where
 
 import Control.Lens ((^.))
+import qualified Data.Aeson as A
 import Control.Monad (forM_, unless)
 import Data.Char (isDigit)
 import Data.List (nub, sort)
@@ -10,10 +11,11 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Language.LSP.Lask (completionAt, completionTriggered, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
+import Language.LSP.Lask (Config (..), parseConfigFrom, completionAt, completionTriggered, definitionsAt, documentSymbols, prepareRenameFor, referencesFor, renameEdits, signatureHelpAt, documentDiagnostics, formattingEdits, hoverAt, inlayHintsIn, lexSemanticTokens, quickFixes, semanticTokens, uriPath)
 import qualified Language.LSP.Protocol.Lens as L
 import Language.LSP.Protocol.Types
 import Language.Lask (checkText)
+import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -196,6 +198,15 @@ spec = do
       ts <- semTokens "test.lask" "f() = $[#local] go test\n"
       let inCommand = [t | t@(l, c, _, typ) <- ts, l == 0, c > 15, typ == SemanticTokenTypes_Function]
       inCommand `shouldBe` []
+
+  describe "settings (spec 11.13)" $ do
+    let on = Config {cfgInlayHints = True}
+    it "reads inlayHints, and keeps a setting left out" $ do
+      parseConfigFrom on (A.object ["inlayHints" A..= False]) `shouldBe` Right (Config False)
+      parseConfigFrom (Config False) (A.object []) `shouldBe` Right (Config False)
+      parseConfigFrom on A.Null `shouldBe` Right on
+    it "rejects a setting of the wrong type" $
+      parseConfigFrom on (A.object ["inlayHints" A..= ("no" :: Text)]) `shouldSatisfy` either (const True) (const False)
 
   describe "inlay hints (spec 10.9)" $ do
     it "shows the environment dispatch derived, in the notation of the source" $ do
@@ -643,6 +654,24 @@ spec = do
       let src = "access Sealed = { secrets: false }\ntype Pair = Record<a: Number>\nf() within S = 1"
       ls <- labels "test.lask" src 2 12
       ls `shouldBe` ["Sealed"]
+    it "offers the namespaces that hold access constraints after within" $
+      withSystemTempDirectory "lask-completion" $ \dir -> do
+        writeFile (dir </> "acc.lask") "access Sealed = { secrets: false }\nlimit = 1\n"
+        writeFile (dir </> "lib.lask") "type Point = Record<x: Number>\n"
+        let src = "import * as acc from \"./acc.lask\"\nimport * as lib from \"./lib.lask\"\nf() within a = 1"
+        ls <- labels (dir </> "main.lask") src 2 12
+        ls `shouldSatisfy` elem "acc"
+        ls `shouldSatisfy` notElem "lib"
+    it "offers a namespace's access constraints, and nothing else, after a dot in within" $
+      withSystemTempDirectory "lask-completion" $ \dir -> do
+        writeFile (dir </> "acc.lask") "access Sealed = { secrets: false }\naccess Offline = { outbound: false }\ntype Point = Record<x: Number>\nlimit = 1\n"
+        let imp = "import * as acc from \"./acc.lask\"\n"
+        ls1 <- labels (dir </> "main.lask") (imp <> "f() within acc. = 1") 1 15
+        sort ls1 `shouldBe` ["Offline", "Sealed"]
+        ls2 <- labels (dir </> "main.lask") (imp <> "f() within acc.Sealed & acc.O = 1") 1 29
+        sort ls2 `shouldBe` ["Offline", "Sealed"]
+        ls3 <- labels (dir </> "main.lask") (imp <> "within acc.\nf() = 1") 1 11
+        sort ls3 `shouldBe` ["Offline", "Sealed"]
     it "offers no access constraint as a type" $ do
       let src = "access Sealed = { secrets: false }\nf(x: S) = x"
       ls <- labels "test.lask" src 1 6
@@ -676,6 +705,277 @@ spec = do
       ls <- labels "test.lask" "f() w" 0 5
       ls `shouldSatisfy` elem "within"
       ls `shouldSatisfy` elem "where"
+
+  describe "go to definition" $ do
+    let lib = "access Sealed = { secrets: false }\ntype Point = Record<x: Number>\ndouble(n: Number): Number = n * 2\n"
+        outer = "export * as lib from \"./lib.lask\"\n"
+        mainSrc =
+          T.unlines
+            [ "import * as m from \"./lib.lask\"",
+              "import * as o from \"./outer.lask\"",
+              "f(p: m.Point): Number within m.Sealed = m.double(1)",
+              "g(): Number = o.lib.double(2)",
+              "h(double: Number): Number = double",
+              "k(): Number = f({ x: 1 }) + g()"
+            ]
+        withProject act = withSystemTempDirectory "lask-definition" $ \dir -> do
+          writeFile (dir </> "lib.lask") lib
+          writeFile (dir </> "outer.lask") outer
+          act dir
+        at dir l c = do
+          locs <- definitionsAt (dir </> "main.lask") mainSrc (Position l c)
+          pure [(uriToFilePath (loc ^. L.uri), loc ^. L.range . L.start) | loc <- locs]
+        inLib dir l c = [(Just (dir </> "lib.lask"), Position l c)]
+    it "goes to a declaration through a namespace, in another module" $
+      withProject $ \dir -> do
+        at dir 2 8 `shouldReturn` inLib dir 1 5
+        at dir 2 32 `shouldReturn` inLib dir 0 7
+        at dir 2 44 `shouldReturn` inLib dir 2 0
+    it "follows a namespace re-exported by another module" $
+      withProject $ \dir -> do
+        at dir 3 22 `shouldReturn` inLib dir 2 0
+        at dir 3 16 `shouldReturn` inLib dir 0 0
+    it "goes to the module a namespace or an import path names" $
+      withProject $ \dir -> do
+        at dir 2 5 `shouldReturn` inLib dir 0 0
+        at dir 0 22 `shouldReturn` inLib dir 0 0
+        at dir 1 20 `shouldReturn` [(Just (dir </> "outer.lask"), Position 0 0)]
+    it "goes to a declaration of this module" $
+      withProject $ \dir -> do
+        at dir 5 14 `shouldReturn` [(Just (dir </> "main.lask"), Position 2 0)]
+        -- The cursor just past the name.
+        at dir 5 29 `shouldReturn` [(Just (dir </> "main.lask"), Position 3 0)]
+    it "goes to a name written in the environment of a command" $
+      withSystemTempDirectory "lask-definition" $ \dir -> do
+        writeFile (dir </> "lib.lask") lib
+        let src = "import * as m from \"./lib.lask\"\nenv = #alpine:3.22\nx() = $[env] echo #{m.double(1)}\n"
+        locs <- definitionsAt (dir </> "main.lask") src (Position 2 9)
+        [loc ^. L.range . L.start | loc <- locs] `shouldBe` [Position 1 0]
+        locs2 <- definitionsAt (dir </> "main.lask") src (Position 2 25)
+        [(uriToFilePath (loc ^. L.uri), loc ^. L.range . L.start) | loc <- locs2] `shouldBe` [(Just (dir </> "lib.lask"), Position 2 0)]
+    it "goes to the command declaration of a command word, through the modules that import it" $
+      withSystemTempDirectory "lask-definition" $ \dir -> do
+        writeFile (dir </> "tools.lask") "command { \"jq\" } on #alpine:3.22\n"
+        writeFile (dir </> "outer.lask") "export command { \"jq\" } from \"./tools.lask\"\n"
+        let src = "import command { \"jq\" } from \"./outer.lask\"\nx() = ${ jq . }\n"
+            target = [(Just (dir </> "tools.lask"), Range (Position 0 10) (Position 0 14))]
+            at l c = do
+              locs <- definitionsAt (dir </> "main.lask") src (Position l c)
+              pure [(uriToFilePath (loc ^. L.uri), loc ^. L.range) | loc <- locs]
+        at 1 10 `shouldReturn` target
+        at 0 18 `shouldReturn` target
+    it "goes to the local binding a name stands for, not to a declaration it shadows" $
+      withProject $ \dir ->
+        at dir 4 30 `shouldReturn` [(Just (dir </> "main.lask"), Position 4 2)]
+    it "goes to the parameters of an instance method and the bindings of a do block" $ do
+      let src =
+            T.unlines
+              [ "class named<T> {",
+                "  name(x: T): String",
+                "}",
+                "instance named<Number> {",
+                "  name(n) = to_string(n)",
+                "}",
+                "f(): Number = do {",
+                "  n = 1",
+                "  n + 1",
+                "}"
+              ]
+          at l c = map (^. L.range . L.start) <$> definitionsAt "test.lask" src (Position l c)
+      at 4 22 `shouldReturn` [Position 4 7]
+      at 8 2 `shouldReturn` [Position 7 2]
+      -- An instance method is the class's method.
+      at 4 2 `shouldReturn` [Position 1 2]
+    it "answers nothing, without failing, in a document that does not load" $ do
+      locs <- definitionsAt "test.lask" "f( = " (Position 0 0)
+      locs `shouldBe` []
+
+  describe "find references" $ do
+    let lib = "export double(n: Number): Number = n * 2\nexport type Point = Record<x: Number>\n"
+        mainSrc =
+          T.unlines
+            [ "import * as m from \"./lib.lask\"",
+              "import { double as twice } from \"./lib.lask\"",
+              "f(p: m.Point): Number = m.double(p.x) + twice(1)",
+              "g(double: Number): Number = double",
+              "h(): Record<double: Number> = { double: 1 }"
+            ]
+        withProject act = withSystemTempDirectory "lask-references" $ \dir -> do
+          writeFile (dir </> "lib.lask") lib
+          act dir
+        refs dir l c withDecl = do
+          locs <- referencesFor (dir </> "main.lask") mainSrc (Position l c) withDecl
+          pure (sort [(takeFileName' (loc ^. L.uri), loc ^. L.range . L.start) | loc <- locs])
+        takeFileName' u = maybe "" (reverse . takeWhile (/= '/') . reverse) (uriToFilePath u)
+    it "finds every reference in every module, under a name an import gives it too" $
+      withProject $ \dir -> do
+        r <- refs dir 2 26 True
+        r
+          `shouldBe` sort
+            [ ("lib.lask", Position 0 7),
+              ("main.lask", Position 1 9),
+              -- The name the import binds it to.
+              ("main.lask", Position 1 19),
+              ("main.lask", Position 2 26),
+              ("main.lask", Position 2 40)
+            ]
+    it "leaves the declaration out when asked to" $
+      withProject $ \dir -> do
+        r <- refs dir 2 26 False
+        r `shouldSatisfy` notElem ("lib.lask", Position 0 7)
+        length r `shouldBe` 4
+    it "finds the references of a type through a namespace" $
+      withProject $ \dir -> do
+        r <- refs dir 2 7 True
+        r `shouldBe` sort [("lib.lask", Position 1 12), ("main.lask", Position 2 7)]
+    it "finds a local binding in its scope only, and no key or field of the same name" $
+      withProject $ \dir -> do
+        r <- refs dir 3 28 True
+        r `shouldBe` [("main.lask", Position 3 2), ("main.lask", Position 3 28)]
+
+  describe "rename" $ do
+    let lib = "export double(n: Number): Number = n * 2\nhalf(n: Number): Number = n / 2\n"
+        mainSrc =
+          T.unlines
+            [ "import { double } from \"./lib.lask\"",
+              "f(): Number = double(1)",
+              "g(x: Number): Number = do {",
+              "  y = x + 1",
+              "  double(y)",
+              "}",
+              "h(--name: String): String = name"
+            ]
+        withProject act = withSystemTempDirectory "lask-rename" $ \dir -> do
+          writeFile (dir </> "lib.lask") lib
+          act dir
+        rename dir l c new = do
+          r <- renameEdits (dir </> "main.lask") mainSrc (Position l c) new
+          pure $ case r of
+            Left e -> Left e
+            Right edit ->
+              Right
+                ( sort
+                    [ (maybe "" (reverse . takeWhile (/= '/') . reverse) (uriToFilePath u), e ^. L.range . L.start)
+                    | (u, es) <- maybe [] Map.toList (edit ^. L.changes),
+                      e <- es
+                    ]
+                )
+    it "renames a declaration in every module of the project that writes it" $
+      withProject $ \dir -> do
+        r <- rename dir 1 14 "twice"
+        r
+          `shouldBe` Right
+            ( sort
+                [ ("lib.lask", Position 0 7),
+                  ("main.lask", Position 0 9),
+                  ("main.lask", Position 1 14),
+                  ("main.lask", Position 4 2)
+                ]
+            )
+    it "renames a local binding within its scope" $
+      withProject $ \dir -> do
+        r <- rename dir 3 6 "z"
+        r `shouldBe` Right [("main.lask", Position 2 2), ("main.lask", Position 3 6)]
+    it "refuses a name the module already has (E-NAME-DUPLICATE)" $
+      withProject $ \dir -> do
+        r <- rename dir 1 14 "f"
+        either (T.isInfixOf "E-NAME-DUPLICATE") (const False) r `shouldBe` True
+        r2 <- withSystemTempDirectory "unused" $ \_ -> rename dir 1 14 "half"
+        -- `half` is not imported into main, but lib declares it.
+        either (T.isInfixOf "E-NAME-DUPLICATE") (const False) r2 `shouldBe` True
+    it "refuses a name a local binding would take" $
+      withProject $ \dir -> do
+        r <- rename dir 1 14 "y"
+        r `shouldSatisfy` either (const True) (const False)
+        r2 <- rename dir 3 2 "double"
+        r2 `shouldSatisfy` either (const True) (const False)
+    it "refuses a keyword, a name of the other case and a keyword parameter" $
+      withProject $ \dir -> do
+        mapM_
+          (\new -> rename dir 1 14 new >>= (`shouldSatisfy` either (const True) (const False)))
+          ["if", "Double", "true", "stdin", "two words"]
+        rename dir 6 3 "label" >>= (`shouldSatisfy` either (const True) (const False))
+    it "refuses a declaration of a dependency, which is read-only" $
+      withSystemTempDirectory "lask-rename" $ \dir -> do
+        let deps = dir </> ".lask" </> "deps" </> "sha256-x"
+        createDirectoryIfMissing True deps
+        writeFile (deps </> "lib.lask") lib
+        let src = "import { double } from \"./.lask/deps/sha256-x/lib.lask\"\nf(): Number = double(1)\n"
+        r <- prepareRenameFor (dir </> "main.lask") src (Position 1 14)
+        r `shouldSatisfy` either (T.isInfixOf "dependency") (const False)
+    it "prepares a rename with the name under the cursor" $
+      withProject $ \dir -> do
+        r <- prepareRenameFor (dir </> "main.lask") mainSrc (Position 1 16)
+        fmap snd r `shouldBe` Right "double"
+        fmap ((^. L.start) . fst) r `shouldBe` Right (Position 1 14)
+
+  describe "document symbols" $
+    it "outlines the top-level declarations, with the members of a class and an instance" $ do
+      let src =
+            T.unlines
+              [ "type Point = Record<x: Number>",
+                "access Sealed = { secrets: false }",
+                "class named<T> {",
+                "  name(x: T): String",
+                "}",
+                "instance named<Number> {",
+                "  name(n) = to_string(n)",
+                "}",
+                "export f(): Number = 1",
+                "v = 2"
+              ]
+      syms <- documentSymbols "test.lask" src
+      [(s ^. L.name, s ^. L.kind) | s <- syms]
+        `shouldBe` [ ("Point", SymbolKind_Interface),
+                     ("Sealed", SymbolKind_Constant),
+                     ("named", SymbolKind_Class),
+                     ("named<Number>", SymbolKind_Object),
+                     ("f", SymbolKind_Function),
+                     ("v", SymbolKind_Variable)
+                   ]
+      [map (^. L.name) cs | s <- syms, Just cs <- [s ^. L.children]] `shouldBe` [["name"], ["name"]]
+      [s ^. L.selectionRange . L.start | s <- syms, s ^. L.name == "f"] `shouldBe` [Position 8 7]
+      [s ^. L.detail | s <- syms, s ^. L.name == "f"] `shouldBe` [Just "Function<Number>"]
+
+  describe "signature help" $ do
+    let src = "greet(who: String, --loud: Bool = false): String = who\n"
+        sigAt typed = do
+          let s = src <> typed
+              ls = T.splitOn "\n" s
+          h <- signatureHelpAt "test.lask" s (Position (fromIntegral (length ls - 1)) (fromIntegral (T.length (lastLine ls))))
+          pure [(si ^. L.label, h' ^. L.activeParameter) | h' <- maybe [] pure h, si <- h' ^. L.signatures]
+    it "shows the parameters of the callee in a call being written" $
+      sigAt "x = greet(" `shouldReturn` [("greet(who: String, --loud: Bool = false): String", Just (InL 0))]
+    it "marks the keyword parameter a keyword argument binds" $
+      sigAt "x = greet(\"a\", loud = " `shouldReturn` [("greet(who: String, --loud: Bool = false): String", Just (InL 1))]
+    it "marks the first keyword parameter not yet bound past the positional ones" $
+      sigAt "x = greet(\"a\", " `shouldReturn` [("greet(who: String, --loud: Bool = false): String", Just (InL 1))]
+    it "shows a builtin's argument types" $ do
+      r <- sigAt "x = to_upper("
+      map fst r `shouldBe` ["to_upper(String): String"]
+    it "shows nothing outside a call" $ do
+      sigAt "x = [1, " `shouldReturn` []
+      sigAt "x = 1" `shouldReturn` []
+
+  describe "navigation invariants" $
+    forM_ corpora $ \(name, src, _) ->
+      it ("hold at every position and truncation of " <> name) $ do
+        forM_ (positions src) $ \(l, c) -> do
+          d <- definitionsAt "test.lask" src (Position l c)
+          r <- referencesFor "test.lask" src (Position l c) True
+          h <- signatureHelpAt "test.lask" src (Position l c)
+          -- Showing the answers forces them, so a crash surfaces at
+          -- the position that caused it.
+          assert (name <> " at " <> show (l, c)) (not (null (show d <> show r <> show h)))
+        forM_ [0, 7 .. T.length src] $ \k -> do
+          let typed = T.take k src
+              typedLines = T.splitOn "\n" typed
+              l = fromIntegral (length typedLines - 1)
+              c = fromIntegral (T.length (lastLine typedLines))
+          syms <- documentSymbols "test.lask" typed
+          h <- signatureHelpAt "test.lask" typed (Position l c)
+          d <- definitionsAt "test.lask" typed (Position l c)
+          assert (name <> " truncated to " <> show k) (not (null (show syms <> show h <> show d)))
 
   describe "completion edge cases" $ do
     it "offers builtins in an empty document" $ do
