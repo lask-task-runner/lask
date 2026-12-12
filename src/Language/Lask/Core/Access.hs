@@ -827,6 +827,20 @@ staticFailure core c = case staticRun core Map.empty c of
 
 -- | What evaluating an expression that can only compute comes to: its
 -- value or its failure, or Nothing when it is not static.
+--
+-- The check is pure, and the evaluator runs in IO, so the evaluation is
+-- run with 'unsafePerformIO'. That is sound because what is evaluated
+-- has no effect anyone can observe, and gives the same answer every
+-- time:
+--
+-- * 'computesOnly' admits no effect, no variable of the process and no
+--   @await@ (spec 10.11), and the hooks refuse a command, a file, a
+--   session and an environment variable should one be reached anyway;
+-- * it is a run of its own, with a 'Runtime' of its own, so a secret it
+--   registers or a computation it starts is no other run's (issue #285);
+-- * it is bounded by 'staticSteps', counted in steps, not in time, so
+--   whether it finishes is the same on every machine;
+-- * its value is forced inside, so no part of it is evaluated later.
 staticRun :: CoreProgram -> Map Text AVal -> Core -> Maybe (Either SomeException Value)
 staticRun core binds c
   | not (computesOnly core c) = Nothing

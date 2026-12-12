@@ -47,11 +47,10 @@ import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Runtime.Container (ContainerBackend (..), Engine (..), engineName)
 import Language.Lask.Runtime.EgressProxy (embeddedProxyImage)
 import Language.Lask.Runtime.ProcessStop (liveOf)
-import Language.Lask.Runtime.Reaper (egressOwnerLabel, ensureReaper, processOwner)
+import Language.Lask.Runtime.Reaper (egressOwnerLabel, ensureReaper, hostName, processOwner)
 import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure, runtimeFailure)
 import System.Entropy (getEntropy)
 import System.Environment (lookupEnv)
-import qualified System.Process as P
 
 -- | The entries of a run's @egress@, 'Nothing' when it is not given
 -- (spec 10.12). An entry that is not one, or @egress@ given with
@@ -112,10 +111,6 @@ newPlacements = Placements <$> newMVar Map.empty <*> newIORef False
 ownerLabel :: Text
 ownerLabel = egressOwnerLabel
 
--- | This process, as its labels name it: @<host>:<pid>@.
-owner :: IO Text
-owner = pure processOwner
-
 -- | The placement for these entries, made if the run has none.
 placeEgress :: Placements -> ContainerBackend -> [EgressEntry] -> IO (Either LaskFailure Placement)
 placeEgress (Placements placements swept) backend entries = modifyMVar placements $ \m -> do
@@ -141,8 +136,8 @@ make backend key = do
         then pure (Left (ioFailure EIoImageMissing ("the egress proxy image " <> image <> " is not materialized; run 'lask sync'")))
         else do
           suffix <- TE.decodeUtf8 . B16.encode <$> getEntropy 6
-          who <- owner
-          let base = "lask-egress-" <> suffix
+          let who = processOwner
+              base = "lask-egress-" <> suffix
               inside = base <> "-in"
               outside = base <> "-out"
               labels = ["--label", T.unpack (ownerLabel <> "=" <> who)]
@@ -266,7 +261,7 @@ sweep :: ContainerBackend -> IO ()
 sweep backend = void (try go :: IO (Either SomeException ()))
   where
     go = do
-      host <- T.pack <$> getHostName
+      host <- T.pack <$> hostName
       cs <- labelled ["ps", "-a", "--filter", "label=" <> T.unpack ownerLabel, "--format", "{{.Names}} {{.Label \"" <> T.unpack ownerLabel <> "\"}}"]
       -- nerdctl lists no label of a network, so each one listed is
       -- asked for its labels.
@@ -288,10 +283,3 @@ sweep backend = void (try go :: IO (Either SomeException ()))
     pidOn host o = case T.breakOnEnd ":" o of
       (h, p) | T.dropEnd 1 h == host, [(n, "")] <- reads (T.unpack p) -> Just (n :: Int)
       _ -> Nothing
-
--- | The name of this host, as @hostname@ prints it, which every
--- platform Lask runs on has.
-getHostName :: IO String
-getHostName = do
-  r <- try (P.readProcess "hostname" [] "") :: IO (Either SomeException String)
-  pure (either (const "unknown") (takeWhile (`notElem` ("\r\n" :: String))) r)
