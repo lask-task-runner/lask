@@ -39,6 +39,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import Data.X509.CertificateStore (readCertificateStore)
 import Language.Lask.ErrorCode (ErrorCode (..))
+import Language.Lask.SecretStore.Common (describeHttpError)
 import Language.Lask.SecretStore.Types
 import qualified Network.Connection as NC
 import Network.HTTP.Client hiding (host, path)
@@ -234,14 +235,7 @@ call cfg session verb path body = do
     statusCodeOf = fromEnum . responseStatus
     isRedirect s = s >= 300 && s < 400
     locationOf resp = TE.decodeUtf8Lenient <$> lookup hLocation (responseHeaders resp)
-    describe e = case e of
-      HttpExceptionRequest _ content -> case content of
-        ConnectionFailure inner -> "cannot connect: " <> T.pack (show inner)
-        ConnectionTimeout -> "connection timed out"
-        ResponseTimeout -> "no response within 10 seconds"
-        InternalException inner -> T.pack (show inner)
-        other -> T.pack (takeWhile (/= '\n') (show other))
-      InvalidUrlException url why -> "invalid URL '" <> T.pack url <> "': " <> T.pack why
+    describe = describeHttpError 10
 
 -- | Where a redirect from a URL leads, or why it is not followed. A
 -- path is taken against the URL's own origin; a redirect may not leave
