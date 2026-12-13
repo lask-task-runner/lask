@@ -40,7 +40,7 @@ where
 
 import Control.Monad (forM, forM_)
 import Control.Monad.State.Strict (State, evalState, gets, modify)
-import Data.List (nub)
+import Data.List (inits, nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -57,7 +57,7 @@ import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Integral (integral)
 import Language.Lask.Prover.Regex (searchRegex, wholeRegex)
 import Language.Lask.Number (fitNumber)
-import Language.Lask.Prover.Smt (briefNumber, decimalValue, rationalValue, realLit, renderValue, simpler, strLit)
+import Language.Lask.Prover.Smt (briefNumber, conjuncts, decimalValue, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
 import Language.Lask.Number.Exact (quotient)
 import Language.Lask.Runtime.Value (formatNumber, remainder)
@@ -139,6 +139,7 @@ decide st ob = case obGoal ob of
       Unknown why
         | weaker [failing] -> Proven
         | provenExactly -> Proven
+        | conjunctsProven -> Proven
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
       -- The facts hold together, so the crossing is reached: one that
@@ -160,6 +161,12 @@ decide st ob = case obGoal ob of
                 _ -> Nothing
     where
       failing = "(not " <> goal <> ")"
+      -- A goal that is a conjunction holds when each of its conjuncts
+      -- does: Z3 often decides each of a few string predicates alone
+      -- where it gives up on all of them at once.
+      conjunctsProven = case conjuncts goal of
+        gs@(_ : _ : _) -> all (\g -> let f = notT g in solve (script Loose [f]) [] == Unsat || weaker [f]) gs
+        _ -> False
       -- What holds loosely holds exactly, but not the other way: a sum
       -- of numbers up to 1e20 may be beyond a range that is only above
       -- 1e15. What is neither proven nor refuted loosely is asked again
@@ -178,9 +185,16 @@ decide st ob = case obGoal ob of
         any
           ((== Unsat) . (`solve` []))
           ( integral (script Loose extra)
-              : if length related < length pool then [related' extra, integral (related' extra)] else []
+              : [textless extra | any numberText pool]
+                <> if length related < length pool then [related' extra, integral (related' extra)] else []
           )
       pool = sAxioms st <> obFacts ob
+      -- Of the text of a whole number, its shape alone (a sign and
+      -- digits) and not which digits: Z3 decides a pattern of a string
+      -- joined from such texts at once without the digits, and often
+      -- not at all with them ('interpolated').
+      numberText = T.isInfixOf "str.from_int"
+      textless extra = T.unlines (boundsOf Loose <> Map.elems (sDecls st) <> ["(assert " <> a <> ")" | a <- filter (not . numberText) pool <> extra])
       related = relatedTo (symbols goal) pool
       -- The locals a value found is shown for: those the goal reads,
       -- and those a fact ties to them. What no fact ties to the goal
@@ -716,6 +730,13 @@ tr env c = case coreF c of
   -- when it does not fail (15.8): so does the narrowing of a case arm.
   CCast v t
     | t `elem` [TyNumber, TyString, TyBool] -> tr env v
+    -- A cast to any other type gives a value of that type, of which
+    -- nothing else is known: one made from the type, so that a record's
+    -- fields are values of their own, and the contract the cast is
+    -- checked against is then known of them.
+    | otherwise -> do
+        (d, _) <- tr env v
+        (,) d <$> freshOf "cast" t
   CIndex IdxArray xs i -> do
     (dx, sx) <- tr env xs
     (di, _) <- tr env i
@@ -1026,7 +1047,7 @@ interpolated env p = case p of
       SNum n -> do
         v <- unknownStr
         axiom ("(>= (str.len " <> v <> ") 1)")
-        axiom (wholeText n v)
+        mapM_ axiom (wholeText n v)
         pure v
       SCases _ -> asStr s >>= maybe unknownStr pure
       _ -> unknownStr
@@ -1041,7 +1062,11 @@ interpolated env p = case p of
           -- str.from_int against a regular expression.
           digitsRe = "(re.+ (re.range \"0\" \"9\"))"
           shape = "(ite (< " <> n <> " 0.0) (str.in_re " <> v <> " (re.++ (str.to_re \"-\") " <> digitsRe <> ")) (str.in_re " <> v <> " " <> digitsRe <> "))"
-       in "(=> (is_int " <> n <> ") (and (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")) " <> shape <> "))"
+       in -- Apart, so that a weaker question can know the shape
+          -- without the digits ('decide').
+          [ "(=> (is_int " <> n <> ") (= " <> v <> " (ite (< " <> n <> " 0.0) (str.++ \"-\" " <> digits <> ") " <> digits <> ")))",
+            "(=> (is_int " <> n <> ") " <> shape <> ")"
+          ]
 
 -- | A call of a declared function: each refined parameter is a
 -- crossing, and the result satisfies the function's refined result.
@@ -1199,10 +1224,11 @@ topValue p n = do
       _ -> Nothing
 
 -- | The parts of a value that are crossings ('partsOf'), the value as
--- written given: a part written as a @cast@ is the program's own word
--- that it is checked when it runs (15.8), and is not one.
+-- written given: a part written as a @cast@, or inside one, is the
+-- program's own word that it is checked when it runs (15.8), and is
+-- not one.
 crossingParts :: Core -> Sym -> Contract -> [([Text], Sym, Contract)]
-crossingParts c s k = [part | part@(path, _, _) <- partsOf [] s k, not (maybe False isCast (writtenAt path c))]
+crossingParts c s k = [part | part@(path, _, _) <- partsOf [] s k, not (any (maybe False isCast . (`writtenAt` c)) (inits path))]
   where
     isCast x = case coreF x of
       CCast {} -> True
