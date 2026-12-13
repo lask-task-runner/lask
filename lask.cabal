@@ -95,6 +95,7 @@ library
       Language.Lask.Obs.Otlp
       Language.Lask.Obs.OtlpLogs
       Language.Lask.Obs.Summary
+      Language.Lask.Prover.Affix
       Language.Lask.Prover.Integral
       Language.Lask.Prover.Regex
       Language.Lask.Prover.Smt
@@ -459,6 +460,7 @@ test-suite lask-unit
       Language.Lask.Obs.CommandLogSpec
       Language.Lask.Obs.OtlpSpec
       Language.Lask.Obs.SummarySpec
+      Language.Lask.Prover.AffixSpec
       Language.Lask.ReplSpec
       Language.Lask.Runtime.CancelScopeSpec
       Language.Lask.Runtime.ConcurrencySpec

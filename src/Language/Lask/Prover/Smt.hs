@@ -17,6 +17,7 @@ module Language.Lask.Prover.Smt
     SExp (..),
     sexps,
     renderSExp,
+    smtString,
     conjuncts,
   )
 where
@@ -103,11 +104,15 @@ sexps = fst . many'
 --
 -- >>> conjuncts "(and (> x 0.0) (and (str.prefixof \"a b\" s) p))"
 -- ["(> x 0.0)","(str.prefixof \"a b\" s)","p"]
+-- >>> conjuncts "(and (=> g (and p q)) (=> (not g) r))"
+-- ["(=> g p)","(=> g q)","(=> (not g) r)"]
 -- >>> conjuncts "(or p q)"
 -- ["(or p q)"]
 conjuncts :: Text -> [Text]
 conjuncts t = case sexps t of
   [SList (SAtom "and" : xs)] -> concatMap (conjuncts . renderSExp) xs
+  -- What holds of a way of reaching it holds part by part.
+  [SList [SAtom "=>", g, x]] -> ["(=> " <> renderSExp g <> " " <> c <> ")" | c <- conjuncts (renderSExp x)]
   _ -> [t]
 
 -- | A value of a model as the program would write it: a number, a
