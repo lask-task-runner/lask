@@ -17,6 +17,7 @@ module Language.Lask.Prover.Smt
     SExp (..),
     sexps,
     renderSExp,
+    conjuncts,
   )
 where
 
@@ -96,6 +97,18 @@ sexps = fst . many'
       (pre, post)
         | "\"\"" `T.isPrefixOf` post -> let (s, rest) = str (T.drop 2 post) in (pre <> "\"\"" <> s, rest)
         | otherwise -> (pre, T.drop 1 post)
+
+-- | The terms a conjunction is made of, nested ones flattened: a term
+-- that is not one is its only conjunct.
+--
+-- >>> conjuncts "(and (> x 0.0) (and (str.prefixof \"a b\" s) p))"
+-- ["(> x 0.0)","(str.prefixof \"a b\" s)","p"]
+-- >>> conjuncts "(or p q)"
+-- ["(or p q)"]
+conjuncts :: Text -> [Text]
+conjuncts t = case sexps t of
+  [SList (SAtom "and" : xs)] -> concatMap (conjuncts . renderSExp) xs
+  _ -> [t]
 
 -- | A value of a model as the program would write it: a number, a
 -- string, a boolean. Nothing for one that is not written as any, as an
