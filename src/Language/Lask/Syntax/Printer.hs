@@ -786,7 +786,9 @@ envExpr a h as os = do
 -- expressions of its holes are Lask and are formatted, each on the
 -- tokens the lexer nested in the command. A braced command on one
 -- line takes one space inside its braces, which the lexer trims: the
--- command string is the same. An environment or hole that spans lines,
+-- command string is the same. A command string written on the line
+-- after its head is put there, one level deeper. An environment or
+-- hole that spans lines,
 -- or a command with a comment in it, is copied as written.
 command :: Pos -> Pos -> Maybe Expr -> [TextPart] -> P Doc
 command a b env ps = do
@@ -844,7 +846,14 @@ command a b env ps = do
                     . (if i == n - 1 && pad then (<> " }") . T.dropWhileEnd hspace . T.dropEnd 1 else id)
                     . (if i == n - 1 && not braced then T.dropWhileEnd hspace else id)
                     $ x
-             in text (maybe (lastPart l') ((l' <>) . lastPart) r)
+                t = maybe (lastPart l') ((l' <>) . lastPart) r
+             in if nextLine && g1 <= bo && bo < g2 then fromNextLine t else text t
+          -- A command string that starts on the line after its head
+          -- (spec 6.6) goes there one level deeper than the head.
+          nextLine = not braced && T.take 1 (T.drop bo src) `elem` ["\n", "\r"]
+          fromNextLine t =
+            let (h, r) = T.breakOn "\n" t
+             in text (T.dropWhileEnd (\c -> hspace c || c == '\r') h) <> nest (line <> text (T.dropWhile hspace (T.drop 1 r)))
           body = mconcat (interleave (zipWith gap [0 ..] gaps) [d | (_, _, d) <- pieces])
       pure (if braced then body else body <> DEol)
     _ -> verbatim a b

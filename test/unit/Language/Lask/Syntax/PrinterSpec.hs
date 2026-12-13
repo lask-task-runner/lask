@@ -279,6 +279,11 @@ spec = do
     it "leaves the braces of a braced command that ends in an escaped space" $
       unchanged ["f() = ${echo a\\ }"]
 
+    it "puts a command string written after its head one level deeper" $ do
+      ["f() = $[#local]", "        ls -l"] `formatsTo` ["f() = $[#local]", "  ls -l"]
+      ["g() = do {", "  x = $2   ", "      echo #{ 1 } \\", "  b", "  x", "}"]
+        `formatsTo` ["g() = do {", "  x = $2", "    echo #{1} \\", "  b", "  x", "}"]
+
     it "copies the lines of a braced command as written" $
       unchanged ["f() = ${", "  ls |", "    sort", "} |> trim"]
 

@@ -228,6 +228,20 @@ spec = do
       lexed "$ ls | grep 'x; y'"
         `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "ls | grep 'x; y'")]
 
+    it "takes the command string from the next line when the head ends its line" $ do
+      laid "v = $[#local]\n  ls -l\nv"
+        `shouldBe` Right
+          [lid "v", TAssign, TCommand StreamOut (Just [nt (TEnvHead "local")]) (chunk1 "ls -l"), TNewline, lid "v"]
+      lexed "$*  \r\n\tls" `shouldBe` Right [TCommand StreamAll Nothing (chunk1 "ls")]
+      lexed "  $\n    echo a\\\n  b" `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "echo a  b")]
+
+    it "rejects an empty command string" $ do
+      lexed "$" `shouldSatisfy` isLeft
+      lexed "v = $[#local]\nls" `shouldSatisfy` isLeft
+      lexed "  $\n  ls" `shouldSatisfy` isLeft
+      lexed "$\n\n  ls" `shouldSatisfy` isLeft
+      lexed "$\n   \n  ls" `shouldSatisfy` isLeft
+
     it "does not take a spaced [ as environment" $
       lexed "$ [ls]" `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "[ls]")]
 
