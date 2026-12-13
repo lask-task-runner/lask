@@ -62,7 +62,7 @@ test() within NoSecrets = do {
 // command line or from E2E_EMAIL, stops the task before it starts:
 // before any AWS call, or before the browser starts and fails to sign
 // in.
-type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
+type Email = String where regex_full_test(it, "[^@ ]+@[^@ ]+\\.[^@ ]+")
 
 // Browser end-to-end test against the deployed site (e2e/): opens the
 // site, signs in through the real Cognito Hosted UI, and walks through
