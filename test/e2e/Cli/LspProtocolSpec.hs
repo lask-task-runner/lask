@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The language server spoken to over its real protocol (@lask serve@):
+-- | The language server spoken to over its real protocol (@lask lsp serve@):
 -- JSON-RPC on stdin and stdout, as an editor speaks it. The handlers
 -- themselves are tested in "Language.LSP.LaskSpec"; this checks what
 -- only the running server shows: its capabilities, documents kept in
@@ -42,7 +42,7 @@ data Server = Server
 withServer :: FilePath -> (Server -> IO a) -> IO a
 withServer lask action = withSystemTempDirectory "lask-lsp" $ \dir ->
   bracket
-    (createProcess (proc lask ["serve"]) {cwd = Just dir, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe})
+    (createProcess (proc lask ["lsp", "serve"]) {cwd = Just dir, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe})
     (\(_, _, _, ph) -> terminateProcess ph >> void (waitForProcess ph))
     $ \handles -> case handles of
       (Just i, Just o, Just e, ph) -> do
