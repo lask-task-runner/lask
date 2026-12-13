@@ -211,3 +211,9 @@ cut(s: Line, n: WholeN): String where length(it) <= n && !contains(it, "\n") = s
 padded(s: Line, w: WholeN): Line = pad_start(s, w, " ")
 fields(s: Line): Array<Line> = split(s, ",")
 found(s: String): Number where it >= -1 = index_of(s, "x")
+// Joins: of a literal array exactly, of any other by its elements.
+words(xs: Array<Line>): Line = join(xs, " ")
+listed(a: Line, b: Line): Line = join([a, "and", b], ", ")
+csv(xs: Array<String> where size(it) > 0): NonEmptyText = join(xs, ",") == "" ? "-" : join(xs, ",")
+type NonEmptyText = String where length(it) > 0
+any_words(xs: Array<String>): Line = join(xs, " ") // expect: E-TYPE-REFINEMENT-UNPROVEN
