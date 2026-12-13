@@ -92,6 +92,24 @@ tarm hs = CaseArm NoSpan (Just (TypeHeads (map ty hs)))
 
 spec :: Spec
 spec = do
+  describe "trailing commas (spec 6.5)" $ do
+    it "parses a list that ends with a comma as one that does not" $ do
+      let same a b = pModule a `shouldBe` pModule b
+      same "x = [1, 2,]" "x = [1, 2]"
+      same "x = { a: 1, \"b\": 2, }" "x = { a: 1, \"b\": 2 }"
+      same "f(a: Number, --b: Number = 1,) = g(a, b = b,)" "f(a: Number, --b: Number = 1) = g(a, b = b)"
+      same "type R = Record<a: Number, b: String,>" "type R = Record<a: Number, b: String>"
+      same "first<T,>(xs: Array<T,>): T = xs[0]" "first<T>(xs: Array<T>): T = xs[0]"
+      same "m: Map<String, Number,> = {}" "m: Map<String, Number> = {}"
+      same "import { a, b, } from \"m\"" "import { a, b } from \"m\""
+      same "command { \"ls\", } on #local" "command { \"ls\" } on #local"
+      same "e = #alpine:3.22.2{ network: \"none\", }" "e = #alpine:3.22.2{ network: \"none\" }"
+      same "f() within { outbound: false, } = 1" "f() within { outbound: false } = 1"
+
+    it "takes no lone comma" $ do
+      pModule "x = [,]" `shouldSatisfy` isLeft
+      pModule "f(,) = 1" `shouldSatisfy` isLeft
+
   describe "declarations" $ do
     it "parses a value declaration" $
       pModule "a = 1" `shouldBe` Right [DValue "a" Public Nothing (num 1)]

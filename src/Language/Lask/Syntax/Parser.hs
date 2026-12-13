@@ -335,7 +335,7 @@ pTopLevel =
     -- @export { a, b } from "path"@ (spec 5).
     pExportFrom s = do
       _ <- sym TLBrace
-      specs <- sepBy1 pImportSpec (sym TComma)
+      specs <- sepEndBy1 pImportSpec (sym TComma)
       _ <- sym TRBrace
       Spanned e path <- kw KFrom *> stringLit "export path"
       pure (Decl (s <> e) (DExportFrom specs path), False)
@@ -465,7 +465,7 @@ pCommandNames = choice [braced, bare]
   where
     braced = do
       _ <- sym TLBrace
-      names <- sepBy1 (stringLit "command name") (sym TComma)
+      names <- sepEndBy1 (stringLit "command name") (sym TComma)
       _ <- sym TRBrace
       pure names
     bare = do
@@ -490,7 +490,7 @@ pImport = do
         pure (Decl (s <> e) (DImportNamespace alias path)),
       do
         _ <- sym TLBrace
-        specs <- sepBy1 pImportSpec (sym TComma)
+        specs <- sepEndBy1 pImportSpec (sym TComma)
         _ <- sym TRBrace
         Spanned e path <- pFromPath
         pure (Decl (s <> e) (DImportNamed specs path))
@@ -528,7 +528,7 @@ pTypeAliasDecl = do
 pTypeParams :: P [TypeParam]
 pTypeParams = option [] $ do
   _ <- op OpLt
-  vs <- sepBy1 pTypeParam (sym TComma)
+  vs <- sepEndBy1 pTypeParam (sym TComma)
   _ <- closeAngle
   pure vs
   where
@@ -595,7 +595,7 @@ pAccessBound = do
 pAccessBraces :: P (Span, AccessSpec)
 pAccessBraces = do
   open <- sym TLBrace
-  fs <- sepBy field (sym TComma)
+  fs <- sepEndBy field (sym TComma)
   close <- sym TRBrace
   pure (open <> close, AccessSpec (open <> close) fs)
   where
@@ -651,7 +651,7 @@ pSecrecy = maybe Public (const Secret) <$> optional (sym TBangBang)
 
 pParamList :: P [Param]
 pParamList = do
-  ps <- sepBy pParam (sym TComma)
+  ps <- sepEndBy pParam (sym TComma)
   validateParamOrder ps
   pure ps
 
@@ -766,12 +766,12 @@ pSingleType = choice [pQualifiedNamed, pUnqualified]
         "AsyncHandle" -> pGeneric1 sp SAsyncHandle
         "Record" -> do
           _ <- op OpLt
-          fields <- sepBy pRecordField (sym TComma)
+          fields <- sepEndBy pRecordField (sym TComma)
           e <- closeAngle
           pure (SType (sp <> e) (SRecord fields))
         "Function" -> do
           _ <- op OpLt
-          ts <- sepBy1 pType (sym TComma)
+          ts <- sepEndBy1 pType (sym TComma)
           e <- closeAngle
           pure (SType (sp <> e) (SFunction (init ts) (last ts)))
         _ -> do
@@ -783,7 +783,7 @@ pSingleType = choice [pQualifiedNamed, pUnqualified]
     pTypeArgs =
       option ([], Nothing) $ do
         _ <- op OpLt
-        as <- sepBy1 pType (sym TComma)
+        as <- sepEndBy1 pType (sym TComma)
         e <- closeAngle
         pure (as, Just e)
 
@@ -797,12 +797,14 @@ pSingleType = choice [pQualifiedNamed, pUnqualified]
       unless comma $
         fail "Map takes a key type and a value type: write Map<String, T> for a map with string keys"
       t <- pType
+      _ <- optional (sym TComma)
       e <- closeAngle
       pure (SType (sp <> e) (SMap k t))
 
     pGeneric1 sp f = do
       _ <- op OpLt
       t <- pType
+      _ <- optional (sym TComma)
       e <- closeAngle
       pure (SType (sp <> e) (f t))
 
@@ -917,7 +919,7 @@ pPostfix = pPrimary >>= loop
             loop (Expr (exprSpan e <> s2) (EIndex e i)),
           do
             _ <- sym TLParen
-            as <- sepBy pArg (sym TComma)
+            as <- sepEndBy pArg (sym TComma)
             s2 <- sym TRParen
             loop (Expr (exprSpan e <> s2) (ECall e as)),
           pure e
@@ -1001,14 +1003,14 @@ pParen = do
 pArrayLit :: P Expr
 pArrayLit = do
   s1 <- sym TLBracket
-  es <- sepBy pExpr (sym TComma)
+  es <- sepEndBy pExpr (sym TComma)
   s2 <- sym TRBracket
   pure (Expr (s1 <> s2) (EArray es))
 
 pObjectLit :: P Expr
 pObjectLit = do
   s1 <- sym TLBrace
-  kvs <- sepBy pKeyValue (sym TComma)
+  kvs <- sepEndBy pKeyValue (sym TComma)
   s2 <- sym TRBrace
   pure (Expr (s1 <> s2) (EObject kvs))
   where
@@ -1053,7 +1055,7 @@ pEnvExpr = do
         Just (Spanned sp' t)
           | t == open && adjacent prev sp' -> do
               _ <- sym open
-              xs <- sepBy item (sym TComma)
+              xs <- sepEndBy item (sym TComma)
               e <- sym close
               pure (Just xs, prev <> e)
         _ -> pure (Nothing, prev)
