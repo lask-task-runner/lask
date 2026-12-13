@@ -35,7 +35,7 @@ internal cosign_with(password!!: String): Runnable =
 // value the file makes satisfies it, and a value from the command line
 // is checked before the task starts: `--version 1.0` is refused before
 // anything is built, and so is `--fail-on hihg`.
-type Version = String where it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type Version = String where it == "dev" || regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")
 type Severity = String where contains_array(["negligible", "low", "medium", "high", "critical"], it)
 type Os = String where contains_array(["linux", "darwin", "windows"], it)
 type Arch = String where contains_array(["amd64", "arm64"], it)
