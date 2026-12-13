@@ -116,8 +116,7 @@ data OtelServeOpts = OtelServeOpts
   }
 
 data RootCommand
-  = -- | @lask lsp serve@, and @lask serve@ as it was named before: the
-    -- language server.
+  = -- | @lask lsp serve@: the language server.
     CmdLspServe
   | CmdOtelServe OtelServeOpts
   | CmdOtelStop
@@ -361,9 +360,6 @@ pRootCommand =
           <> command "version" (withHelp (pure CmdVersion) (progDesc "Print the lask version"))
           <> hidden
       )
-    -- What @lsp serve@ was called before (spec 11.13), which editors
-    -- that were set up for it still start: kept, and left out of help.
-    <|> subparser (command "serve" (withHelp (pure CmdLspServe) (progDesc "Start the language server (deprecated: lsp serve)")) <> internal)
   where
     withHelp p = info (p <**> helper)
 

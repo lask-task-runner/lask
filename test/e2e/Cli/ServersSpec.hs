@@ -18,12 +18,14 @@ import Test.Hspec
 spec :: Spec
 spec = beforeAll findLask $ do
   describe "lsp serve (spec 11.13)" $ do
-    it "starts the language server, which serve, its former name, also starts" $ \lask -> do
+    it "starts the language server, and serve, its former name, is no command" $ \lask -> do
       tmp <- getTemporaryDirectory
-      -- The same server either way: it ends with its input.
+      -- The server ends with its input.
       named <- runLask lask tmp ["lsp", "serve"] ""
+      resExit named `shouldBe` 0
       former <- runLask lask tmp ["serve"] ""
-      (resExit former, resOut former, resErr former) `shouldBe` (resExit named, resOut named, resErr named)
+      resExit former `shouldBe` 4
+      resErr former `shouldSatisfy` isInfixOf "Invalid argument `serve'"
     it "lists lsp and otel in the help, and not serve" $ \lask -> do
       tmp <- getTemporaryDirectory
       r <- runLask lask tmp ["--help"] ""
