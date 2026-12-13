@@ -17,6 +17,7 @@ module Language.Lask.Lexer
   )
 where
 
+import Control.Monad (guard)
 import Control.Monad.Reader (ReaderT, ask, runReaderT)
 import Control.Monad.State.Strict (State, lift, modify, runState)
 import Data.Char (chr, isDigit, isHexDigit)
@@ -41,12 +42,13 @@ import Text.Megaparsec.Char (char)
 -- (see 'getPos'), and collects the spans of comments.
 type Lexer = ParsecT Void Text (ReaderT LineStarts (State [Span]))
 
--- | The file name, and the offset of the first character of each line,
--- the first line first.
-data LineStarts = LineStarts FilePath (V.Vector Int)
+-- | The file name, the offset of the first character of each line,
+-- the first line first, and the source itself, from which a line's
+-- indentation is read (see 'indentAt').
+data LineStarts = LineStarts FilePath (V.Vector Int) Text
 
 lineStarts :: FilePath -> Text -> LineStarts
-lineStarts file src = LineStarts file (V.fromList (0 : [i + 1 | (i, c) <- zip [0 ..] (T.unpack src), c == '\n']))
+lineStarts file src = LineStarts file (V.fromList (0 : [i + 1 | (i, c) <- zip [0 ..] (T.unpack src), c == '\n'])) src
 
 -- | The position of an offset: its line, and its column counted in
 -- characters (Unicode scalar values) from 1, a tab or a wide character
@@ -54,15 +56,28 @@ lineStarts file src = LineStarts file (V.fromList (0 : [i + 1 | (i, c) <- zip [0
 -- a tab to the next multiple of eight and counts a wide character as
 -- two, which no editor protocol shares.
 positionAt :: LineStarts -> Int -> Position
-positionAt (LineStarts file starts) o = Position file (i + 1) (o - starts V.! i + 1)
+positionAt ls@(LineStarts file starts _) o = Position file (i + 1) (o - starts V.! i + 1)
   where
-    -- The last line that starts at or before the offset.
-    i = go 0 (V.length starts - 1)
+    i = lineIndex ls o
+
+-- | The index of the last line that starts at or before an offset.
+lineIndex :: LineStarts -> Int -> Int
+lineIndex (LineStarts _ starts _) o = go 0 (V.length starts - 1)
+  where
     go lo hi
       | lo >= hi = lo
       | otherwise =
           let mid = (lo + hi + 1) `div` 2
            in if starts V.! mid <= o then go mid hi else go lo (mid - 1)
+
+-- | The indentation of the line an offset is on: the number of spaces
+-- and tabs that begin it, a tab counting as one.
+indentAt :: LineStarts -> Int -> Int
+indentAt ls@(LineStarts _ starts src) o =
+  T.length (T.takeWhile isHSpace (T.drop (starts V.! lineIndex ls o) src))
+
+isHSpace :: Char -> Bool
+isHSpace c = c == ' ' || c == '\t'
 
 getPos :: Lexer Position
 getPos = do
@@ -281,7 +296,8 @@ isIdentChar c =
 -- Command expressions ----------------------------------------------------
 
 -- | @$[stream][ \[env\] ] shell-string@ up to (not including) the
--- terminating newline, or @$[stream][ \[env\] ] { shell-string }@ up
+-- terminating newline, the string starting on the next line when
+-- nothing follows the head on its own (see 'pCommandString'), or @$[stream][ \[env\] ] { shell-string }@ up
 -- to its closing brace (spec 6.6). Stream selector and @[env]@ must
 -- directly follow @$@ without whitespace; otherwise they are part of
 -- the command string. Whitespace before the brace is not significant.
@@ -302,12 +318,28 @@ pCommand = do
     Just pos -> TBracedCommand stream envToks <$> pBracedString pos
     Nothing -> TCommand stream envToks <$> pCommandString
 
+-- | An unbraced command string (spec 6.6). When nothing follows the
+-- head on its line, the string is the next line, which must be
+-- indented deeper than the line of the head; a command string is
+-- never empty.
 pCommandString :: Lexer [StrPart]
 pCommandString = do
-  _ <- takeWhileP Nothing (\c -> c == ' ' || c == '\t') -- leading trim
+  _ <- takeWhileP Nothing isHSpace -- leading trim
+  _ <- optional (try pNextLine)
   parts <- many pCmdPart
-  pure (trimTrailing (mergeChunks parts))
+  case trimTrailing (mergeChunks parts) of
+    [] -> fail "a command cannot be empty: write it after the '$' on the same line, or on the next line indented deeper than this one"
+    ps -> pure ps
   where
+    -- The newline that ends the head's line, and the indentation of
+    -- the next line, which is deeper than the head's and not blank.
+    pNextLine = do
+      o <- getOffset
+      ls <- lift ask
+      pNewline
+      ind <- takeWhileP Nothing isHSpace
+      _ <- lookAhead (satisfy (\c -> c /= '\n' && c /= '\r'))
+      guard (T.length ind > indentAt ls o)
     pCmdPart =
       choice
         [ chunked ("#{" <$ chunk "\\#{"),
