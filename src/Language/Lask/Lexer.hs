@@ -136,8 +136,24 @@ spanned p = do
   end <- getPos
   pure (Spanned (Span start end) t)
 
+-- | One token. Punctuation and names are most of what a module is
+-- made of, and their first character tells them apart from every
+-- other kind of token, so they are read directly; trying the kinds in
+-- turn, as 'pTokenAny' does, is most of what lexing a module takes.
+-- What reads nothing goes through 'pTokenAny', for its error.
 pToken :: Lexer Token
-pToken =
+pToken = do
+  input <- getInput
+  case T.uncons input of
+    Just (c, _)
+      | c == '\n' -> TNewline <$ char '\n'
+      | Char.isAsciiLower c || Char.isAsciiUpper c || c == '_' -> pIdentOrKeyword
+      | (lexeme, t) : _ <- [p | p@(l, _) <- punctuation, l `T.isPrefixOf` input] -> t <$ chunk lexeme
+    _ -> pTokenAny
+
+-- | The kinds of token, each tried in turn.
+pTokenAny :: Lexer Token
+pTokenAny =
   choice
     [ TNewline <$ pNewline,
       pCommand,
@@ -415,48 +431,52 @@ dropTrailingSpace isSpace' t = case T.unsnoc t of
 
 -- Punctuation and operators ----------------------------------------------
 
+-- | Punctuation, by its lexemes: of two that begin alike, the longer
+-- first.
+punctuation :: [(Text, Token)]
+punctuation =
+  [ ("...", TEllipsis),
+    ("->", TArrow),
+    ("--", TDashDash),
+    ("|>", TOp OpPipeR),
+    ("||", TOp OpOr),
+    ("<|", TOp OpPipeL),
+    ("<<", TOp OpCompL),
+    ("<=", TOp OpLe),
+    (">>", TOp OpCompR),
+    (">=", TOp OpGe),
+    ("==", TOp OpEq),
+    ("!=", TOp OpNe),
+    -- Before the bare '!' so the secret marker (spec 6.10) is one
+    -- lexeme, mirroring how '--' shadows a '-' pair (6.1).
+    ("!!", TBangBang),
+    ("&&", TOp OpAnd),
+    ("!", TOp OpNot),
+    ("<", TOp OpLt),
+    (">", TOp OpGt),
+    ("=", TAssign),
+    ("+", TOp OpAdd),
+    ("-", TOp OpSub),
+    ("*", TOp OpMul),
+    ("/", TOp OpDiv),
+    ("(", TLParen),
+    (")", TRParen),
+    ("[", TLBracket),
+    ("]", TRBracket),
+    ("{", TLBrace),
+    ("}", TRBrace),
+    ("|", TPipe),
+    ("&", TAmp),
+    ("?", TQuestion),
+    (",", TComma),
+    (":", TColon),
+    (";", TSemi),
+    (".", TDot),
+    ("\\", TBackslash)
+  ]
+
 pPunct :: Lexer Token
-pPunct =
-  choice
-    [ TEllipsis <$ chunk "...",
-      TArrow <$ chunk "->",
-      TDashDash <$ chunk "--",
-      TOp OpPipeR <$ chunk "|>",
-      TOp OpOr <$ chunk "||",
-      TOp OpPipeL <$ chunk "<|",
-      TOp OpCompL <$ chunk "<<",
-      TOp OpLe <$ chunk "<=",
-      TOp OpCompR <$ chunk ">>",
-      TOp OpGe <$ chunk ">=",
-      TOp OpEq <$ chunk "==",
-      TOp OpNe <$ chunk "!=",
-      -- Before the bare '!' so the secret marker (spec 6.10) is one
-      -- lexeme, mirroring how '--' shadows a '-' pair (6.1).
-      TBangBang <$ chunk "!!",
-      TOp OpAnd <$ chunk "&&",
-      TOp OpNot <$ char '!',
-      TOp OpLt <$ char '<',
-      TOp OpGt <$ char '>',
-      TAssign <$ char '=',
-      TOp OpAdd <$ char '+',
-      TOp OpSub <$ char '-',
-      TOp OpMul <$ char '*',
-      TOp OpDiv <$ char '/',
-      TLParen <$ char '(',
-      TRParen <$ char ')',
-      TLBracket <$ char '[',
-      TRBracket <$ char ']',
-      TLBrace <$ char '{',
-      TRBrace <$ char '}',
-      TPipe <$ char '|',
-      TAmp <$ char '&',
-      TQuestion <$ char '?',
-      TComma <$ char ',',
-      TColon <$ char ':',
-      TSemi <$ char ';',
-      TDot <$ char '.',
-      TBackslash <$ char '\\'
-    ]
+pPunct = choice [t <$ chunk l | (l, t) <- punctuation]
 
 -- Diagnostics -------------------------------------------------------------
 

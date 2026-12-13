@@ -24,8 +24,10 @@ module Language.Lask.Module.Loader
   )
 where
 
-import Control.Exception (IOException, try)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Control.Concurrent.Async (Async, async, cancel, wait)
+import Control.Exception (IOException, evaluate, finally, try)
+import Control.Monad (forM_, unless)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -39,9 +41,12 @@ import Language.Lask.Diagnostic (Diagnostic (..), mkDiagnostic, withNote)
 import Language.Lask.ErrorCode (ErrorCode (EModuleCycle, EModuleDeepImport, EModuleLockStale, EModuleUnresolved, ENameUndefined), Stage (StageStatic))
 import Language.Lask.Span (Span (NoSpan))
 import Language.Lask.Syntax.AST
-import Language.Lask.Syntax.Parser (parseModule)
+import Language.Lask.Syntax.Parser (parseModuleWithComments)
 import System.Directory (doesDirectoryExist, doesFileExist)
 import System.FilePath (joinPath, normalise, splitDirectories, takeDirectory, (</>))
+
+-- | A module's source as read, and its parse when it was read.
+type Fetched = (Either Text Text, Maybe (Either [Diagnostic] (Module, [Span])))
 
 -- | How to read module sources; injectable for hermetic tests.
 type ModuleReader = FilePath -> IO (Either Text Text)
@@ -49,9 +54,9 @@ type ModuleReader = FilePath -> IO (Either Text Text)
 -- | All external capabilities of the loader, injectable for tests.
 data LoaderEnv = LoaderEnv
   { leReader :: ModuleReader,
-    -- | Parse a module's source; the language server keeps the result
-    -- of a source it has parsed before.
-    leParse :: FilePath -> Text -> IO (Either [Diagnostic] Module),
+    -- | Parse a module's source, with the spans of its comments; the
+    -- language server keeps the result of a source it has parsed before.
+    leParse :: FilePath -> Text -> IO (Either [Diagnostic] (Module, [Span])),
     -- | Load the dependency definition file of a tree root directory.
     leLoadDeps :: FilePath -> IO (Either Diagnostic (Maybe DepsFile)),
     -- | The lock file of the project (spec chapter 5). Resolution
@@ -106,6 +111,10 @@ data LoadedModule = LoadedModule
     -- | The text the module was parsed from, for what reads its
     -- comments (spec 3.1).
     lmSource :: Text,
+    -- | The spans of the comments in 'lmSource', in order, as the
+    -- lexer found them while the module was parsed: what reads
+    -- documentation comments (spec 3.1) need not lex it again.
+    lmComments :: [Span],
     -- | Import path -> resolved module key, in declaration order.
     lmImportKeys :: Map Text FilePath
   }
@@ -140,7 +149,7 @@ defaultLoaderEnv reader entryPath = do
   pure
     LoaderEnv
       { leReader = reader,
-        leParse = \p src -> pure (parseModule p src),
+        leParse = \p src -> pure (parseModuleWithComments p src),
         leLoadDeps = \dir -> loadDepsFile (dir </> defaultDepsFileName),
         leLoadLock = \dir -> loadLockFile (dir </> defaultLockFileName),
         leCacheDir = cacheDir,
@@ -169,7 +178,12 @@ loadProgramEnv env entryPath = do
     (Right rootDeps, Right lock) -> case lockGap rootDeps lock of
       Just d -> pure (Left [d])
       Nothing -> do
-        result <- go (ModCtx baseDir rootDeps "" Nothing) NoSpan [] Map.empty [] entry
+        started <- newIORef Map.empty
+        result <-
+          go started (ModCtx baseDir rootDeps "" Nothing) NoSpan [] Map.empty [] entry
+            -- What was started for a module the load did not reach,
+            -- once an error ended it, is not waited for.
+            `finally` (readIORef started >>= mapM_ cancel)
         pure $ case result of
           Left ds -> Left ds
           Right (mods, order) ->
@@ -218,6 +232,7 @@ loadProgramEnv env entryPath = do
     -- that of the import being followed, where a module that closes a
     -- cycle or cannot be loaded is reported (14.3); the entry has none.
     go ::
+      IORef (Map FilePath (Async Fetched)) ->
       ModCtx ->
       Span ->
       [FilePath] ->
@@ -225,7 +240,7 @@ loadProgramEnv env entryPath = do
       [FilePath] ->
       FilePath ->
       IO (Either [Diagnostic] (Map FilePath LoadedModule, [FilePath]))
-    go ctx at visiting done order path
+    go started ctx at visiting done order path
       | path `Map.member` done = pure (Right (done, order))
       | path `elem` visiting =
           pure . Left . pure $
@@ -233,7 +248,7 @@ loadProgramEnv env entryPath = do
               (T.pack ("cycle: " <> showCycle path visiting))
               (mkDiagnostic EModuleCycle StageStatic at "circular module import")
       | otherwise = do
-          srcOrErr <- leReader env path
+          (srcOrErr, parsedNow) <- fetched started path
           case srcOrErr of
             Left err ->
               pure . Left . pure $
@@ -244,22 +259,24 @@ loadProgramEnv env entryPath = do
                     at
                     (T.pack ("cannot load module: " <> path))
             Right src -> do
-              parsed <- leParse env path src
+              parsed <- maybe (leParse env path src) pure parsedNow
               case parsed of
                 Left ds -> pure (Left ds)
-                Right m -> do
+                Right (m, comments) -> do
                   let importPaths = [(p, sp) | Decl sp f <- moduleDecls m, p <- declImportPath f]
                   resolvedE <- resolveAll ctx importPaths
                   case resolvedE of
                     Left d -> pure (Left [d])
-                    Right resolved ->
-                      loadAll (path : visiting) done order resolved >>= \r -> pure $ do
+                    Right resolved -> do
+                      prefetch started [k | (_, k, _, _) <- resolved, not (k `Map.member` done)]
+                      loadAll started (path : visiting) done order resolved >>= \r -> pure $ do
                         (done', order') <- r
                         let lm =
                               LoadedModule
                                 { lmPath = path,
                                   lmModule = m,
                                   lmSource = src,
+                                  lmComments = comments,
                                   lmImportKeys = Map.fromList [(p, k) | (p, k, _, _) <- resolved]
                                 }
                         pure (Map.insert path lm done', path : order')
@@ -272,12 +289,35 @@ loadProgramEnv env entryPath = do
         Left d -> pure (Left (if diagSpan d == NoSpan then d {diagSpan = sp} else d))
         Right (key, childCtx) -> fmap ((p, key, childCtx, sp) :) <$> resolveAll ctx rest
 
-    loadAll _ done order [] = pure (Right (done, order))
-    loadAll visiting done order ((_, key, childCtx, sp) : rest) = do
-      r <- go childCtx sp visiting done order key
+    loadAll _ _ done order [] = pure (Right (done, order))
+    loadAll started visiting done order ((_, key, childCtx, sp) : rest) = do
+      r <- go started childCtx sp visiting done order key
       case r of
         Left ds -> pure (Left ds)
-        Right (done', order') -> loadAll visiting done' order' rest
+        Right (done', order') -> loadAll started visiting done' order' rest
+
+    -- The modules a module imports are read and parsed side by side
+    -- once its imports are resolved, while the walk goes on in order:
+    -- parsing is most of what a load takes, and the modules do not
+    -- depend on one another for it. What the walk then finds, and the
+    -- order it reports it in, are as without.
+    prefetch started keys = forM_ keys $ \k -> do
+      known <- Map.member k <$> readIORef started
+      unless known $ do
+        a <- async (fetch k)
+        modifyIORef' started (Map.insert k a)
+
+    fetched started path = do
+      known <- Map.lookup path <$> readIORef started
+      maybe (fetch path) wait known
+
+    fetch path = do
+      srcOrErr <- leReader env path
+      case srcOrErr of
+        Left _ -> pure (srcOrErr, Nothing)
+        Right src -> do
+          parsed <- evaluate =<< leParse env path src
+          pure (srcOrErr, Just parsed)
 
     -- The modules from the first visit of @path@ back to it, in the
     -- order they import one another. @visiting@ is the stack of the

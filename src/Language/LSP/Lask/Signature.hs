@@ -22,7 +22,7 @@ import Language.Lask.Builtins.Sig (builtinSchemes, schemeType)
 import Language.Lask.Doc (docBlockAbove)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask (EditorCache)
-import Language.Lask.Lexer (lexTokens, lexTokensWithComments)
+import Language.Lask.Lexer (lexTokens)
 import qualified Language.Lask.Lexer.Token as Tok
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
 import qualified Language.Lask.Span as S
@@ -177,8 +177,7 @@ declared prog core k name = do
            ]
   let doc = do
         l <- declLine
-        comments <- either (const Nothing) (Just . snd) (lexTokensWithComments (lmPath lm) src)
-        docBlockAbove src comments l
+        docBlockAbove src (lmComments lm) l
   pure (signature name [slice (AST.paramSpan p) | p <- ps] ret doc, map AST.paramF ps)
   where
     lineOf (S.Span (S.Position _ l _) _) = Just l

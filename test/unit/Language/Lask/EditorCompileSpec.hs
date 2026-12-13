@@ -116,6 +116,20 @@ spec = describe "compileText" . before newEditorCache $ do
       T.writeFile (dir </> "lib.lask") "export greet(): String = \"hi\"\n"
       codes <$> compileText cache entry buffer `shouldReturn` []
 
+  -- Completion compiles the buffer with a word put in at the cursor,
+  -- and the compile of the buffer as it is stays kept beside it: one
+  -- kept from before a module it imports changed is not used.
+  it "compiles a buffer kept beside another again when a module it imports changes on disk" $ \cache ->
+    withSystemTempDirectory "lask-editor" $ \dir -> do
+      let entry = dir </> "main.lask"
+          buffer = "import { greet } from \"./lib.lask\"\nhi(): String = greet()\n"
+          healed = "import { greet } from \"./lib.lask\"\nhi(): String = greet()\nx = _\n"
+      T.writeFile (dir </> "lib.lask") "export greet(): String = \"hi\"\n"
+      codes <$> compileText cache entry buffer `shouldReturn` []
+      _ <- compileText cache entry healed
+      T.writeFile (dir </> "lib.lask") "export greeting(): String = \"hi\"\n"
+      codes <$> compileText cache entry buffer `shouldReturn` [ENameUndefined]
+
   it "compiles the buffer as it is now, not as it was" $ \cache ->
     withSystemTempDirectory "lask-editor" $ \dir -> do
       let entry = dir </> "main.lask"

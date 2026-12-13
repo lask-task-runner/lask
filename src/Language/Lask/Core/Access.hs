@@ -42,6 +42,8 @@ module Language.Lask.Core.Access
     channelFlows,
     secretFindings,
     secretAdvisories,
+    secretAdvisoriesIn,
+    programUseSites,
     withinAdvisories,
     programMarksSecrets,
 
@@ -56,6 +58,7 @@ module Language.Lask.Core.Access
     boundsOf,
     boundsTable,
     checkWithin,
+    checkWithinIn,
     checkInvocation,
     checkCommandEnv,
   )
@@ -1276,13 +1279,25 @@ parseSpec w = case w of
 -- covered declaration reaches, checked against each constraint that
 -- covers it; a parametric one at each call that resolves it.
 checkWithin :: Constraints -> CoreProgram -> [Diagnostic]
-checkWithin cons core
+checkWithin cons core = checkWithinIn (programUseSites cons core) cons core
+
+-- | Every use each declaration of the program reaches, walked on its
+-- own, under the constraints that cover it. What the constraints are
+-- changes only what each use is covered by ('usUnder'), so one walk
+-- serves both 'checkWithinIn' and 'secretAdvisoriesIn': the walk is
+-- most of what either takes.
+programUseSites :: Constraints -> CoreProgram -> [UseSite]
+programUseSites cons core = walkRoots cons core (Map.keys (cpDecls core))
+
+-- | 'checkWithin', given the uses 'programUseSites' finds under the
+-- same constraints.
+checkWithinIn :: [UseSite] -> Constraints -> CoreProgram -> [Diagnostic]
+checkWithinIn uses cons core
   | Map.null (Map.filter covered cons) = []
   | otherwise = settle (concatMap (siteFindings core) uses <> escapes) <> unnamed
   where
     covered (m, fs) = not (null m) || not (Map.null fs)
     unnamed = concat [fst (secretNames core cv) | (m, fs) <- Map.elems cons, cv <- m <> concat (Map.elems fs)]
-    uses = walkRoots cons core (Map.keys (cpDecls core))
     -- A function whose covered uses wait on its parameters, named
     -- other than by a call: its constraint cannot be checked there.
     parametric u = usParam u || any targetParametric (Set.toList (usTargets u)) || any (\(_, f, _) -> flParam f) (channelFlows u)
@@ -1490,11 +1505,17 @@ programMarksSecrets core = any (marks . cdCore) (Map.elems (cpDecls core))
 -- @env@, where it is on a command line of the host. Placed where it
 -- enters, or at the call that gives it to a parameter.
 secretAdvisories :: CoreProgram -> [Advisory]
-secretAdvisories core
+secretAdvisories core = secretAdvisoriesIn (programUseSites Map.empty core) core
+
+-- | 'secretAdvisories', given the uses 'programUseSites' finds under
+-- any constraints: which constraints cover a use is no part of the
+-- advice, so the uses are taken as found under none.
+secretAdvisoriesIn :: [UseSite] -> CoreProgram -> [Advisory]
+secretAdvisoriesIn covered core
   | not (programMarksSecrets core) = []
   | otherwise = sortOn advSpan (Map.elems (Map.fromListWith (\_ a -> a) found))
   where
-    uses = walkRoots Map.empty core (Map.keys (cpDecls core))
+    uses = Set.toList (Set.fromList [u {usUnder = []} | u <- covered])
     found =
       [ ((place, sc), Advisory WSecretCommandLine place (message sc ch))
       | u <- uses,
