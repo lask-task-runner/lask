@@ -50,6 +50,17 @@ spec = describe "proveDecl" $ do
         [Refuted] -> Holds `notElem` outcomes
         _ -> True
 
+  it "proves of a reduce only what holds of every array reduced" $
+    withMaxSuccess 200 . property $ \(Reduce src tried) -> monadicIO $ do
+      verdicts <- run (verdictsOf src)
+      outcomes <- run (mapM (outcome src) tried)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
+      monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
+      assert $ case verdicts of
+        [Proven] -> Broken `notElem` outcomes
+        [Refuted] -> Holds `notElem` outcomes
+        _ -> True
+
   it "knows of the string and array built-ins only what holds when run" $
     withMaxSuccess 300 . property $ \(Builtins src tried) -> monadicIO $ do
       verdicts <- run (verdictsOf src)
@@ -261,6 +272,31 @@ instance Arbitrary Iteration where
             <> ["[" <> v <> "]" | v <- values]
             <> ["[" <> v <> ", " <> w <> "]" | (v, w) <- zip values (drop 3 values <> take 3 values)]
     pure (Iteration src arrays)
+
+-- | A function that reduces an array it is given, whose result is
+-- refined, and the arrays it is tried at.
+data Reduce = Reduce Text [Text]
+  deriving (Show)
+
+instance Arbitrary Reduce where
+  arbitrary = do
+    param <- elements ["Number", whole, "Number where it >= 0"]
+    initial <- literal
+    body <- elements ["a + n", "max(a, n)", "a * n", "a - n", "min(a, n) + 1", "abs(a) + abs(n)", "floor(a + n)", "a + 1", "n", "a", "clamp(a + n, 0, 10)"]
+    predicate <- sized (predicateOf . min 2)
+    let src =
+          T.unlines
+            [ "type T = Number where " <> predicate,
+              "type P = " <> param,
+              "f(xs: Array<P>): T = reduce(xs, " <> initial <> ", \\(a, n) -> " <> body <> ")"
+            ]
+        values = filter (\v -> param /= "Number where it >= 0" || not ("0 - " `T.isPrefixOf` v || v == "-3")) (samplesOf param)
+        arrays =
+          ["[]"]
+            <> ["[" <> v <> "]" | v <- values]
+            <> ["[" <> v <> ", " <> w <> "]" | (v, w) <- zip values (drop 3 values <> take 3 values)]
+            <> ["[" <> T.intercalate ", " (take 4 values) <> "]"]
+    pure (Reduce src arrays)
 
 -- | A function of a string through a string or array built-in, whose
 -- result is refined by a predicate that may read the string, and the
