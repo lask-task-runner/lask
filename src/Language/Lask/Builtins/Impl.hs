@@ -49,6 +49,7 @@ import Language.Lask.Obs.Events (summarizeValue)
 import Language.Lask.Runtime.AsyncTrack (AsyncTracker (..), siteOf)
 import Language.Lask.Runtime.CancelScope (cancelScope, spawnInScopes, withScope)
 import Language.Lask.Runtime.Guard (Guard)
+import Language.Lask.Runtime.Context (Runtime (..))
 import Language.Lask.Runtime.Secrets (maskSecrets, registerSecret)
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Number.Exact (power, roundHalfEven, squareRoot)
@@ -118,8 +119,10 @@ data RtHooks = RtHooks
     hookGuard :: Guard
   }
 
-callBuiltin :: Apply -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
-callBuiltin apply hooks name args _kwArgs = case (name, args) of
+-- | Call a built-in function in a run, whose 'Runtime' it registers
+-- secrets into and masks what it logs against (spec 12.8).
+callBuiltin :: Apply -> Runtime -> RtHooks -> Text -> [Value] -> [(Text, Value)] -> IO Value
+callBuiltin apply rt hooks name args _kwArgs = case (name, args) of
   -- 15.2 numeric ---------------------------------------------------------
   ("add", [VNumber a, VNumber b]) -> VNumber <$> arithResult "add" (a + b)
   ("sub", [VNumber a, VNumber b]) -> VNumber <$> arithResult "sub" (a - b)
@@ -200,6 +203,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
       Nothing -> throwIO (ioFailure EIoDataDecode ("'" <> s <> "' is outside the range of Number (about 1.8e308)"))
     _ -> throwIO (ioFailure EIoDataDecode ("not a number: '" <> s <> "'"))
   ("regex_test", [VString s, VString pat]) -> withRegex pat (\re -> pure (VBool (Re.test re s)))
+  ("regex_full_test", [VString s, VString pat]) -> withRegex pat (\re -> pure (VBool (Re.fullTest re s)))
   ("regex_match", [VString s, VString pat]) ->
     withRegex pat (\re -> pure (textArray (Re.matchGroups re s)))
   ("regex_replace", [VString s, VString pat, VString rep']) ->
@@ -212,11 +216,12 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   ("for_each", [VArray xs, f]) -> V.mapM_ (\x -> apply f [x] []) xs >> pure VVoid
   ("append", [VArray xs, x]) -> pure (VArray (V.snoc xs x))
   ("concat_array", [VArray a, VArray b]) -> pure (VArray (a <> b))
-  ("get", [VMap m, VString k]) -> case Map.lookup k m of
+  ("get", [VMap m, kv]) | Just k <- valueKey kv -> case Map.lookup k m of
     Just v -> pure v
-    Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> k <> "'"))
-  ("has_key", [VMap m, VString k]) -> pure (VBool (Map.member k m))
-  ("keys", [VMap m]) -> pure (VArray (V.fromList (map VString (Map.keys m))))
+    Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> keyText k <> "'"))
+  ("has_key", [VMap m, kv]) | Just k <- valueKey kv -> pure (VBool (Map.member k m))
+  -- In ascending order of the key (spec 15.4), which is Map's own.
+  ("keys", [VMap m]) -> pure (VArray (V.fromList (map keyValue (Map.keys m))))
   ("values", [VMap m]) -> pure (VArray (V.fromList (Map.elems m)))
   ("size", [VArray xs]) -> num (fromIntegral (V.length xs))
   ("is_empty", [VArray xs]) -> pure (VBool (V.null xs))
@@ -291,17 +296,17 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
       [ VRecord (Map.fromList [("index", VNumber (fromIntegral i)), ("value", x)])
       | (i, x) <- zip [(0 :: Int) ..] (V.toList xs)
       ]
-  ("set", [VMap m, VString k, v]) -> pure (VMap (Map.insert k v m))
-  ("remove", [VMap m, VString k]) -> pure (VMap (Map.delete k m))
+  ("set", [VMap m, kv, v]) | Just k <- valueKey kv -> pure (VMap (Map.insert k v m))
+  ("remove", [VMap m, kv]) | Just k <- valueKey kv -> pure (VMap (Map.delete k m))
   -- The right operand wins on a duplicate key (spec 15.4).
   ("merge", [VMap a, VMap b]) -> pure (VMap (Map.union b a))
-  ("get_or", [VMap m, VString k, fallback]) -> pure (Map.findWithDefault fallback k m)
+  ("get_or", [VMap m, kv, fallback]) | Just k <- valueKey kv -> pure (Map.findWithDefault fallback k m)
   ("entries", [VMap m]) ->
     pure . VArray . V.fromList $
-      [VRecord (Map.fromList [("key", VString k), ("value", v)]) | (k, v) <- Map.toAscList m]
+      [VRecord (Map.fromList [("key", keyValue k), ("value", v)]) | (k, v) <- Map.toAscList m]
   ("from_entries", [VArray es]) ->
     pure . VMap . Map.fromList $
-      [(k, v) | VRecord r <- V.toList es, Just (VString k) <- [Map.lookup "key" r], Just v <- [Map.lookup "value" r]]
+      [(k, v) | VRecord r <- V.toList es, Just k <- [valueKey =<< Map.lookup "key" r], Just v <- [Map.lookup "value" r]]
   ("map_values", [VMap m, f]) -> VMap <$> traverse (\v -> apply f [v] []) m
   -- 15.5 command execution --------------------------------------------------
   -- Called as a value, positionally: no run options to give (spec 7.5).
@@ -318,7 +323,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
           ]
   ("shell_quote", [VString v]) -> pure (VString (shellQuote v))
   ("with_container", [VEnv env, body]) ->
-    hookSession hooks (hookGuard hooks) (\m -> maskSecrets m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
+    hookSession hooks (hookGuard hooks) (\m -> maskSecrets (runtimeSecrets rt) m >>= hookLog hooks) env (\session -> apply body [VEnv session] [])
   -- A hole of a command string marked as substituted as it is (6.6).
   (n, [VString v]) | n == rawBuiltin -> pure (VString v)
   -- The escaping 6.6 gives every other hole, for the quoting it is in.
@@ -332,9 +337,9 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     -- with it and none is left running (15.6, 8.7); they are consumed,
     -- so none is reported as never awaited (6.3). What it started
     -- runs on when it ends in any other way.
-    a <- spawnInScopes . withScope $ \sid ->
+    a <- spawnInScopes (runtimeScopes rt) . withScope (runtimeScopes rt) $ \sid ->
       apply f [] [] `catch` \(ex :: SomeAsyncException) -> do
-        cancelScope sid >>= mapM_ (trackAwaited (hookAsync hooks))
+        cancelScope (runtimeScopes rt) sid >>= mapM_ (trackAwaited (hookAsync hooks))
         throwIO ex
     trackSpawned (hookAsync hooks) (siteOf f) a
     pure (VAsync (AsyncHandle a))
@@ -380,6 +385,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
               Right _ -> pure ()
               Left failure ->
                 maskSecrets
+                  (runtimeSecrets rt)
                   ( "a finally block run after its body was abandoned failed with "
                       <> maybe "E-RUNTIME" codeText (lfCode failure)
                       <> ": "
@@ -409,14 +415,14 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
     | not (finiteNumber s) || s <= 0 ->
         throwIO (domainError ("timeout takes a positive number of seconds, not " <> formatNumber s))
     | otherwise -> do
-        r <- withScope $ \sid -> do
+        r <- withScope (runtimeScopes rt) $ \sid -> do
           res <- Timeout.timeout (micros s) (apply body [] [])
           case res of
             Just v -> pure (Just v)
             Nothing -> do
               -- Cancelled with the body, so none of them is left to
               -- report as never awaited (6.3).
-              cancelScope sid >>= mapM_ (trackAwaited (hookAsync hooks))
+              cancelScope (runtimeScopes rt) sid >>= mapM_ (trackAwaited (hookAsync hooks))
               pure Nothing
         -- Raised here, at the call, rather than inside the body: no
         -- try inside the body sees it.
@@ -488,7 +494,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- The desugaring target of `!!` secret bindings (spec 6.10): register
   -- the value for log masking (12.8) and hand it back untouched.
   ("mark_secret", [VString value]) -> do
-    registerSecret value
+    registerSecret (runtimeSecrets rt) value
     pure (VString value)
   -- An absent secret has no text to mask, so nothing is registered: in
   -- particular not the text an absent value would print as.
@@ -505,7 +511,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
   -- 15.12 diagnostic output. Masked at the source, so no sink can
   -- retain an unmasked copy (spec 12.8).
   ("log", [VString message]) -> do
-    masked <- maskSecrets message
+    masked <- maskSecrets (runtimeSecrets rt) message
     hookLog hooks masked
     pure VVoid
   -- 15.13 nondeterministic -----------------------------------------------
@@ -734,7 +740,7 @@ callBuiltin apply hooks name args _kwArgs = case (name, args) of
           case (ok, ds) of
             (True, _) -> pure v
             (False, []) -> do
-              lastValue <- maskSecrets (TE.decodeUtf8 (BL.toStrict (A.encode (summarizeValue v))))
+              lastValue <- maskSecrets (runtimeSecrets rt) (TE.decodeUtf8 (BL.toStrict (A.encode (summarizeValue v))))
               throwIO . waitFailure ERuntimeUntilExhausted $
                 "condition not met after " <> tshow total <> " checks; last value: " <> lastValue
             (False, d : rest) -> do

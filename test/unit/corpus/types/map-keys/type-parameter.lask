@@ -1,0 +1,4 @@
+// A type parameter used as a key is bounded by keyable (4.4), which entails orderable and stringifiable.
+ok<K: keyable, V>(m: Map<K, V>): Array<K> = sort(keys(m))
+show<K: keyable>(k: K): String = "key #{k}"
+bad<K, V>(m: Map<K, V>): Number = 1 // expect: E-TYPE-BOUND

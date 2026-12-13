@@ -1,0 +1,4 @@
+// e[k] takes a key of the map's key type (6.8).
+m: Map<Number, String> = from_entries([{key: 1, value: "one"}])
+ok: String = m[1]
+bad: String = m["1"] // expect: E-TYPE-ACCESS

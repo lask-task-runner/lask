@@ -57,7 +57,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import Language.Lask.Access (Mode (..), Volume (..), VolumeSource (..), accessScalar, accessTable, defaultBaseMount, hostEquivalent, normalizePath, parseMode, parseVolume, validateBaseMount)
-import Language.Lask.Runtime.Value (Value (..))
+import Language.Lask.Runtime.Value (Value (..), textKeyed)
 import Language.Lask.Runtime.Reaper (ensureReaper, ownerArgs)
 import System.Directory (canonicalizePath, makeAbsolute, doesDirectoryExist, doesFileExist, doesPathExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath (isRelative, makeRelative, splitDirectories, (</>))
@@ -480,7 +480,7 @@ resolveBaseMounts baseDir opts = case options of
         Nothing -> Right (accessScalar ModeRw)
         Just VNull -> Right (accessScalar ModeRw)
         Just (VString t) -> accessScalar <$> parseMode t
-        Just (VMap m) -> accessTable =<< mapM entry (Map.toAscList m)
+        Just (VMap m) -> accessTable =<< mapM entry (textKeyed m)
         Just _ -> Left "'base_access' must be a mode or a table of modes"
       case (table, Map.lookup "base_mount" opts) of
         ([(".", ModeNone)], Just (VString _)) ->
@@ -723,7 +723,7 @@ optionArgs engine opts = concatMap emit (Map.toAscList opts)
       VMap m -> concat [[flag, T.unpack (k <> sep <> t)] | (k, Just t) <- entries m]
       _ -> []
       where
-        entries m = [(k, optionScalar x) | (k, x) <- Map.toAscList m]
+        entries m = [(k, optionScalar x) | (k, x) <- textKeyed m]
 
     -- A variable the client is given (see 'clientEnv') is only named
     -- here, and any other is in the file of 'fileEnv', so no value
@@ -732,7 +732,7 @@ optionArgs engine opts = concatMap emit (Map.toAscList opts)
       VMap m ->
         concat
           [ ["--env", T.unpack k]
-          | (k, Just _) <- [(k, optionScalar x) | (k, x) <- Map.toAscList m],
+          | (k, Just _) <- [(k, optionScalar x) | (k, x) <- textKeyed m],
             passedByName engine k
           ]
       _ -> []
@@ -764,7 +764,7 @@ optionScalar v = case v of
 -- client's environment, from which the client takes it.
 clientEnv :: Engine -> Map Text Value -> [(String, String)]
 clientEnv engine opts = case Map.lookup "env" opts of
-  Just (VMap m) -> [(T.unpack k, T.unpack t) | (k, x) <- Map.toAscList m, passedByName engine k, Just t <- [optionScalar x]]
+  Just (VMap m) -> [(T.unpack k, T.unpack t) | (k, x) <- textKeyed m, passedByName engine k, Just t <- [optionScalar x]]
   _ -> []
 
 -- | The variables of the @env@ option that cannot be passed by name
@@ -773,7 +773,7 @@ clientEnv engine opts = case Map.lookup "env" opts of
 -- the user can read, rather than on its command line (spec 10.2).
 fileEnv :: Engine -> Map Text Value -> [(Text, Text)]
 fileEnv engine opts = case Map.lookup "env" opts of
-  Just (VMap m) -> [(k, t) | (k, x) <- Map.toAscList m, not (passedByName engine k), Just t <- [optionScalar x]]
+  Just (VMap m) -> [(k, t) | (k, x) <- textKeyed m, not (passedByName engine k), Just t <- [optionScalar x]]
   _ -> []
 
 -- | Write the variables of 'fileEnv' to a file in a directory of its

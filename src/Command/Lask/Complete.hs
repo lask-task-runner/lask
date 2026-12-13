@@ -1233,7 +1233,7 @@ typeText (AST.SType _ f) = case f of
   AST.SEnvironment -> "Environment"
   AST.SRunnable -> "Runnable"
   AST.SArray t -> "Array<" <> typeText t <> ">"
-  AST.SMap t -> "Map<" <> typeText t <> ">"
+  AST.SMap k t -> "Map<" <> typeText k <> ", " <> typeText t <> ">"
   AST.SRecord _ -> "Record"
   AST.SAsyncHandle t -> "AsyncHandle<" <> typeText t <> ">"
   AST.SFunction ps rt -> "(" <> T.intercalate ", " (map typeText ps) <> ") => " <> typeText rt

@@ -23,7 +23,7 @@ Execution environments are values, so they're declared once at the top of the fi
 ```lask
 python = tools.python.env(image = #python:3.12.14-alpine3.24)
 node = tools.node.env(image = #node:24.22.1-alpine3.24)
-playwright(extra: Map<String>) = tools.playwright.env(image = #mcr.microsoft.com/playwright:v1.62.1-jammy, extra_env = extra)
+playwright(extra: Map<String, String>) = tools.playwright.env(image = #mcr.microsoft.com/playwright:v1.62.1-jammy, extra_env = extra)
 ```
 
 `playwright` is a function rather than a value because the end-to-end test gives the browser its password as a variable (`extra_env`), not written into the command, where it would be on a command line of the machine. `lask envs secrets` lists which secret goes to which container, and how.
@@ -102,14 +102,14 @@ Pass an AWS key to a test, or run any command on `#local`, and `lask check` repo
 A type can carry a condition. `Email` is a string that looks like an address:
 
 ```lask
-type Email = String where regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")
+type Email = String where regex_full_test(it, "[^@ ]+@[^@ ]+\\.[^@ ]+")
 ```
 
 `create_user` and `test_e2e` take one, so a value that is not an address stops the task before any AWS call, or before the browser starts and fails to sign in:
 
 ```console
 $ lask run create_user bad pw
-E-CLI-USAGE: the argument 'email' is "bad", which is not an Email (it does not satisfy 'regex_test(it, "^[^@ ]+@[^@ ]+\\.[^@ ]+$")')
+E-CLI-USAGE: the argument 'email' is "bad", which is not an Email (it does not satisfy 'regex_full_test(it, "[^@ ]+@[^@ ]+\\.[^@ ]+")')
 ```
 
 `test_e2e` reads its default from `E2E_EMAIL`, which is checked the same way when the task is called. A value the file computes itself is proved instead: `lask check` refuses a call that might pass something that is not an address.

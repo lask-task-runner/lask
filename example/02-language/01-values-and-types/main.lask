@@ -76,7 +76,7 @@ tags_of(c: Config): Array<String> = do {
 
 // A map is for keys that vary at runtime; a record is for a field set
 // known at compile time. `m[k]` fails on a missing key, `get_or` does not.
-limits: Map<Number> = { "cpu": 2, "memory": 4096 }
+limits: Map<String, Number> = { "cpu": 2, "memory": 4096 }
 
 // Look a limit up by name, with a fallback.
 limit_of(name: String): Number = get_or(limits, name, 0)

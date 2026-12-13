@@ -63,7 +63,7 @@ The thing to take away: every `case` needs an `else`, last, always — exhaustiv
 
 ## 04-environments
 
-**Docker.** `#local`, a tag-pinned image, a digest-pinned one, resource limits and other container options, an image built from the local `Dockerfile`, environments held in a `Map<Environment>` and chosen at run time, and `with_container`, which runs several commands in one container.
+**Docker.** `#local`, a tag-pinned image, a digest-pinned one, resource limits and other container options, an image built from the local `Dockerfile`, environments held in a `Map<String, Environment>` and chosen at run time, and `with_container`, which runs several commands in one container.
 
 ```bash
 lask envs list               # every image, and whether each is on the container engine
@@ -182,6 +182,9 @@ lask sync && lask run show-token     # watch the log mask it
 # the same task, with the token held in Vault (spec 9.8)
 LASK_SECRETS=vault VAULT_ADDR=https://vault.example.com VAULT_TOKEN=... \
   APP_TOKEN='{vault://secret/app#token}' lask secrets check show-token
+# or in 1Password, or in your own keychain
+LASK_SECRETS=op APP_TOKEN='{op://Private/app/token}' lask run show-token
+LASK_SECRETS=keychain APP_TOKEN='{keychain://app?account=me}' lask run show-token
 ```
 
 The thing to take away: `run` writes nothing to stdout and `eval` writes the return value there, which is what makes `lask eval a | lask run b` a pipeline.

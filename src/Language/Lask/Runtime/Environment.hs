@@ -28,10 +28,7 @@ where
 import Control.Concurrent.Async (concurrently)
 import Control.Exception (IOException, bracket, finally, throwIO, try, uninterruptibleMask_)
 import Control.Monad (forM, forM_, unless, void)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
-import Data.Set (Set)
-import qualified Data.Set as Set
-import System.IO.Unsafe (unsafePerformIO)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import Data.List (sort)
@@ -68,17 +65,19 @@ import Language.Lask.Builtins.Shell (shellWords)
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.CommandLog
 import Language.Lask.Obs.Events (SpanId, newSpanId)
-import Language.Lask.Access (AccessSet, EgressEntry)
+import Language.Lask.Access (EgressEntry)
 import Language.Lask.Runtime.Container (BaseMount (..), ContainerBackend (..), ExecSpec (..), MountError (..), RunSpec (..), engineName, resolveBaseMounts, resolveVolumes, runArgs)
 import Language.Lask.Runtime.Egress (Placement (..), denialMark, denialsSince, egressOf, placeEgress, placedOptions)
 import Language.Lask.Runtime.Guard (Guard, guardHost, guardObserved, guardRun, observedAccess)
 import Language.Lask.Runtime.ProcessStop
-  ( newContainerName,
+  ( Processes,
+    newContainerName,
     stopGraceSeconds,
     stopProcessTree,
     withStoppableProcess,
   )
-import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
+import Language.Lask.Runtime.Context (Runtime (..), Sessions (..))
+import Language.Lask.Runtime.Secrets (SecretRegistry, maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Shutdown (withForwardedSignals)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (valueToJson)
@@ -137,7 +136,7 @@ resolveEnv (EnvValue kind params) = case kind of
 -- so a changed argument is a different image.
 recipeBuildArgs :: Map Text Value -> [(Text, Text)]
 recipeBuildArgs opts = case Map.lookup "build_args" opts of
-  Just (VMap m) -> [(k, t) | (k, VString t) <- Map.toAscList m]
+  Just (VMap m) -> [(k, t) | (k, VString t) <- textKeyed m]
   _ -> []
 
 -- | The platform an environment names (spec 10.2). It is an image
@@ -184,6 +183,7 @@ envLogInfo _ resolved = (summary, json)
 -- relayed as the command execution log (12.3). The start and exit
 -- lines are written either way.
 runDeclaredCommand ::
+  Runtime ->
   ContainerBackend ->
   ImagePins ->
   FilePath ->
@@ -198,7 +198,7 @@ runDeclaredCommand ::
   -- | Its arguments, each preserved as one word.
   [Text] ->
   IO (Either LaskFailure Int)
-runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog argv = do
+runDeclaredCommand rt backend pins baseDir0 sink forceRelay guard envValue prog argv = do
   baseDir <- makeAbsolute baseDir0
   tty <- allTerminals
   let interactive = tty && not forceRelay
@@ -209,14 +209,14 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
           rendered = shellWords (prog : argv)
           launch cp = launchWith (pure (cp, pure ()))
           launchWith acquire = do
-            r <- try (bracket acquire snd (runAttachedProcess sink sm ej rendered interactive . fst))
+            r <- try (bracket acquire snd (runAttachedProcess (runtimeSecrets rt) sink sm ej rendered interactive . fst))
             pure (mapLaunchFailure r)
       case resolved of
         ResolvedLocal -> do
           guardHost guard
           launch ((proc (T.unpack prog) (map T.unpack argv)) {cwd = Just baseDir})
         _ -> do
-          img <- materializedImage backend pins baseDir resolved
+          img <- materializedImage rt backend pins baseDir resolved
           case img of
             Left failure -> pure (Left failure)
             Right Nothing -> pure (Left (ioFailure EIoEnvResolve "internal: a container environment resolved to the host"))
@@ -227,7 +227,7 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
             -- terminal; a terminal is allocated only when all three
             -- streams are one.
             Right (Just (image, opts, mounts, placed)) ->
-              withDenials sink sm ej 1 rendered (fst <$> placed) $
+              withDenials (runtimeSecrets rt) sink sm ej 1 rendered (fst <$> placed) $
                 launchWith
                   . guardedRun
                     backend
@@ -256,6 +256,7 @@ runDeclaredCommand backend pins baseDir0 sink forceRelay guard envValue prog arg
 -- not interactive, stderr is relayed line by line as @2|@ entries
 -- instead of being attached (spec 11.8).
 runAttachedProcess ::
+  SecretRegistry ->
   CommandLogSink ->
   Text ->
   A.Value ->
@@ -264,8 +265,8 @@ runAttachedProcess ::
   Bool ->
   CreateProcess ->
   IO Int
-runAttachedProcess sink summary envJson0 rendered interactive cp = do
-  maskedCmd <- maskSecrets rendered
+runAttachedProcess reg sink summary envJson0 rendered interactive cp = do
+  maskedCmd <- maskSecrets reg rendered
   emit maskedCmd ClStart
   (_, _, mErr, ph) <-
     createProcess
@@ -291,7 +292,7 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
   where
     emit maskedCmd kind = do
       now <- getCurrentTime
-      envJson <- maskSecretsJson envJson0
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson 1 maskedCmd kind Nothing Nothing)
 
     relayErr maskedCmd h = go ""
@@ -306,8 +307,8 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
               go rest
     emitLine maskedCmd l = do
       now <- getCurrentTime
-      masked <- maskSecrets l
-      envJson <- maskSecretsJson envJson0
+      masked <- maskSecrets reg l
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson 1 maskedCmd (ClLine 2 masked) Nothing Nothing)
     splitLines t = case T.breakOn "\n" t of
       (_, rest) | T.null rest -> ([], t)
@@ -320,14 +321,14 @@ runAttachedProcess sink summary envJson0 rendered interactive cp = do
 -- (spec 12.3). Allocated in IO: it carries the execution-number
 -- counter, unique within the top-level execution even across
 -- concurrent commands (12.3).
-mkCommandRunner :: ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO CommandRunner
-mkCommandRunner backend pins baseDir sink = ($ Nothing) <$> mkCommandRunnerIn backend pins baseDir sink
+mkCommandRunner :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO CommandRunner
+mkCommandRunner rt backend pins baseDir sink = ($ Nothing) <$> mkCommandRunnerIn rt backend pins baseDir sink
 
 -- | A runner for each span commands are run in (spec 12.10): every
 -- execution gets a span of its own, whose parent is the one given, and
 -- its log lines carry both. The execution numbers are shared by all.
-mkCommandRunnerIn :: ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO (Maybe SpanId -> CommandRunner)
-mkCommandRunnerIn backend pins baseDir0 sink0 = do
+mkCommandRunnerIn :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> CommandLogSink -> IO (Maybe SpanId -> CommandRunner)
+mkCommandRunnerIn rt backend pins baseDir0 sink0 = do
   -- The base directory is mounted into containers (spec 10.5), and a
   -- bind mount requires an absolute path.
   baseDir <- makeAbsolute baseDir0
@@ -341,7 +342,7 @@ mkCommandRunnerIn backend pins baseDir0 sink0 = do
         execNo <- atomicModifyIORef' counter (\n -> (n + 1, n + 1))
         let (summary, envJson) = envLogInfo envValue resolved
             run' fed stopC acquire engineFailure = do
-              r <- try (bracket acquire snd (\(cp, _) -> runLoggedProcess sink summary envJson execNo cmd fed stopC cp))
+              r <- try (bracket acquire snd (\(cp, _) -> runLoggedProcess rt sink summary envJson execNo cmd fed stopC cp))
               pure $ case r of
                 Left e ->
                   Left (ioFailure EIoEnvResolve ("cannot launch command: " <> T.pack (show (e :: IOException))))
@@ -350,13 +351,13 @@ mkCommandRunnerIn backend pins baseDir0 sink0 = do
                   | otherwise -> Right (code, out, errOut)
         img <- case resolved of
           ResolvedSession _ _ -> pure (Right Nothing)
-          _ -> materializedImage backend pins baseDir resolved
+          _ -> materializedImage rt backend pins baseDir resolved
         case img of
           Left failure -> pure (Left failure)
           Right Nothing
             | ResolvedSession name _ <- resolved -> do
-                guardSession guard name
-                inSession name $ \marker ->
+                guardSession (runtimeSessions rt) guard name
+                inSession (runtimeSessions rt) name $ \marker ->
                   -- No exit code is the engine's own here: the
                   -- session's container is known to be running, and
                   -- one that stops under the command ends the session.
@@ -370,31 +371,16 @@ mkCommandRunnerIn backend pins baseDir0 sink0 = do
             run' Nothing (pure ()) (pure ((shell (T.unpack cmd)) {cwd = Just baseDir}, pure ())) (\_ _ -> Nothing)
           Right (Just (image, opts, mounts, placed)) -> do
             name <- newContainerName
-            withDenials sink summary envJson execNo cmd (fst <$> placed) $
+            withDenials (runtimeSecrets rt) sink summary envJson execNo cmd (fst <$> placed) $
               run' (Just cmd) (cbStop backend stopGraceSeconds name) (guardedRun backend guard placed (shellRunFed baseDir name image opts mounts)) (cbRunFailure backend)
 
 -- Container sessions (spec 15.5) -------------------------------------------
 
--- | The containers of the sessions whose body has not returned. A
--- session value can outlive its body — returned from it, or held by a
--- computation it started — and a command run with it then is told
--- apart from one whose container stopped on its own.
-openSessions :: IORef (Set Text)
-openSessions = unsafePerformIO (newIORef Set.empty)
-{-# NOINLINE openSessions #-}
-
--- | What the container of each open session was given, as the guard
--- read it when the container was started (spec 10.11): a command run
--- in the session reaches what the container does.
-sessionAccess :: IORef (Map Text (Either Text AccessSet))
-sessionAccess = unsafePerformIO (newIORef Map.empty)
-{-# NOINLINE sessionAccess #-}
-
 -- | Hold a command run in a session to the constraints that cover it,
 -- by what the session's container was given.
-guardSession :: Guard -> Text -> IO ()
-guardSession g name = do
-  known <- Map.lookup name <$> readIORef sessionAccess
+guardSession :: Sessions -> Guard -> Text -> IO ()
+guardSession (Sessions open) g name = do
+  known <- Map.lookup name <$> readIORef open
   mapM_ (guardObserved g) known
 
 -- | The client process of a container run, once the guard has held
@@ -419,15 +405,15 @@ egressOf' = fmap (\(p, es) -> (plInside p, es))
 -- it fails as closed if the session ends while the command runs, since
 -- its container went with it. The action is given the marker the
 -- command's processes carry, by which they are stopped (8.7).
-inSession :: Text -> (Text -> IO (Either LaskFailure a)) -> IO (Either LaskFailure a)
-inSession name act = do
-  open <- Set.member name <$> readIORef openSessions
-  if not open
+inSession :: Sessions -> Text -> (Text -> IO (Either LaskFailure a)) -> IO (Either LaskFailure a)
+inSession (Sessions open) name act = do
+  isOpen <- Map.member name <$> readIORef open
+  if not isOpen
     then pure (Left sessionClosed)
     else do
       marker <- newContainerName
       r <- act marker
-      still <- Set.member name <$> readIORef openSessions
+      still <- Map.member name <$> readIORef open
       pure (if still then r else Left sessionClosed)
 
 sessionClosed :: LaskFailure
@@ -526,8 +512,8 @@ sessionReady = "lask-session-ready"
 -- lask holds the other end. Closing it ends the container, which is
 -- removed then (@--rm@); and so does lask's exit, however it exits, so
 -- a session never outlives the run that opened it.
-mkSessionOpener :: ContainerBackend -> ImagePins -> FilePath -> IO SessionOpener
-mkSessionOpener backend pins baseDir0 = do
+mkSessionOpener :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> IO SessionOpener
+mkSessionOpener rt backend pins baseDir0 = do
   baseDir <- makeAbsolute baseDir0
   pure $ \guard say envValue body -> case resolveEnv envValue of
     Left failure -> throwIO failure
@@ -535,7 +521,7 @@ mkSessionOpener backend pins baseDir0 = do
     Right ResolvedLocal -> body envValue
     Right (ResolvedSession _ _) -> body envValue
     Right resolved -> do
-      img <- materializedImage backend pins baseDir resolved
+      img <- materializedImage rt backend pins baseDir resolved
       case img of
         Left failure -> throwIO failure
         Right Nothing -> body envValue
@@ -559,13 +545,13 @@ mkSessionOpener backend pins baseDir0 = do
             say ("container " <> name <> " started on " <> summary <> " for with_container")
             body (EnvValue "session" (Map.fromList [("container", VString name), ("origin", VEnv envValue)]))
   where
+    Sessions open = runtimeSessions rt
     start cp name observed = do
       r <- try (createProcess cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe})
       case r of
         Left e -> throwIO (ioFailure EIoEnvResolve ("cannot launch " <> engineName (cbEngine backend) <> ": " <> T.pack (show (e :: IOException))))
         Right p -> do
-          atomicModifyIORef' openSessions (\ss -> (Set.insert name ss, ()))
-          atomicModifyIORef' sessionAccess (\m -> (Map.insert name observed m, ()))
+          atomicModifyIORef' open (\m -> (Map.insert name observed m, ()))
           pure p
 
     -- The ready line, or the reason the container did not start.
@@ -588,8 +574,7 @@ mkSessionOpener backend pins baseDir0 = do
     -- it. Not interrupted: a second cancellation must not leave the
     -- container behind.
     close say name (mIn, mOut, mErr, ph) = uninterruptibleMask_ $ do
-      atomicModifyIORef' openSessions (\ss -> (Set.delete name ss, ()))
-      atomicModifyIORef' sessionAccess (\m -> (Map.delete name m, ()))
+      atomicModifyIORef' open (\m -> (Map.delete name m, ()))
       mapM_ closeQuietly mIn
       cbStop backend 0 name
       stopProcessTree stopGraceSeconds ph
@@ -601,15 +586,15 @@ mkSessionOpener backend pins baseDir0 = do
 -- | Run a command in a container placed with an egress proxy, and log
 -- each destination the proxy refused while it ran as a line of the
 -- command (spec 10.12, 12.3), whether it succeeded or not.
-withDenials :: CommandLogSink -> Text -> A.Value -> Int -> Text -> Maybe Placement -> IO a -> IO a
-withDenials _ _ _ _ _ Nothing act = act
-withDenials sink summary envJson execNo cmd (Just p) act = do
+withDenials :: SecretRegistry -> CommandLogSink -> Text -> A.Value -> Int -> Text -> Maybe Placement -> IO a -> IO a
+withDenials _ _ _ _ _ _ Nothing act = act
+withDenials reg sink summary envJson execNo cmd (Just p) act = do
   mark <- denialMark p
   r <- act
   denied <- denialsSince p mark
   unless (null denied) $ do
-    maskedCmd <- maskSecrets cmd
-    envJson' <- maskSecretsJson envJson
+    maskedCmd <- maskSecrets reg cmd
+    envJson' <- maskSecretsJson reg envJson
     mapM_
       ( \d -> do
           now <- getCurrentTime
@@ -655,12 +640,13 @@ shellRun baseDir name image opts mounts wantStdin cmd =
 -- the host does not have, or that leads out of the base directory,
 -- keeps the command from running (@E-IO-ENV-RESOLVE@).
 materializedImage ::
+  Runtime ->
   ContainerBackend ->
   ImagePins ->
   FilePath ->
   ResolvedEnv ->
   IO (Either LaskFailure (Maybe (Text, Map Text Value, [BaseMount], Maybe (Placement, [EgressEntry]))))
-materializedImage backend pins baseDir resolved = do
+materializedImage rt backend pins baseDir resolved = do
   img <- imageOf
   case img of
     Right (Just (image, written)) -> do
@@ -672,7 +658,7 @@ materializedImage backend pins baseDir resolved = do
           placed <- case egressOf opts of
             Left failure -> pure (Left failure)
             Right Nothing -> pure (Right (opts, Nothing))
-            Right (Just es) -> fmap (\p -> (placedOptions p opts, Just (p, es))) <$> placeEgress backend es
+            Right (Just es) -> fmap (\p -> (placedOptions p opts, Just (p, es))) <$> placeEgress (runtimePlacements rt) backend es
           pure (fmap (\(opts', p) -> Just (image, opts', ms, p)) placed)
         Left (MountInvalid e) -> pure (Left (runtimeFailure ERuntimeValue e))
         Left (MountUnresolved e) -> pure (Left (ioFailure EIoEnvResolve e))
@@ -702,6 +688,7 @@ materializedImage backend pins baseDir resolved = do
 -- @killed@ when the run is abandoned before the process exits and the
 -- process is stopped (8.7).
 runLoggedProcess ::
+  Runtime ->
   CommandLogSink ->
   -- | Environment summary for log lines.
   Text ->
@@ -718,10 +705,10 @@ runLoggedProcess ::
   IO () ->
   CreateProcess ->
   IO (Int, Text, Text)
-runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
+runLoggedProcess rt sink summary envJson0 execNo cmd fed stopC cp = do
   -- Masked against the registry as it stands now (spec 12.8), before
   -- the command runs and before any sink can retain the log record.
-  maskedCmd <- maskSecrets cmd
+  maskedCmd <- maskSecrets reg cmd
   let stop ph = do
         -- A process already reaped exited on its own, and its exit
         -- line may already be written.
@@ -729,6 +716,7 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
         stopProcess stopC ph
         mapM_ (const (emit maskedCmd ClKilled)) running
   withStoppableProcess
+    (runtimeProcesses rt)
     cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
     stop
     $ \(mIn, mOut, mErr, ph) -> do
@@ -750,12 +738,14 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
       emit maskedCmd (ClExit code)
       pure (code, out, errOut)
   where
+    reg = runtimeSecrets rt
+
     -- `cmd` (unmasked) already drove `cp` before this function was
     -- even called, so passing the masked copy here only affects what
     -- gets logged, never execution.
     emit maskedCmd kind = do
       now <- getCurrentTime
-      envJson <- maskSecretsJson envJson0
+      envJson <- maskSecretsJson reg envJson0
       sink (CommandLog now summary envJson execNo maskedCmd kind Nothing Nothing)
 
     -- Read a stream in chunks: accumulate the raw text verbatim for
@@ -780,7 +770,7 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
                   pending' = last pieces
               mapM_ relayLine completeLines
               go (chunk : rawAcc) pending'
-        relayLine line = maskSecrets (stripCR line) >>= emit maskedCmd . ClLine fd
+        relayLine line = maskSecrets reg (stripCR line) >>= emit maskedCmd . ClLine fd
         stripCR = T.dropWhileEnd (== '\r')
 
 -- | Build the filesystem runner behind the built-ins of spec 15.11.
@@ -794,8 +784,8 @@ runLoggedProcess sink summary envJson0 execNo cmd fed stopC cp = do
 -- No command execution log is emitted (15.11): nothing here is a
 -- command execution expression, and a read is not something the user
 -- wrote a command for.
-mkFileRunner :: ContainerBackend -> ImagePins -> FilePath -> IO FileRunner
-mkFileRunner backend pins baseDir0 = do
+mkFileRunner :: Runtime -> ContainerBackend -> ImagePins -> FilePath -> IO FileRunner
+mkFileRunner rt backend pins baseDir0 = do
   baseDir <- makeAbsolute baseDir0
   pure $ \guard envValue op ->
     case resolveEnv envValue of
@@ -803,7 +793,7 @@ mkFileRunner backend pins baseDir0 = do
       Right resolved -> do
         img <- case resolved of
           ResolvedSession _ _ -> pure (Right Nothing)
-          _ -> materializedImage backend pins baseDir resolved
+          _ -> materializedImage rt backend pins baseDir resolved
         -- The environment belongs in the diagnostic (spec 15.11): a
         -- path that is absent in a container is often present on the
         -- host, and the message has to say which filesystem was read.
@@ -812,8 +802,8 @@ mkFileRunner backend pins baseDir0 = do
           Left failure -> pure (Left failure)
           Right Nothing
             | ResolvedSession name _ <- resolved -> do
-                guardSession guard name
-                inSession name $ \marker ->
+                guardSession (runtimeSessions rt) guard name
+                inSession (runtimeSessions rt) name $ \marker ->
                   let launch wantStdin cmd =
                         pure
                           ( cbExecProcess backend (sessionExec name wantStdin marker cmd),
@@ -821,14 +811,14 @@ mkFileRunner backend pins baseDir0 = do
                             stopSessionCommand backend name marker,
                             \_ _ -> Nothing
                           )
-                   in containerFileOp backend summary launch op
+                   in containerFileOp rt backend summary launch op
           Right Nothing -> guardHost guard >> localFileOp summary baseDir op
           Right (Just (image, opts, mounts, placed)) ->
             let launch wantStdin cmd = do
                   name <- newContainerName
                   (cp, cleanup) <- guardedRun backend guard placed (shellRun baseDir name image opts mounts wantStdin cmd)
                   pure (cp, cleanup, cbStop backend stopGraceSeconds name, cbRunFailure backend)
-             in containerFileOp backend summary launch op
+             in containerFileOp rt backend summary launch op
 
 -- | Resolve a path written by the program against the base directory
 -- (spec 10.5). An absolute path is taken as it stands.
@@ -917,6 +907,7 @@ walkTree root = go ""
 -- working directory, so a relative path means the same thing it does
 -- for a command in the same environment (spec 10.5).
 containerFileOp ::
+  Runtime ->
   ContainerBackend ->
   Text ->
   -- | The process that runs a command string, given whether it is fed
@@ -925,7 +916,7 @@ containerFileOp ::
   (Bool -> Text -> IO (CreateProcess, IO (), IO (), Int -> Text -> Maybe Text)) ->
   FileOp ->
   IO (Either LaskFailure Value)
-containerFileOp backend summary launch op = case op of
+containerFileOp rt backend summary launch op = case op of
   FileRead p ->
     interpret p (shCmd ["cat", "--", shQuote p]) Nothing $ \_ out ->
       case TE.decodeUtf8' out of
@@ -961,7 +952,7 @@ containerFileOp backend summary launch op = case op of
     run cmd mStdin = do
       r <- try $ do
         (cp, cleanup, stopC, engineFailure) <- launch (mStdin /= Nothing) cmd
-        (\x -> (x, engineFailure)) <$> (runQuietProcess stopC cp mStdin `finally` cleanup)
+        (\x -> (x, engineFailure)) <$> (runQuietProcess (runtimeProcesses rt) stopC cp mStdin `finally` cleanup)
       pure $ case r of
         Left e ->
           Left (ioFailure EIoEnvResolve ("cannot launch " <> engineName (cbEngine backend) <> ": " <> T.pack (show (e :: IOException))))
@@ -990,9 +981,10 @@ containerFileOp backend summary launch op = case op of
 -- stdout as bytes so the caller decides how to decode it. Like
 -- 'runLoggedProcess', it stops the process, and the named container,
 -- when the run is abandoned (spec 8.7).
-runQuietProcess :: IO () -> CreateProcess -> Maybe Text -> IO (Int, BS.ByteString, Text)
-runQuietProcess stopC cp mStdin =
+runQuietProcess :: Processes -> IO () -> CreateProcess -> Maybe Text -> IO (Int, BS.ByteString, Text)
+runQuietProcess processes stopC cp mStdin =
   withStoppableProcess
+    processes
     cp {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
     (stopProcess stopC)
     $ \(mIn, mOut, mErr, ph) -> do

@@ -28,6 +28,7 @@ import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (castValueEither, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue, valueFromJson)
@@ -177,7 +178,8 @@ checkAndRun e = do
       Right cp -> case Map.lookup ("main.lask", "x") (cpDecls cp) of
         Nothing -> pure (Left "no declaration x")
         Just cd -> do
-          ctx <- mkRtCtx cp "" (RtHooks (\_ _ _ -> pure (Right (0, "", ""))) (\_ _ _ -> pure (Right VVoid)) (\_ _ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing) noGuard)
+          rt <- newRuntime
+          ctx <- mkRtCtx rt cp "" (RtHooks (\_ _ _ -> pure (Right (0, "", ""))) (\_ _ _ -> pure (Right VVoid)) (\_ _ env body -> body env) noLogSink noAsyncTracker (\_ -> pure Nothing) noGuard)
           v <- topValue ctx ("main.lask", "x")
           pure (Right (cdType cd, v))
 

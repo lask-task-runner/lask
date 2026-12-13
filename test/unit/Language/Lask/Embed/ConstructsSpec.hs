@@ -49,7 +49,7 @@ source =
       "",
       "widened(): Bool = is_null(\"x\")",
       "",
-      "cpu(m: Map<Number>): Number = m[\"cpu\"]",
+      "cpu(m: Map<String, Number>): Number = m[\"cpu\"]",
       "",
       "any_str(v: Any): String = cast(v)",
       "",
@@ -109,7 +109,7 @@ isNull = task "is_null" $ \x -> x ==. null_
 widened :: Task '[] 'TBool
 widened = task "widened" $ call isNull (widen "x")
 
-cpu :: Task '["m" ::: 'TMap 'TNumber] 'TNumber
+cpu :: Task '["m" ::: 'TMap 'TString 'TNumber] 'TNumber
 cpu = task "cpu" $ \m -> atKey m "cpu"
 
 anyStr :: Task '["v" ::: 'TAny] 'TString

@@ -45,7 +45,9 @@ valueToJson v = case v of
   VNull -> A.Null
   VVoid -> A.object [("$type", A.String "Void")]
   VArray xs -> A.Array (V.map valueToJson xs)
-  VMap m -> A.Object (KM.fromList [(AK.fromText k, valueToJson x) | (k, x) <- Map.toList m])
+  -- A key is written as its text (13.1): a number by its canonical
+  -- text, which is what reading one back accepts (15.8).
+  VMap m -> A.Object (KM.fromList [(AK.fromText k, valueToJson x) | (k, x) <- textKeyed m])
   VRecord m -> A.Object (KM.fromList [(AK.fromText k, valueToJson x) | (k, x) <- Map.toList m])
   VClosure (Closure lam _ _) -> functionRefJson lam
   VBuiltin name ->

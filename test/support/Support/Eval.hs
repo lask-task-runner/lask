@@ -26,6 +26,7 @@ import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue)
@@ -46,7 +47,8 @@ evalWith runner src name = do
       Right scopes -> case elaborateProgram prog scopes of
         Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
         Right cp -> do
-          ctx <- mkRtCtx cp "" (RtHooks runner noFiles (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
+          rt <- newRuntime
+          ctx <- mkRtCtx rt cp "" (RtHooks runner noFiles (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
           out <- try $ do
             v <- topValue ctx ("main.lask", name)
             case v of

@@ -1,0 +1,4 @@
+// The keys of an object literal are strings: a map with other keys is {} or built with from_entries (4.3).
+a: Map<Number, String> = {}
+b: Map<Number, String> = from_entries([{key: 1, value: "one"}])
+c: Map<Number, String> = {a: "x"} // expect: E-TYPE-MISMATCH

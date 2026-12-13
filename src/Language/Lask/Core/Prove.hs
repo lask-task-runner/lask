@@ -55,7 +55,7 @@ import Language.Lask.Diagnostic (Advisory (..), Diagnostic, mkDiagnostic)
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), StaticParams (..), isTemplate)
 import Language.Lask.ErrorCode (AdvisoryCode (..), ErrorCode (..), Stage (..))
 import Language.Lask.Prover.Integral (integral)
-import Language.Lask.Prover.Regex (searchRegex)
+import Language.Lask.Prover.Regex (searchRegex, wholeRegex)
 import Language.Lask.Number (fitNumber)
 import Language.Lask.Prover.Smt (briefNumber, decimalValue, rationalValue, realLit, renderValue, simpler, strLit)
 import Language.Lask.Prover.Z3 (Answer (..), resourceLimit, solve, solveLimited)
@@ -380,7 +380,9 @@ data St = St
     sAxioms :: [Term],
     sNext :: Int,
     sObligations :: [Obligation],
-    sRegex :: Map Text Text,
+    -- | The predicate of each pattern read inexactly, by the built-in
+    -- that matches it.
+    sRegex :: Map (Text, Text) Text,
     -- | The contracts each value of unknown sort is known to satisfy.
     sKnown :: Map Text [Contract],
     -- | The top-level values met, and those being met.
@@ -952,6 +954,11 @@ builtin env b args = do
       ("is_empty", [xs], _) -> one xs $ \x -> asSize x >>= maybe fresh (\n -> pure (SBool ("(= " <> n <> " 0)")))
       ("floor", [x], _) -> one x $ \y -> asNum y >>= maybe fresh (fmap SNum . floorOf)
       ("is_integer", [x], _) -> one x $ \y -> asNum y >>= maybe fresh (\t -> pure (SBool ("(is_int " <> t <> ")")))
+      -- A literal needle is a language, as a pattern is: Z3 reasons
+      -- with it alongside the patterns a string is known to match,
+      -- where of a 'str.contains' beside them it often cannot decide.
+      ("contains", [s], _ : Core _ (CStrLit needle) : _) -> containsLit s needle
+      ("contains", [s, _], _ : Core _ (CStrLit needle) : _) -> containsLit s needle
       ("contains", [s, t], _) -> do
         ms <- asStr s
         mt <- asStr t
@@ -961,8 +968,10 @@ builtin env b args = do
       ("starts_with", [s, t], _) -> affix "str.prefixof" s t
       ("ends_with", [s, t], _) -> affix "str.suffixof" s t
       ("contains_array", [SArr _ (Just es), x], _) -> SBool . disj <$> mapM (equal x) es
-      ("regex_test", [s], _ : Core _ (CStrLit pat) : _) -> regex s pat
-      ("regex_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex s pat
+      ("regex_test", [s], _ : Core _ (CStrLit pat) : _) -> regex b searchRegex s pat
+      ("regex_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex b searchRegex s pat
+      ("regex_full_test", [s], _ : Core _ (CStrLit pat) : _) -> regex b wholeRegex s pat
+      ("regex_full_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex b wholeRegex s pat
       _ -> fresh
     one x f = snd <$> each x (fmap ((,) "true") . f)
     -- That a string begins or ends with another: Z3 names the part
@@ -977,20 +986,23 @@ builtin env b args = do
       [] -> "false"
       [t] -> t
       _ -> "(or " <> T.unwords ts <> ")"
-    -- A pattern is the language of the strings it matches in, when it
-    -- is read exactly ("Language.Lask.Prover.Regex"); otherwise a
-    -- predicate about which nothing is known but that the same pattern
+    containsLit s needle =
+      asStr s >>= maybe fresh (\x -> pure (SBool ("(str.in_re " <> x <> " (re.++ re.all (str.to_re " <> strLit needle <> ") re.all))")))
+    -- A pattern is the language of the strings it matches in, or that
+    -- it matches the whole of, when it is read exactly
+    -- ("Language.Lask.Prover.Regex"); otherwise a predicate about which
+    -- nothing is known but that the same built-in of the same pattern
     -- gives the same answer of the same string.
-    regex s pat
-      | Just re <- searchRegex pat = asStr s >>= maybe fresh (\t -> pure (SBool ("(str.in_re " <> t <> " " <> re <> ")")))
-    regex s pat = do
-      known <- gets (Map.lookup pat . sRegex)
+    regex _ lang s pat
+      | Just re <- lang pat = asStr s >>= maybe fresh (\t -> pure (SBool ("(str.in_re " <> t <> " " <> re <> ")")))
+    regex fn _ s pat = do
+      known <- gets (Map.lookup (fn, pat) . sRegex)
       f <- case known of
         Just f -> pure f
         Nothing -> do
           n <- gets (Map.size . sRegex)
           let f = "|regex " <> T.pack (show n) <> "|"
-          modify (\st -> st {sRegex = Map.insert pat f (sRegex st)})
+          modify (\st -> st {sRegex = Map.insert (fn, pat) f (sRegex st)})
           declare f ("(declare-fun " <> f <> " (String) Bool)")
           pure f
       asStr s >>= maybe fresh (\t -> pure (SBool ("(" <> f <> " " <> t <> ")")))

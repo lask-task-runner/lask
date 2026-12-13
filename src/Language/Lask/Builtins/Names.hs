@@ -98,6 +98,7 @@ builtinValueNames =
       "to_string",
       "to_number",
       "regex_test",
+      "regex_full_test",
       "regex_match",
       "regex_replace",
       -- 15.4 array/map/record

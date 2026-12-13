@@ -5,7 +5,7 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           lask
-version:        0.22.0
+version:        0.23.0
 description:    Please see the README on GitHub at <https://github.com/lask-task-runner/lask#readme>
 homepage:       https://github.com/lask-task-runner/lask#readme
 bug-reports:    https://github.com/lask-task-runner/lask/issues
@@ -67,6 +67,15 @@ library
       Language.Lask.Diagnostic
       Language.Lask.Doc
       Language.Lask.Elaborate
+      Language.Lask.Elaborate.Class
+      Language.Lask.Elaborate.ClassEnv
+      Language.Lask.Elaborate.Command
+      Language.Lask.Elaborate.Decl
+      Language.Lask.Elaborate.Expr
+      Language.Lask.Elaborate.Infer
+      Language.Lask.Elaborate.Knot
+      Language.Lask.Elaborate.Monad
+      Language.Lask.Elaborate.Types
       Language.Lask.Embed
       Language.Lask.Embed.Do
       Language.Lask.Embed.Internal
@@ -94,6 +103,7 @@ library
       Language.Lask.Runtime.AsyncTrack
       Language.Lask.Runtime.CancelScope
       Language.Lask.Runtime.Container
+      Language.Lask.Runtime.Context
       Language.Lask.Runtime.Egress
       Language.Lask.Runtime.EgressProxy
       Language.Lask.Runtime.Environment
@@ -106,6 +116,10 @@ library
       Language.Lask.Runtime.Secrets
       Language.Lask.Runtime.Shutdown
       Language.Lask.Runtime.Value
+      Language.Lask.SecretStore.Aws
+      Language.Lask.SecretStore.Common
+      Language.Lask.SecretStore.Keychain
+      Language.Lask.SecretStore.OnePassword
       Language.Lask.SecretStore.Resolve
       Language.Lask.SecretStore.Types
       Language.Lask.SecretStore.Vault
@@ -123,6 +137,9 @@ library
       Language.Lask.Utils
       Language.LSP.Lask
       Language.LSP.Lask.Context
+      Language.LSP.Lask.Navigation
+      Language.LSP.Lask.Signature
+      Language.LSP.Lask.Symbols
   other-modules:
       Paths_lask
   hs-source-dirs:
@@ -456,6 +473,8 @@ test-suite lask-unit
       Language.Lask.Runtime.ProcessStopSpec
       Language.Lask.Runtime.RecoverySpec
       Language.Lask.Runtime.SecretsSpec
+      Language.Lask.SecretStore.AwsSpec
+      Language.Lask.SecretStore.CliStoresSpec
       Language.Lask.SecretStore.ResolveSpec
       Language.Lask.SecretStore.VaultSpec
       Language.Lask.SoundnessSpec

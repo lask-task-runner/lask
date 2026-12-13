@@ -1,6 +1,6 @@
 {
     "images": {
-        "#.lask/deps/sha256-0cad5065e2ade9091dbb5845b18a23b94591aa091e60f6a33063bb250bef2d35/lib/images/unix/Dockerfile": {
+        "#.lask/deps/sha256-5bb3c42697f1d88abe2fc7556a8bc0526d975fd6705880249d7854af452966a6/lib/images/unix/Dockerfile": {
             "commands": {
                 "bzip2": "present",
                 "curl": "present",
@@ -17,7 +17,12 @@
                 "zip": "present"
             },
             "kind": "recipe",
-            "tag": "lask/9e46282b825947b502364939174a02062cc2cf0daaf68ff59c9a3652a2e8a22b"
+            "tag": "lask/f3c70895086faa4a967d64417a96c18716f8adcbadc4e43c6170a2fdca98bfe6"
+        },
+        "#ghcr.io/lask-task-runner/lask-egress-proxy@sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d": {
+            "digest": "sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d",
+            "kind": "registry",
+            "ref": "ghcr.io/lask-task-runner/lask-egress-proxy@sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d"
         },
         "#hashicorp/terraform:1.16.4": {
             "commands": {
@@ -26,15 +31,32 @@
             "digest": "sha256:985cdc6c1d9b0a65b83377f666efd2f740b47f02ac55be1ced3d18f7d3b0e829",
             "kind": "registry",
             "ref": "hashicorp/terraform:1.16.4"
+        },
+        "#hashicorp/terraform:1.17.3": {
+            "digest": "sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f",
+            "kind": "registry",
+            "ref": "hashicorp/terraform:1.17.3"
         }
     },
     "lock_version": 1,
     "modules": {
         "tools": {
             "git": "https://github.com/lask-task-runner/lask-module-tools.git",
-            "hash": "sha256-0cad5065e2ade9091dbb5845b18a23b94591aa091e60f6a33063bb250bef2d35",
-            "requested": "v0.7.0",
-            "rev": "c942e7cacd2ae9dfce077530521e3d25103d950b"
+            "hash": "sha256-5bb3c42697f1d88abe2fc7556a8bc0526d975fd6705880249d7854af452966a6",
+            "requested": "v0.11.0",
+            "rev": "8f98c446a2aab484d4937e9a1242ed2de07cc9b6"
+        },
+        "tools>access": {
+            "git": "https://github.com/lask-task-runner/lask-module-access",
+            "hash": "sha256-fa34907295ca4b28e985b35881c4ae4be788702b088e4ea12f58fcb00eef7572",
+            "requested": "v0.2.0",
+            "rev": "6c83907b73405a9fb36f97e0b38bc529ba87636f"
+        },
+        "tools>types": {
+            "git": "https://github.com/lask-task-runner/lask-module-types",
+            "hash": "sha256-1d6096d3389bb3bf8afd1e263ec8465c731d73e18b87161f1f939ff7a3a08b53",
+            "requested": "v0.2.0",
+            "rev": "e68b70c916bdc63cb27c0c0ca8174b2149568a95"
         }
     }
 }

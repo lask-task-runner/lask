@@ -111,7 +111,7 @@ numbered(xs: Array<String>): Array<String> =
 steps(): Array<String> = numbered(["build", "test", "deploy"])
 
 // A map is traversed through `entries`, for the same reason.
-settings: Map<String> = { "region": "eu-west-1", "stage": "prod" }
+settings: Map<String, String> = { "region": "eu-west-1", "stage": "prod" }
 
 // Write every setting as `key=value`.
 dump(): Array<String> = for (e: entries(settings)) { "#{e.key}=#{e.value}" }

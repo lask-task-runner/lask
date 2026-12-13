@@ -92,6 +92,9 @@ required_profile(): String = get_env("AWS_PROFILE")
 // `{vault://secret/app#token}`. With `LASK_SECRETS=vault` and Vault's
 // own variables set, the value is read from Vault and masked the same
 // way: the task stays as it is, and only the environment changes.
+// AWS Secrets Manager (`aws-sm`), Parameter Store (`aws-ssm`),
+// 1Password (`op`) and the user's keychain (`keychain`) are named the
+// same way.
 //
 // @param token  Stands in for a credential read from the environment.
 // @example lask run show-token

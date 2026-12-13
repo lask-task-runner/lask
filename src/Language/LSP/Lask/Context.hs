@@ -33,7 +33,9 @@ data Where
   | -- | The head of an arm of a @case@ on a value: a type, or @else@
     -- (spec 6.9).
     InCaseHead
-  | -- | The name of an access constraint, after @within@ (spec 10.11).
+  | -- | The name of an access constraint, after @within@ or the @&@ of
+    -- a bound, and after the dot of a namespace written there (spec
+    -- 10.11).
     InWithin
   | -- | A field of a literal whose fields are fixed, and the fields
     -- already written in it.
@@ -236,6 +238,10 @@ decide st
   | otherwise = case (stRecent st, stStack st) of
       (Tok.TLowerId "within" : _, _) -> InWithin
       (Tok.TAmp : _, _) -> InWithin
+      -- A qualified name there, `within m.Offline`: a member of the
+      -- namespace, which is to be an access constraint too.
+      (Tok.TDot : Tok.TLowerId _ : Tok.TLowerId "within" : _, _) -> InWithin
+      (Tok.TDot : Tok.TLowerId _ : Tok.TAmp : _, _) -> InWithin
       (p : _, Brace (FixedFields f seen) : _) | opensKey p -> InFields f seen
       (p : _, Paren EnvHeadArgs : _) | opensKey p -> InFields ImageOptionFields []
       -- An arm whose body goes on to the next line is not a new arm.

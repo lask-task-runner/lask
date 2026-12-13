@@ -1,0 +1,4 @@
+// Two maps conform only with the same key type (4.4).
+m: Map<Number, String> = {}
+n: Map<Number, String | Null> = m
+o: Map<String, String> = m // expect: E-TYPE-MISMATCH

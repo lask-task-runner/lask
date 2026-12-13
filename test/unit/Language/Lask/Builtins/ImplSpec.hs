@@ -29,6 +29,7 @@ import Language.Lask.Module.Loader (loadProgramWith)
 import Language.Lask.Module.Resolve (validateProgram)
 import Language.Lask.Obs.ExecLog (noLogSink)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue)
@@ -64,7 +65,7 @@ fails b e c = Case b e (Fails c)
 prelude :: Text
 prelude =
   T.unlines
-    [ "m: Map<Number> = {b: 2, a: 1}",
+    [ "m: Map<String, Number> = {b: 2, a: 1}",
       "none: Array<Number> = []",
       "no_strings: Array<String> = []",
       "no_handles: Array<AsyncHandle<Number>> = []",
@@ -222,6 +223,13 @@ examples =
     is "regex_test" "regex_test(\"a1\", \"[[:digit:]]\")" "true",
     is "regex_test" "regex_test(\"abc\", \"^b\")" "false",
     fails "regex_test" "regex_test(\"a\", \"(\")" ERuntimeRegex,
+    is "regex_test" "regex_test(\"1\\nx\", \"^[0-9]+$\")" "true",
+    is "regex_full_test" "regex_full_test(\"v1.2\", 'v\\d+\\.\\d+')" "true",
+    is "regex_full_test" "regex_full_test(\"v1.2-x\", 'v\\d+\\.\\d+')" "false",
+    is "regex_full_test" "regex_full_test(\"1\\nx\", \"^[0-9]+$\")" "false",
+    is "regex_full_test" "regex_full_test(\"ab\", \"a|ab\")" "true",
+    is "regex_full_test" "regex_full_test(\"\", \"a*\")" "true",
+    fails "regex_full_test" "regex_full_test(\"a\", \"(\")" ERuntimeRegex,
     -- leftmost-longest, not leftmost-first (15.3)
     is "regex_match" "regex_match(\"ab\", \"a|ab\")" "[\"ab\"]",
     is "regex_match" "regex_match(\"x\", \"(a)?x\")" "[\"x\",\"\"]",
@@ -367,7 +375,7 @@ examples =
     is "decode" "decode(\"A=b=c\\n# x\\nB='z'\\n\", \"dotenv\")" "{\"A\":\"b=c\",\"B\":\"z\"}",
     fails "decode" "decode(\"{\", \"json\")" EIoDataDecode,
     fails "decode" "decode(\"{}\", \"xml\")" EIoDataDecode,
-    holds "cast" "do {\n  r: Map<Number> = cast(from_json(\"{\\\"a\\\": 1}\"))\n  get(r, \"a\") == 1\n}",
+    holds "cast" "do {\n  r: Map<String, Number> = cast(from_json(\"{\\\"a\\\": 1}\"))\n  get(r, \"a\") == 1\n}",
     fails "cast" "do {\n  n: Number = cast(from_json(\"\\\"s\\\"\"))\n  n\n}" ERuntimeCast,
     is "base64_encode" "base64_encode(\"é\")" "\"w6k=\"",
     is "base64_encode" "base64_encode(\"\")" "\"\"",
@@ -480,7 +488,8 @@ evaluate expr = do
     Right (prog, scopes) -> case elaborateProgram prog scopes of
       Left ds -> pure (Left (Left (map diagCode ds)))
       Right cp -> do
-        ctx <- mkRtCtx cp "" (RtHooks mockRunner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
+        rt <- newRuntime
+        ctx <- mkRtCtx rt cp "" (RtHooks mockRunner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
         out <- try $ do
           v <- topValue ctx ("main.lask", "example")
           case v of

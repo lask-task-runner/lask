@@ -24,7 +24,7 @@ import Data.Char (isLower, isUpper, toLower)
 import Data.Time.Clock (getCurrentTime)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Scientific (toBoundedInteger)
@@ -42,6 +42,7 @@ import Language.Lask.Core.AST
 import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..))
 import Language.Lask.ErrorCode
 import Language.Lask.Obs.Events
+import Language.Lask.Runtime.Context (Runtime (..))
 import Language.Lask.Runtime.Secrets (maskSecrets, maskSecretsJson)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (functionRefJson, valueToJson)
@@ -49,7 +50,9 @@ import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Types (Field (..), Type (..), renderType, requiredNames)
 
 data RtCtx = RtCtx
-  { rtProgram :: CoreProgram,
+  { -- | The state of the run this evaluation belongs to (issue #285).
+    rtRuntime :: Runtime,
+    rtProgram :: CoreProgram,
     rtTopCache :: IORef (Map (FilePath, Text) Value),
     rtStdin :: Text,
     rtHooks :: RtHooks,
@@ -128,11 +131,11 @@ producedSize name args = case (name, args) of
       | d >= fromIntegral (maxBound :: Int) = maxBound
       | otherwise = ceiling d
 
-mkRtCtx :: CoreProgram -> Text -> RtHooks -> IO RtCtx
-mkRtCtx prog stdinText hooks = do
+mkRtCtx :: Runtime -> CoreProgram -> Text -> RtHooks -> IO RtCtx
+mkRtCtx rt prog stdinText hooks = do
   cache <- newIORef Map.empty
   traceId <- newTraceId
-  pure (RtCtx prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing (const []) Nothing)
+  pure (RtCtx rt prog cache stdinText hooks traceId noSink Nothing Nothing Nothing Nothing (const []) Nothing)
 
 -- | Top-level values are evaluated once, on first reference.
 topValue :: RtCtx -> (FilePath, Text) -> IO Value
@@ -195,7 +198,7 @@ evalNode ctx scope (Core sp f) = case f of
   CVar (BuiltinRef b) -> pure (VBuiltin b)
   CVar (InstRef _ n _) -> internal ("unspecialized reference to " <> n)
   CArray es -> VArray . V.fromList <$> mapM (evalCore ctx scope) es
-  CMapLit kvs -> VMap . Map.fromList <$> mapM evalKv kvs
+  CMapLit kvs -> stringMap . Map.fromList <$> mapM evalKv kvs
   CRecordLit kvs -> VRecord . Map.fromList <$> mapM evalKv kvs
   CLam lam -> pure (VClosure (Closure lam scope (rtOwner ctx)))
   CApp fn pos kw -> at $ do
@@ -223,9 +226,9 @@ evalNode ctx scope (Core sp f) = case f of
               _ ->
                 throwIO . runtimeFailure ERuntimeAccess $
                   "array index out of range: " <> formatNumber n <> " (length " <> T.pack (show len) <> ")"
-      (IdxMap, VMap m, VString k) -> case Map.lookup k m of
+      (IdxMap, VMap m, kv) | Just k <- valueKey kv -> case Map.lookup k m of
         Just v -> pure v
-        Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> k <> "'"))
+        Nothing -> throwIO (runtimeFailure ERuntimeAccess ("key not found: '" <> keyText k <> "'"))
       (IdxRecord, VRecord m, VString k) -> case Map.lookup k m of
         Just v -> pure v
         Nothing -> internal ("missing record field: " <> k)
@@ -356,11 +359,11 @@ applyValue ctx fv pos kw = case fv of
     evalCore inner scope3 (lamBody lam)
   VBuiltin name -> do
     case rtSteps ctx of
-      Nothing -> callBuiltin (applyValue ctx) (rtHooks ctx) name pos kw
+      Nothing -> callBuiltin (applyValue ctx) (rtRuntime ctx) (rtHooks ctx) name pos kw
       Just _ -> do
         let before = producedSize name pos
         spend ctx before
-        v <- callBuiltin (applyValue ctx) (rtHooks ctx) name pos kw
+        v <- callBuiltin (applyValue ctx) (rtRuntime ctx) (rtHooks ctx) name pos kw
         when (before == 0) (spend ctx (sizeOf v))
         pure v
   other ->
@@ -390,7 +393,7 @@ checkContractShown secret ctx scope what k v = do
   case r of
     Nothing -> pure ()
     Just (path, (name, p), bad) -> do
-      shown <- if secret then pure "<secret>" else maskSecrets (renderRefuted bad)
+      shown <- if secret then pure "<secret>" else maskSecrets (runtimeSecrets (rtRuntime ctx)) (renderRefuted bad)
       throwIO . runtimeFailure ERuntimeRefinement $
         what
           <> (if null path then "" else " at " <> T.dropWhile (== '.') (T.concat [if "[" `T.isPrefixOf` c then c else "." <> c | c <- path]))
@@ -470,10 +473,10 @@ violation ctx scope = go []
               VBool True -> Nothing
               _ -> Just (path, (name, p), v)
       (KArray e, VArray xs) -> firstOf [(path <> [T.pack ("[" <> show i <> "]")], e, x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
-      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
+      (KMap e, VMap m) -> firstOf [(path <> [n], e, x) | (n, x) <- textKeyed m]
       (KMap e, VRecord m) -> firstOf [(path <> [n], e, x) | (n, x) <- Map.toList m]
       (KRecord fs, VRecord m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
-      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup n m]]
+      (KRecord fs, VMap m) -> firstOf [(path <> [n], e, x) | (n, e) <- fs, Just x <- [Map.lookup (KStr n) m]]
       (KUnion ms, _) -> do
         let candidates = [c | (t, c) <- ms, matchesType t v]
         rs <- mapM (maybe (pure Nothing) (\c -> go path c v)) candidates
@@ -522,7 +525,7 @@ instrument ctx lam args action
     -- (spec 12.8): a secret passed to a function is in its CallEvent.
     emitIn spanId kind payload = do
       now <- getCurrentTime
-      masked <- traverse (traverse maskSecretsJson) payload
+      masked <- traverse (traverse (maskSecretsJson (runtimeSecrets (rtRuntime ctx)))) payload
       rtEmit ctx (Event kind (rtTraceId ctx) now (functionRefJson lam) masked spanId (rtSpan ctx))
 
 binOp :: RtCtx -> PrimOp -> Value -> Value -> IO Value
@@ -596,10 +599,17 @@ castValueEither = go []
       (TyRunnable, VEnv _) -> pure v
       (TyArray t, VArray xs) ->
         VArray <$> V.imapM (\i x -> go (path <> [T.pack ("[" <> show i <> "]")]) t x) xs
-      (TyMap t, VMap m) -> VMap <$> Map.traverseWithKey (\k x -> go (path <> [k]) t x) m
-      (TyMap t, VRecord m) -> VMap <$> Map.traverseWithKey (\k x -> go (path <> [k]) t x) m
+      -- An object's keys are read as the key type (15.8): a string as
+      -- itself, and as a number only when it is a number's canonical
+      -- text.
+      (TyMap kt t, VMap m)
+        | Just ks <- traverse (castKey kt) (Map.keys m) ->
+            VMap . Map.fromList <$> sequence [(,) k' <$> go (path <> [keyText k]) t x | (k', (k, x)) <- zip ks (Map.toAscList m)]
+      (TyMap kt t, VRecord m)
+        | Just ks <- traverse (castKey kt . KStr) (Map.keys m) ->
+            VMap . Map.fromList <$> sequence [(,) k' <$> go (path <> [k]) t x | (k', (k, x)) <- zip ks (Map.toAscList m)]
       (TyRecord fields, VRecord m) -> castRecord path fields m
-      (TyRecord fields, VMap m) -> castRecord path fields m
+      (TyRecord fields, VMap m) | Just r <- stringKeyed m -> castRecord path fields r
       -- Members are tried in the canonical order of 4.2 and the first
       -- that matches decides, which matters only where two of them can
       -- accept one value, as Record and Map can.
@@ -636,10 +646,10 @@ matchesType ty v = case (ty, v) of
   (TyEnvironment, VEnv e) -> not (isRunnableOnly e)
   (TyRunnable, VEnv _) -> True
   (TyArray t, VArray xs) -> V.all (matchesType t) xs
-  (TyMap t, VMap m) -> all (matchesType t) (Map.elems m)
-  (TyMap t, VRecord m) -> all (matchesType t) (Map.elems m)
+  (TyMap kt t, VMap m) -> all (isJust . castKey kt) (Map.keys m) && all (matchesType t) (Map.elems m)
+  (TyMap kt t, VRecord m) -> all (isJust . castKey kt . KStr) (Map.keys m) && all (matchesType t) (Map.elems m)
   (TyRecord fields, VRecord m) -> recordMatches fields m
-  (TyRecord fields, VMap m) -> recordMatches fields m
+  (TyRecord fields, VMap m) | Just r <- stringKeyed m -> recordMatches fields r
   (TyUnion ts, _) -> any (`matchesType` v) ts
   _ -> False
   where
@@ -647,6 +657,16 @@ matchesType ty v = case (ty, v) of
       requiredNames fields `Set.isSubsetOf` Map.keysSet m
         && Map.keysSet m `Set.isSubsetOf` Map.keysSet fields
         && and (Map.elems (Map.intersectionWith (matchesType . fieldType) fields m))
+
+-- | A key read as a map's key type (spec 15.8): a string key as a
+-- string, or as a number when it is a number's canonical text; a
+-- number key as a number only.
+castKey :: Type -> MapKey -> Maybe MapKey
+castKey kt k = case (kt, k) of
+  (TyString, KStr _) -> Just k
+  (TyNumber, KNum _) -> Just k
+  (TyNumber, KStr t) -> KNum <$> numberKey t
+  _ -> Nothing
 
 internal :: Text -> IO a
 internal msg =

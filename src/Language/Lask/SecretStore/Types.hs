@@ -17,12 +17,15 @@ module Language.Lask.SecretStore.Types
     Locator (..),
     Session (..),
     SecretData (..),
+    wholeValue,
+    selectField,
     SecretProvider (..),
   )
 where
 
 import Data.Char (isAsciiLower, isDigit)
 import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.ErrorCode (ErrorCode (..))
@@ -110,6 +113,30 @@ data SecretData = SecretData
     -- | The lease a dynamic secret was issued under, if any.
     sdLease :: Maybe Text
   }
+
+-- | The field a reference without @#field@ selects: the whole value.
+-- A store whose values may be JSON objects puts the value under this
+-- name and, when it is an object, each key under its own.
+wholeValue :: Text
+wholeValue = ""
+
+-- | The value a locator selects from what a read returned, or why
+-- there is none.
+--
+-- >>> selectField (Locator "k" "user" "") (SecretData (Map.fromList [("", "{}"), ("pass", "p")]) Nothing)
+-- Left "no field 'user' (fields: pass)"
+-- >>> selectField (Locator "k" "user" "") (SecretData (Map.fromList [("", "plain")]) Nothing)
+-- Left "no field 'user': the value is not a JSON object"
+selectField :: Locator -> SecretData -> Either Text Text
+selectField loc d = case Map.lookup (locField loc) (sdFields d) of
+  Just v -> Right v
+  Nothing
+    | null named, Map.member wholeValue (sdFields d) ->
+        Left ("no field '" <> locField loc <> "': the value is not a JSON object")
+    | otherwise ->
+        Left ("no field '" <> locField loc <> "' (fields: " <> T.intercalate ", " named <> ")")
+  where
+    named = filter (/= wholeValue) (Map.keys (sdFields d))
 
 -- | One store. Each field is a stage of @lask secrets check@; the
 -- run-time path uses 'provParse', 'provLogin' and 'provRead' only.

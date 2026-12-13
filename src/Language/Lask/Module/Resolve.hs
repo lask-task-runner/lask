@@ -572,7 +572,7 @@ checkModule publics gs lm = concatMap checkDecl (moduleDecls (lmModule lm))
                 mkDiagnostic ENameUndefined StageStatic sp ("undefined namespace: '" <> ns <> "'")
             ]
       SArray t -> checkType t
-      SMap t -> checkType t
+      SMap k t -> checkType k <> checkType t
       SAsyncHandle t -> checkType t
       SRecord fs -> concatMap (\(_, _, t) -> checkType t) fs
       SFunction ps r -> concatMap checkType ps <> checkType r
@@ -750,7 +750,7 @@ aliasCycleDiags prog scopes =
     namedRefs (SType _ f) = case f of
       SNamed q n as -> (q, n) : concatMap namedRefs as
       SArray t -> namedRefs t
-      SMap t -> namedRefs t
+      SMap k t -> namedRefs k <> namedRefs t
       SAsyncHandle t -> namedRefs t
       SRecord fs -> concatMap (\(_, _, t) -> namedRefs t) fs
       SFunction ps r -> concatMap namedRefs ps <> namedRefs r

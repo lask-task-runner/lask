@@ -227,12 +227,9 @@ checkStore readValues env scheme refs = do
                     Left e -> pure (Failed e)
                     Right sd -> do
                       mapM_ (provRelease prov session) (sdLease sd)
-                      pure $
-                        if Map.member (locField loc) (sdFields sd)
-                          then Ok (detail <> ", value read" <> maybe "" (const ", lease revoked") (sdLease sd))
-                          else
-                            Failed . SecretError EIoSecretNotFound $
-                              "no field '" <> locField loc <> "' (fields: " <> T.intercalate ", " (Map.keys (sdFields sd)) <> ")"
+                      pure $ case selectField loc sd of
+                        Right _ -> Ok (detail <> ", value read" <> maybe "" (const ", lease revoked") (sdLease sd))
+                        Left why -> Failed (SecretError EIoSecretNotFound why)
 
 -- helpers ------------------------------------------------------------------
 

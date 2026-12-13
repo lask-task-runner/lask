@@ -454,14 +454,14 @@ spec = do
               Nothing
               (ex (EIndex (var "xs") (num 0)))
           ]
-      pModule "type Box<K: Number | String, V> = Map<V>"
+      pModule "type Box<K: Number | String, V> = Map<String, V>"
         `shouldBe` Right
           [ DTypeAlias
               "Box"
               [ TypeParam (Spanned NoSpan "K") (Just (SBoundType (ty (SUnion [ty SNumber, ty SString])))),
                 tparam "V"
               ]
-              (ty (SMap (ty (named Nothing "V"))))
+              (ty (SMap (ty SString) (ty (named Nothing "V"))))
           ]
 
     it "parses a union type (spec 4.2)" $
@@ -494,7 +494,12 @@ spec = do
         `shouldBe` Right [DValue "b" Public Nothing (ex (EBin OpOr (var "x") (var "y")))]
 
     it "parses >= splitting after a generic type" $
-      pModule "m: Map<String>= x" `shouldBe` Right [DValue "m" Public (Just (ty (SMap (ty SString)))) (var "x")]
+      pModule "m: Map<String, String>= x" `shouldBe` Right [DValue "m" Public (Just (ty (SMap (ty SString) (ty SString)))) (var "x")]
+
+    it "rejects a map with one type argument, naming the key type it wants" $
+      case pModule "m: Map<Number> = x" of
+        Left e -> e `shouldSatisfy` isInfixOf "write Map<String, T>"
+        Right _ -> expectationFailure "parsed Map<Number>"
 
     it "parses a bare named type" $
       pModule "u: Config = 1" `shouldBe` Right [DValue "u" Public (Just (ty (named Nothing "Config"))) (num 1)]

@@ -5,16 +5,19 @@
 -- on one with a route, and forwards only what @egress@ lists.
 --
 -- The networks and the proxy are made at the first use that needs
--- them, shared by every use of the invocation with the same entries,
--- and removed when it ends ('removeEgress'). They are labelled with the
--- process that made them, so that what a process that could not remove
--- them left is removed by a later one ('sweep').
+-- them, shared by every use of the run with the same entries (its
+-- 'Placements', which the host makes with the run), and removed when it
+-- ends ('removeEgress'). They are labelled with the process that made
+-- them, so that what a process that could not remove them left is
+-- removed by a later one ('sweep').
 module Language.Lask.Runtime.Egress
   ( egressOf,
     proxyImage,
     proxyHost,
     proxyPort,
     Placement (..),
+    Placements,
+    newPlacements,
     placeEgress,
     placedOptions,
     denialMark,
@@ -44,12 +47,10 @@ import Language.Lask.ErrorCode (ErrorCode (..))
 import Language.Lask.Runtime.Container (ContainerBackend (..), Engine (..), engineName)
 import Language.Lask.Runtime.EgressProxy (embeddedProxyImage)
 import Language.Lask.Runtime.ProcessStop (liveOf)
-import Language.Lask.Runtime.Reaper (egressOwnerLabel, ensureReaper, processOwner)
+import Language.Lask.Runtime.Reaper (egressOwnerLabel, ensureReaper, hostName, processOwner)
 import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure, runtimeFailure)
 import System.Entropy (getEntropy)
 import System.Environment (lookupEnv)
-import System.IO.Unsafe (unsafePerformIO)
-import qualified System.Process as P
 
 -- | The entries of a run's @egress@, 'Nothing' when it is not given
 -- (spec 10.12). An entry that is not one, or @egress@ given with
@@ -99,25 +100,20 @@ data Placement = Placement
     plBackend :: ContainerBackend
   }
 
--- | The placements of this process, by their entries, as written back.
-placements :: MVar (Map [Text] Placement)
-placements = unsafePerformIO (newMVar Map.empty)
-{-# NOINLINE placements #-}
+-- | The placements of a run, by their entries, as written back, and
+-- whether what gone processes left was swept yet.
+data Placements = Placements (MVar (Map [Text] Placement)) (IORef Bool)
 
-swept :: IORef Bool
-swept = unsafePerformIO (newIORef False)
-{-# NOINLINE swept #-}
+-- | None made yet, and nothing swept.
+newPlacements :: IO Placements
+newPlacements = Placements <$> newMVar Map.empty <*> newIORef False
 
 ownerLabel :: Text
 ownerLabel = egressOwnerLabel
 
--- | This process, as its labels name it: @<host>:<pid>@.
-owner :: IO Text
-owner = pure processOwner
-
--- | The placement for these entries, made if this invocation has none.
-placeEgress :: ContainerBackend -> [EgressEntry] -> IO (Either LaskFailure Placement)
-placeEgress backend entries = modifyMVar placements $ \m -> do
+-- | The placement for these entries, made if the run has none.
+placeEgress :: Placements -> ContainerBackend -> [EgressEntry] -> IO (Either LaskFailure Placement)
+placeEgress (Placements placements swept) backend entries = modifyMVar placements $ \m -> do
   let key = sort (nub (map renderEgressEntry entries))
   case Map.lookup key m of
     Just p -> pure (m, Right p)
@@ -140,8 +136,8 @@ make backend key = do
         then pure (Left (ioFailure EIoImageMissing ("the egress proxy image " <> image <> " is not materialized; run 'lask sync'")))
         else do
           suffix <- TE.decodeUtf8 . B16.encode <$> getEntropy 6
-          who <- owner
-          let base = "lask-egress-" <> suffix
+          let who = processOwner
+              base = "lask-egress-" <> suffix
               inside = base <> "-in"
               outside = base <> "-out"
               labels = ["--label", T.unpack (ownerLabel <> "=" <> who)]
@@ -248,9 +244,9 @@ eventOf l = case A.decode (BL.fromStrict (TE.encodeUtf8 l)) :: Maybe (Map Text A
   Just m | Just (A.String e) <- Map.lookup "event" m -> Just e
   _ -> Nothing
 
--- | Remove every placement of this process: when the invocation ends.
-removeEgress :: IO ()
-removeEgress = do
+-- | Remove every placement of the run: when it ends.
+removeEgress :: Placements -> IO ()
+removeEgress (Placements placements _) = do
   m <- modifyMVar placements (\m -> pure (Map.empty, m))
   forM_ (Map.elems m) $ \p -> removePieces (plBackend p) [plProxy p] [plInside p, plOutside p]
 
@@ -265,7 +261,7 @@ sweep :: ContainerBackend -> IO ()
 sweep backend = void (try go :: IO (Either SomeException ()))
   where
     go = do
-      host <- T.pack <$> getHostName
+      host <- T.pack <$> hostName
       cs <- labelled ["ps", "-a", "--filter", "label=" <> T.unpack ownerLabel, "--format", "{{.Names}} {{.Label \"" <> T.unpack ownerLabel <> "\"}}"]
       -- nerdctl lists no label of a network, so each one listed is
       -- asked for its labels.
@@ -287,10 +283,3 @@ sweep backend = void (try go :: IO (Either SomeException ()))
     pidOn host o = case T.breakOnEnd ":" o of
       (h, p) | T.dropEnd 1 h == host, [(n, "")] <- reads (T.unpack p) -> Just (n :: Int)
       _ -> Nothing
-
--- | The name of this host, as @hostname@ prints it, which every
--- platform Lask runs on has.
-getHostName :: IO String
-getHostName = do
-  r <- try (P.readProcess "hostname" [] "") :: IO (Either SomeException String)
-  pure (either (const "unknown") (takeWhile (`notElem` ("\r\n" :: String))) r)

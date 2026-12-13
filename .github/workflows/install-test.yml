@@ -98,19 +98,6 @@ jobs:
           tar -xzf lask.tar.gz
           sudo mv ./lask /usr/local/bin
 
-      # Docker Desktop is not on the macOS image, so the daemon the
-      # example needs has to be brought up. The action installs Docker
-      # CE into a Lima VM and points DOCKER_HOST at it.
-      - name: Set up Docker
-        if: matrix.docker && runner.os == 'macOS'
-        uses: docker/setup-docker-action@v5
-        with:
-          # lask shells out to `docker`, so the daemon has to be
-          # reachable from a child process: DOCKER_HOST in the job
-          # environment says so outright, where the action's default
-          # leaves it to the current context in ~/.docker/config.json.
-          set-host: true
-
       # Installation page — "Verify with `lask --help`".
       - name: Verify the installation
         shell: bash
@@ -137,6 +124,22 @@ jobs:
           OUTPUT=$(lask eval hello --name Lask)
           echo "${OUTPUT}"
           test "${OUTPUT}" = '"Hello, Lask!"'
+
+      # Docker Desktop is not on the macOS image, so the daemon the
+      # containerized task needs has to be brought up. It comes after the
+      # steps that need no container, so a failure to set it up (Homebrew
+      # on the Intel runner has failed to link qemu) leaves the binary
+      # itself checked. The action installs Docker CE into a Lima VM and
+      # points DOCKER_HOST at it.
+      - name: Set up Docker
+        if: matrix.docker && runner.os == 'macOS'
+        uses: docker/setup-docker-action@v5
+        with:
+          # lask shells out to `docker`, so the daemon has to be
+          # reachable from a child process: DOCKER_HOST in the job
+          # environment says so outright, where the action's default
+          # leaves it to the current context in ~/.docker/config.json.
+          set-host: true
 
       # cowsay_hello runs in a Linux container, so this step covers every
       # platform whose runner can start one — see the matrix for the one

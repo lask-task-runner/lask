@@ -42,6 +42,8 @@ module Language.Lask.Core.Access
     channelFlows,
     secretFindings,
     secretAdvisories,
+    secretAdvisoriesIn,
+    programUseSites,
     withinAdvisories,
     programMarksSecrets,
 
@@ -56,6 +58,7 @@ module Language.Lask.Core.Access
     boundsOf,
     boundsTable,
     checkWithin,
+    checkWithinIn,
     checkInvocation,
     checkCommandEnv,
   )
@@ -87,9 +90,10 @@ import Language.Lask.Lexer.Token (Spanned (..))
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
 import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), buildScopes)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
+import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
 import Language.Lask.Runtime.Image (Recipe (..))
-import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure)
+import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure, stringKeyed, stringMap)
 import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Field (..), Type (..))
@@ -145,7 +149,7 @@ holdsEnv t = case t of
   TyRunnable -> True
   TyVar _ -> True
   TyArray e -> holdsEnv e
-  TyMap e -> holdsEnv e
+  TyMap _ e -> holdsEnv e
   TyAsync e -> holdsEnv e
   TyRecord fs -> any (holdsEnv . fieldType) (Map.elems fs)
   TyFun _ r -> holdsEnv r
@@ -826,13 +830,29 @@ staticFailure core c = case staticRun core Map.empty c of
 
 -- | What evaluating an expression that can only compute comes to: its
 -- value or its failure, or Nothing when it is not static.
+--
+-- The check is pure, and the evaluator runs in IO, so the evaluation is
+-- run with 'unsafePerformIO'. That is sound because what is evaluated
+-- has no effect anyone can observe, and gives the same answer every
+-- time:
+--
+-- * 'computesOnly' admits no effect, no variable of the process and no
+--   @await@ (spec 10.11), and the hooks refuse a command, a file, a
+--   session and an environment variable should one be reached anyway;
+-- * it is a run of its own, with a 'Runtime' of its own, so a secret it
+--   registers or a computation it starts is no other run's (issue #285);
+-- * it is bounded by 'staticSteps', counted in steps, not in time, so
+--   whether it finishes is the same on every machine;
+-- * its value is forced inside, so no part of it is evaluated later.
 staticRun :: CoreProgram -> Map Text AVal -> Core -> Maybe (Either SomeException Value)
 staticRun core binds c
   | not (computesOnly core c) = Nothing
   | otherwise = do
       scope <- traverse (\x -> knownValue =<< Map.lookup x binds) (Map.fromSet id locals)
       unsafePerformIO $ do
-        ctx <- withStepLimit staticSteps =<< mkRtCtx core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
+        -- A run of its own: a secret it registers is no run's.
+        rt <- newRuntime
+        ctx <- withStepLimit staticSteps =<< mkRtCtx rt core "" (RtHooks refuseCommand refuseFile refuseSession (const (pure ())) noAsyncTracker refuseEnv noGuard)
         Just <$> try (evaluate . forceValue =<< evalCore ctx scope c)
   where
     -- The locals the expression reads that the walk has a value for;
@@ -870,7 +890,7 @@ computesOnly core = go Set.empty . pure
         | (p, n) `Set.member` seen -> go seen rest
         | Just cd <- Map.lookup (p, n) (cpDecls core) -> go (Set.insert (p, n) seen) (cdCore cd : rest)
       _ -> go seen (coreChildren e <> rest)
-    forbidden = effectfulBuiltinNames <> Set.fromList ["get_env", "find_env", "get_env_or"]
+    forbidden = effectfulBuiltinNames <> Set.fromList ["get_env", "find_env", "get_env_or", "has_env"]
 
 coreDescendants :: Core -> [Core]
 coreDescendants e = let cs = coreChildren e in cs <> concatMap coreDescendants cs
@@ -890,7 +910,7 @@ toValue v = case v of
   SNull -> Just VNull
   SNum t -> VNumber <$> readMaybe (T.unpack t)
   SArr xs -> VArray . V.fromList <$> mapM toValue xs
-  SMap kvs -> VMap . Map.fromList <$> mapM (traverse toValue) kvs
+  SMap kvs -> stringMap . Map.fromList <$> mapM (traverse toValue) kvs
   SRec kvs -> VRecord . Map.fromList <$> mapM (traverse toValue) kvs
 
 fromValue :: Value -> Maybe SVal
@@ -900,7 +920,9 @@ fromValue v = case v of
   VNull -> Just SNull
   VNumber n -> Just (SNum (T.pack (formatScientific Generic Nothing n)))
   VArray xs -> SArr <$> mapM fromValue (V.toList xs)
-  VMap m -> SMap <$> mapM (traverse fromValue) (Map.toAscList m)
+  -- A static map is keyed by strings, as every map the access
+  -- analysis reads is (10.11).
+  VMap m -> SMap <$> (mapM (traverse fromValue) . Map.toAscList =<< stringKeyed m)
   VRecord m -> SRec <$> mapM (traverse fromValue) (Map.toAscList m)
   _ -> Nothing
 
@@ -1257,13 +1279,25 @@ parseSpec w = case w of
 -- covered declaration reaches, checked against each constraint that
 -- covers it; a parametric one at each call that resolves it.
 checkWithin :: Constraints -> CoreProgram -> [Diagnostic]
-checkWithin cons core
+checkWithin cons core = checkWithinIn (programUseSites cons core) cons core
+
+-- | Every use each declaration of the program reaches, walked on its
+-- own, under the constraints that cover it. What the constraints are
+-- changes only what each use is covered by ('usUnder'), so one walk
+-- serves both 'checkWithinIn' and 'secretAdvisoriesIn': the walk is
+-- most of what either takes.
+programUseSites :: Constraints -> CoreProgram -> [UseSite]
+programUseSites cons core = walkRoots cons core (Map.keys (cpDecls core))
+
+-- | 'checkWithin', given the uses 'programUseSites' finds under the
+-- same constraints.
+checkWithinIn :: [UseSite] -> Constraints -> CoreProgram -> [Diagnostic]
+checkWithinIn uses cons core
   | Map.null (Map.filter covered cons) = []
   | otherwise = settle (concatMap (siteFindings core) uses <> escapes) <> unnamed
   where
     covered (m, fs) = not (null m) || not (Map.null fs)
     unnamed = concat [fst (secretNames core cv) | (m, fs) <- Map.elems cons, cv <- m <> concat (Map.elems fs)]
-    uses = walkRoots cons core (Map.keys (cpDecls core))
     -- A function whose covered uses wait on its parameters, named
     -- other than by a call: its constraint cannot be checked there.
     parametric u = usParam u || any targetParametric (Set.toList (usTargets u)) || any (\(_, f, _) -> flParam f) (channelFlows u)
@@ -1471,11 +1505,17 @@ programMarksSecrets core = any (marks . cdCore) (Map.elems (cpDecls core))
 -- @env@, where it is on a command line of the host. Placed where it
 -- enters, or at the call that gives it to a parameter.
 secretAdvisories :: CoreProgram -> [Advisory]
-secretAdvisories core
+secretAdvisories core = secretAdvisoriesIn (programUseSites Map.empty core) core
+
+-- | 'secretAdvisories', given the uses 'programUseSites' finds under
+-- any constraints: which constraints cover a use is no part of the
+-- advice, so the uses are taken as found under none.
+secretAdvisoriesIn :: [UseSite] -> CoreProgram -> [Advisory]
+secretAdvisoriesIn covered core
   | not (programMarksSecrets core) = []
   | otherwise = sortOn advSpan (Map.elems (Map.fromListWith (\_ a -> a) found))
   where
-    uses = walkRoots Map.empty core (Map.keys (cpDecls core))
+    uses = Set.toList (Set.fromList [u {usUnder = []} | u <- covered])
     found =
       [ ((place, sc), Advisory WSecretCommandLine place (message sc ch))
       | u <- uses,

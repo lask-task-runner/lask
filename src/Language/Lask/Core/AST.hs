@@ -64,7 +64,8 @@ data CoreF
     CStr [CorePart]
   | CVar VarRef
   | CArray [Core]
-  | -- | Object literal typed as @Map\<T\>@.
+  | -- | Object literal typed as @Map\<String, T\>@, the only map an
+    -- object literal with keys can be (spec 4.3).
     CMapLit [(Text, Core)]
   | -- | Object literal typed as @Record\<...\>@.
     CRecordLit [(Text, Core)]
@@ -205,7 +206,7 @@ renderRefinedType t (Just k) = case (k, t) of
   (KWhere {}, _) -> case groups (predicates k) of
     gs -> T.unwords (renderType t : [refinementKeyword r <> " " <> conj ps | (r, ps) <- gs])
   (KArray e, TyArray et) -> "Array<" <> nested et e <> ">"
-  (KMap e, TyMap et) -> "Map<" <> nested et e <> ">"
+  (KMap e, TyMap kt et) -> "Map<" <> renderType kt <> ", " <> nested et e <> ">"
   (KRecord fs, TyRecord fts) ->
     "Record<"
       <> T.intercalate
@@ -244,7 +245,7 @@ renderAliasedType t Nothing = renderType t
 renderAliasedType t (Just k) = case (k, t) of
   (KWhere _ _ _ _ (Just n), _) -> n
   (KArray e, TyArray et) -> "Array<" <> renderAliasedType et (Just e) <> ">"
-  (KMap e, TyMap et) -> "Map<" <> renderAliasedType et (Just e) <> ">"
+  (KMap e, TyMap kt et) -> "Map<" <> renderType kt <> ", " <> renderAliasedType et (Just e) <> ">"
   (KRecord fs, TyRecord fts) ->
     "Record<"
       <> T.intercalate

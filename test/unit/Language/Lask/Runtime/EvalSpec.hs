@@ -21,7 +21,8 @@ import Language.Lask.Module.Resolve (validateProgram)
 import qualified Data.Map.Strict as Map
 import Language.Lask.Runtime.Eval (applyValue, castValueEither, mkRtCtx, topValue)
 import Language.Lask.Types (Type (TyEnvironment, TyRunnable))
-import Language.Lask.Runtime.Secrets (maskSecrets, resetSecretRegistryForTests)
+import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
+import Language.Lask.Runtime.Secrets (maskSecrets)
 import Language.Lask.Runtime.Value
 import Language.Lask.Serialize (encodeValue)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -57,6 +58,12 @@ run = runWith mockRunner
 -- | 'run' with a given command runner.
 runWith :: CommandRunner -> Text -> Text -> IO (Either (Maybe ErrorCode, Text) Text)
 runWith runner src name = do
+  rt <- newRuntime
+  runIn rt runner src name
+
+-- | 'runWith' in a given run, whose secrets the caller can then read.
+runIn :: Runtime -> CommandRunner -> Text -> Text -> IO (Either (Maybe ErrorCode, Text) Text)
+runIn rt runner src name = do
   r <- loadProgramWith reader "main.lask"
   case r of
     Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
@@ -65,7 +72,7 @@ runWith runner src name = do
       Right scopes -> case elaborateProgram prog scopes of
         Left ds -> pure (Left (Nothing, T.pack (show (map diagCode ds))))
         Right cp -> do
-          ctx <- mkRtCtx cp "in-data\n" (RtHooks runner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
+          ctx <- mkRtCtx rt cp "in-data\n" (RtHooks runner mockFileRunner (\_ _ env body -> body env) noLogSink noAsyncTracker (fmap (fmap T.pack) . lookupEnv . T.unpack) noGuard)
           out <- try $ do
             v <- topValue ctx ("main.lask", name)
             case v of
@@ -281,9 +288,9 @@ spec = do
     it "fails on out-of-range indexes" $
       failsWith "xs = [1]\nf() = xs[5]" "f" ERuntimeAccess
     it "fails on missing map keys" $
-      failsWith "m: Map<Number> = {\"a\": 1}\nf() = m[\"b\"]" "f" ERuntimeAccess
+      failsWith "m: Map<String, Number> = {\"a\": 1}\nf() = m[\"b\"]" "f" ERuntimeAccess
     it "has_key guards get" $
-      evalsTo "m: Map<Number> = {\"a\": 1}\nf() = if (has_key(m, \"b\")) { get(m, \"b\") } else { 0 }" "f" "0"
+      evalsTo "m: Map<String, Number> = {\"a\": 1}\nf() = if (has_key(m, \"b\")) { get(m, \"b\") } else { 0 }" "f" "0"
     it "appends and concatenates arrays" $
       evalsTo "f() = concat_array(append([1], 2), [3])" "f" "[1,2,3]"
 
@@ -424,7 +431,7 @@ spec = do
           )
     it "casts records to maps" $
       evalsTo
-        "v: Any = {a: 1, b: 2}\nm: Map<Number> = cast(v)\nf() = get(m, \"a\")"
+        "v: Any = {a: 1, b: 2}\nm: Map<String, Number> = cast(v)\nf() = get(m, \"a\")"
         "f"
         "1"
     it "fails on invalid JSON with E-IO-DATA-DECODE" $
@@ -439,13 +446,12 @@ spec = do
       evalsTo "f() = trim(stdin)" "f" "\"in-data\""
 
   describe "secret bindings (spec 6.10)" $ do
-    -- The registry is process-global, so each case clears it and
-    -- checks masking through the same path the command log uses.
+    -- Each case is a run of its own, whose registry is checked through
+    -- the same path the command log uses.
     let registeredAfter src name = do
-          resetSecretRegistryForTests
-          r <- run src name
-          masked <- maskSecrets "value=s3cr3t-value"
-          resetSecretRegistryForTests
+          rt <- newRuntime
+          r <- runIn rt mockRunner src name
+          masked <- maskSecrets (runtimeSecrets rt) "value=s3cr3t-value"
           pure (r, masked)
         masksAfterEval src name = do
           (r, masked) <- registeredAfter src name
@@ -486,10 +492,9 @@ spec = do
     -- An absent secret has no text: in particular the text null prints
     -- as must not become a masked word everywhere in a log.
     it "registers nothing for a secret that is null" $ do
-      resetSecretRegistryForTests
-      r <- run "g(--x!!: String | Null = null): String | Null = x\nf() = g()" "f"
-      masked <- maskSecrets "value=null"
-      resetSecretRegistryForTests
+      rt <- newRuntime
+      r <- runIn rt mockRunner "g(--x!!: String | Null = null): String | Null = x\nf() = g()" "f"
+      masked <- maskSecrets (runtimeSecrets rt) "value=null"
       r `shouldSatisfy` isRight
       masked `shouldBe` "value=null"
 
@@ -557,10 +562,10 @@ spec = do
       evalsTo "f() = join([\"a\", \"b\"], \"\")" "f" "\"ab\""
     it "writes the keys of an object in code point order" $ do
       evalsTo "f() = to_json({b: 1, a: 2, \"Z\": 3})" "f" "\"{\\\"Z\\\":3,\\\"a\\\":2,\\\"b\\\":1}\""
-      evalsTo "m: Map<Number> = {\"b\": 1, \"a\": 2}\nf() = to_json(m)" "f" "\"{\\\"a\\\":2,\\\"b\\\":1}\""
+      evalsTo "m: Map<String, Number> = {\"b\": 1, \"a\": 2}\nf() = to_json(m)" "f" "\"{\\\"a\\\":2,\\\"b\\\":1}\""
       evalsTo "f() = encode({b: 1, a: 2}, \"yaml\")" "f" "\"a: 2\\nb: 1\\n\""
     it "lets a decoded object be used as a record or as a map" $ do
-      evalsTo "f(): String = case (from_json(\"{\\\"a\\\": 1}\")) {\n  Map<Number> -> \"map\"\n  else -> \"other\"\n}" "f" "\"map\""
+      evalsTo "f(): String = case (from_json(\"{\\\"a\\\": 1}\")) {\n  Map<String, Number> -> \"map\"\n  else -> \"other\"\n}" "f" "\"map\""
       evalsTo "f(): String = case (from_json(\"{\\\"a\\\": 1}\")) {\n  Record<a: Number> -> \"record\"\n  else -> \"other\"\n}" "f" "\"record\""
     it "reports a format it does not know as E-IO-DATA-DECODE, decoding or encoding" $ do
       failsWith "f() = decode(\"x\", \"xml\")" "f" EIoDataDecode
@@ -667,27 +672,57 @@ spec = do
 
   describe "map additions (spec 15.4)" $ do
     it "updates without mutating" $ do
-      evalsTo "m: Map<Number> = {\"a\": 1}\nf() = set(m, \"b\", 2)" "f" "{\"a\":1,\"b\":2}"
-      evalsTo "m: Map<Number> = {\"a\": 1}\nf() = remove(m, \"a\")" "f" "{}"
-      evalsTo "m: Map<Number> = {\"a\": 1}\nf() = m" "f" "{\"a\":1}"
+      evalsTo "m: Map<String, Number> = {\"a\": 1}\nf() = set(m, \"b\", 2)" "f" "{\"a\":1,\"b\":2}"
+      evalsTo "m: Map<String, Number> = {\"a\": 1}\nf() = remove(m, \"a\")" "f" "{}"
+      evalsTo "m: Map<String, Number> = {\"a\": 1}\nf() = m" "f" "{\"a\":1}"
     it "merges with the right operand winning" $
       evalsTo
-        "a: Map<Number> = {\"k\": 1}\nb: Map<Number> = {\"k\": 2}\nf() = merge(a, b)"
+        "a: Map<String, Number> = {\"k\": 1}\nb: Map<String, Number> = {\"k\": 2}\nf() = merge(a, b)"
         "f"
         "{\"k\":2}"
     it "reads a missing key without failing" $
-      evalsTo "m: Map<Number> = {}\nf() = get_or(m, \"absent\", 0)" "f" "0"
+      evalsTo "m: Map<String, Number> = {}\nf() = get_or(m, \"absent\", 0)" "f" "0"
     it "moves between a map and an array of entries" $ do
-      evalsTo "m: Map<Number> = {\"a\": 1}\nf() = entries(m)" "f" "[{\"key\":\"a\",\"value\":1}]"
+      evalsTo "m: Map<String, Number> = {\"a\": 1}\nf() = entries(m)" "f" "[{\"key\":\"a\",\"value\":1}]"
       evalsTo
-        "es: Array<Record<key: String, value: Number>> = [{key: \"a\", value: 1}]\nf(): Map<Number> = from_entries(es)"
+        "es: Array<Record<key: String, value: Number>> = [{key: \"a\", value: 1}]\nf(): Map<String, Number> = from_entries(es)"
         "f"
         "{\"a\":1}"
     it "maps the values and keeps the keys" $
       evalsTo
-        "m: Map<Number> = {\"a\": 1}\nf() = map_values(m, \\(v: Number) -> v + 1)"
+        "m: Map<String, Number> = {\"a\": 1}\nf() = map_values(m, \\(v: Number) -> v + 1)"
         "f"
         "{\"a\":2}"
+
+  describe "number-keyed maps (spec 4.4, 13.1, 15.4, 15.8)" $ do
+    let nums = "m: Map<Number, String> = from_entries([{key: 10, value: \"ten\"}, {key: 2, value: \"two\"}, {key: -1.5, value: \"neg\"}])\n"
+    it "traverses the keys in numeric order" $ do
+      evalsTo (nums <> "f() = keys(m)") "f" "[-1.5,2,10]"
+      evalsTo (nums <> "f() = values(m)") "f" "[\"neg\",\"two\",\"ten\"]"
+      evalsTo (nums <> "f() = entries(m)[0]") "f" "{\"key\":-1.5,\"value\":\"neg\"}"
+    it "looks keys up by value" $ do
+      evalsTo (nums <> "f() = m[2]") "f" "\"two\""
+      evalsTo (nums <> "f() = get(m, 10.0)") "f" "\"ten\""
+      evalsTo (nums <> "f() = has_key(m, 3)") "f" "false"
+      evalsTo (nums <> "f() = keys(set(remove(m, 2), 1, \"one\"))") "f" "[-1.5,1,10]"
+      failsWith (nums <> "f() = m[3]") "f" ERuntimeAccess
+    it "writes the keys as the text of the numbers, ordered by that text" $
+      evalsTo (nums <> "f() = to_json(m)") "f" "\"{\\\"-1.5\\\":\\\"neg\\\",\\\"10\\\":\\\"ten\\\",\\\"2\\\":\\\"two\\\"}\""
+    it "reads back the map it wrote" $
+      evalsTo (nums <> "f() = do {\n  n: Map<Number, String> = cast(from_json(to_json(m)))\n  n == m\n}") "f" "true"
+    it "reads only the canonical text of a number as a number key" $ do
+      failsWith "f(): Map<Number, String> = cast(from_json(\"{\\\"01\\\": \\\"x\\\"}\"))" "f" ERuntimeCast
+      failsWith "f(): Map<Number, String> = cast(from_json(\"{\\\"1.0\\\": \\\"x\\\"}\"))" "f" ERuntimeCast
+      failsWith "f(): Map<Number, String> = cast(from_json(\"{\\\"x\\\": \\\"x\\\"}\"))" "f" ERuntimeCast
+    it "never reads a number key as a string, nor a number-keyed map as a record" $ do
+      failsWith (nums <> "f(): Map<String, String> = do {\n  a: Any = m\n  cast(a)\n}") "f" ERuntimeCast
+      failsWith (nums <> "f(): Record<a: String> = do {\n  a: Any = m\n  cast(a)\n}") "f" ERuntimeCast
+    it "dispatches on the key type in a case" $ do
+      let dispatch = "k(x: Any): String = case (x) {\n  Map<Number, String> -> \"number\"\n  Map<String, String> -> \"string\"\n  else -> \"other\"\n}\n"
+      evalsTo (dispatch <> "f() = k(from_json(\"{\\\"1\\\": \\\"a\\\"}\"))") "f" "\"number\""
+      evalsTo (dispatch <> "f() = k(from_json(\"{\\\"a\\\": \\\"a\\\"}\"))") "f" "\"string\""
+    it "orders a keyable type parameter as the language does" $
+      evalsTo "ks<K: keyable, V>(m: Map<K, V>): Array<K> = sort(keys(m))\nm: Map<Number, Bool> = from_entries([{key: 3, value: true}, {key: 1, value: false}])\nf() = ks(m)" "f" "[1,3]"
 
   describe "shell quoting (spec 15.5)" $
     it "wraps a value as one shell word" $ do
@@ -705,7 +740,7 @@ spec = do
       evalsTo "f() = sha256(\"abc\")" "f" "\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\""
       evalsTo "f() = md5(\"abc\")" "f" "\"900150983cd24fb0d6963f7d28e17f72\""
     it "decodes the added formats" $ do
-      evalsTo "f(): Map<String> = cast(decode(\"A=1\\n\", \"dotenv\"))" "f" "{\"A\":\"1\"}"
+      evalsTo "f(): Map<String, String> = cast(decode(\"A=1\\n\", \"dotenv\"))" "f" "{\"A\":\"1\"}"
       evalsTo "f(): Record<name: String> = cast(decode(\"name: lask\\n\", \"yaml\"))" "f" "{\"name\":\"lask\"}"
       evalsTo "f(): Record<name: String> = cast(decode('name = \"lask\"', \"toml\"))" "f" "{\"name\":\"lask\"}"
 
@@ -750,7 +785,7 @@ spec = do
         "\"first\""
     it "converts a record narrowed to a map, so the body's type holds" $
       evalsTo
-        "f(v: Any): Number = case (v) {\n  Map<Number> -> size(keys(v))\n  else -> 0\n}\ng() = f(from_json(\"{\\\"a\\\": 1, \\\"b\\\": 2}\"))"
+        "f(v: Any): Number = case (v) {\n  Map<String, Number> -> size(keys(v))\n  else -> 0\n}\ng() = f(from_json(\"{\\\"a\\\": 1, \\\"b\\\": 2}\"))"
         "g"
         "2"
     it "evaluates only the selected arm's body" $
@@ -776,7 +811,7 @@ spec = do
         "g"
         "2"
       evalsTo
-        "ks<T>(m: Map<T> | Null): Array<String> = case (m) {\n  Null -> []\n  else -> keys(m)\n}\ng(): Array<String> = do {\n  m: Map<Number> | Null = {\"b\": 1, \"a\": 2}\n  ks(m)\n}"
+        "ks<T>(m: Map<String, T> | Null): Array<String> = case (m) {\n  Null -> []\n  else -> keys(m)\n}\ng(): Array<String> = do {\n  m: Map<String, Number> | Null = {\"b\": 1, \"a\": 2}\n  ks(m)\n}"
         "g"
         "[\"a\",\"b\"]"
     -- A runnable with run options does not conform to Environment

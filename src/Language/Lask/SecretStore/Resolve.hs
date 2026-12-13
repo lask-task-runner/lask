@@ -29,14 +29,17 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.ErrorCode (ErrorCode (..))
-import Language.Lask.Runtime.Secrets (registerSecret)
+import Language.Lask.Runtime.Secrets (SecretRegistry, registerSecret)
+import Language.Lask.SecretStore.Aws (awsSmProvider, awsSsmProvider)
+import Language.Lask.SecretStore.Keychain (keychainProvider)
+import Language.Lask.SecretStore.OnePassword (opProvider)
 import Language.Lask.SecretStore.Types
 import Language.Lask.SecretStore.Vault (vaultProvider)
 import System.Environment (getEnvironment, lookupEnv)
 
 -- | The schemes this implementation has a provider for.
 knownSchemes :: [Text]
-knownSchemes = ["vault"]
+knownSchemes = ["vault", "aws-sm", "aws-ssm", "op", "keychain"]
 
 -- | The schemes @LASK_SECRETS@ enables, separated by commas or
 -- spaces. The list comes from the environment, and so from outside the
@@ -59,7 +62,12 @@ openProvider env scheme
   | scheme `notElem` enabledSchemes env =
       pure . Left . providerError $
         "the secret scheme '" <> scheme <> "' is not enabled: add it to LASK_SECRETS"
-  | otherwise = vaultProvider env
+  | otherwise = case scheme of
+      "aws-sm" -> awsSmProvider env
+      "aws-ssm" -> awsSsmProvider env
+      "op" -> opProvider env
+      "keychain" -> keychainProvider env
+      _ -> vaultProvider env
   where
     providerError = SecretError EIoSecretProvider
 
@@ -79,10 +87,11 @@ newSecretResolverWith env = SecretResolver env <$> newMVar Map.empty <*> newMVar
 
 -- | A variable as @get_env@, @find_env@ and @get_env_or@ read it: an
 -- ordinary value as it is, a reference resolved, and registered for
--- masking (spec 12.8). A reference that cannot be resolved is an
--- external I/O error naming the variable, never a value.
-readEnvVar :: SecretResolver -> Text -> IO (Maybe Text)
-readEnvVar sr name = case Map.lookup (T.unpack name) (srEnv sr) of
+-- masking (spec 12.8) in the given registry, the run's. A reference
+-- that cannot be resolved is an external I/O error naming the
+-- variable, never a value.
+readEnvVar :: SecretRegistry -> SecretResolver -> Text -> IO (Maybe Text)
+readEnvVar reg sr name = case Map.lookup (T.unpack name) (srEnv sr) of
   Nothing -> pure Nothing
   Just raw -> case detectRef (T.pack raw) of
     Nothing -> pure (Just (T.pack raw))
@@ -92,7 +101,7 @@ readEnvVar sr name = case Map.lookup (T.unpack name) (srEnv sr) of
       case r of
         Left e -> failWith e
         Right v -> do
-          registerSecret v
+          registerSecret reg v
           pure (Just v)
   where
     failWith (SecretError code msg) =
@@ -116,16 +125,7 @@ resolve sr ref = do
             dataE <- once (srReads sr) (scheme, locKey loc) (provRead prov session loc)
             pure $ do
               d <- dataE
-              case Map.lookup (locField loc) (sdFields d) of
-                Just v -> Right v
-                Nothing ->
-                  Left . SecretError EIoSecretNotFound $
-                    renderRawRef ref
-                      <> ": no field '"
-                      <> locField loc
-                      <> "' (fields: "
-                      <> T.intercalate ", " (Map.keys (sdFields d))
-                      <> ")"
+              either (Left . SecretError EIoSecretNotFound . ((renderRawRef ref <> ": ") <>)) Right (selectField loc d)
 
 -- | Run an action at most once per key; every caller gets its result.
 -- The action runs in its own thread, so a caller that is cancelled

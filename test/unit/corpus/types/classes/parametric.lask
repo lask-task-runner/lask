@@ -53,7 +53,7 @@ instance<U> pretty<Array<U | Null>> { // expect: E-TYPE-ILLFORMED
   show(x) = "n"
 }
 
-instance<U> orderable<Map<U>> { // expect: E-TYPE-INSTANCE
+instance<U> orderable<Map<String, U>> { // expect: E-TYPE-INSTANCE
   compare(a, b) = 0
 }
 

@@ -8,7 +8,7 @@
 //   lask eval publish --tag v1.2.0 --dry-run true
 //   lask eval --output pretty-json matrix
 
-known_tags: Map<String> = {
+known_tags: Map<String, String> = {
   "latest": "the moving tag",
   "stable": "the last release",
   "edge": "built from main"

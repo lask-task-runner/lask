@@ -13,6 +13,8 @@
 -- comments, interpolation contents and command heads).
 module Language.LSP.Lask
   ( serve,
+    Config (..),
+    parseConfigFrom,
     lexSemanticTokens,
     uriPath,
     hoverAt,
@@ -21,6 +23,12 @@ module Language.LSP.Lask
     hoverMarkdown,
     completionAt,
     completionTriggered,
+    definitionsAt,
+    referencesFor,
+    prepareRenameFor,
+    renameEdits,
+    documentSymbols,
+    signatureHelpAt,
     documentDiagnostics,
     quickFixes,
     formattingEdits,
@@ -35,6 +43,7 @@ import Control.Lens hiding (Iso)
 import Control.Monad (forever, join)
 import Control.Monad.IO.Class
 import qualified Data.Aeson as J
+import qualified Data.Aeson.Types as J (parseEither)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -56,7 +65,7 @@ import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (comparing)
 import qualified Data.Set as Set
 import qualified Data.Text.IO as TIO
-import Language.Lask (Compiled (..), Partial (..), compileText, compileTextPartial)
+import Language.Lask (Compiled (..), EditorCache, Partial (..), compileText, compileTextPartial, forgetDocument, newEditorCache)
 import Language.Lask.Builtins.Doc (builtinDocs, renderBuiltinDoc)
 import Language.Lask.Builtins.Sig (Scheme (..), builtinSchemes, schemeType)
 import qualified Language.Lask.Diagnostic as D
@@ -74,6 +83,9 @@ import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Syntax.Printer (formatSource)
 import Language.Lask.Syntax.Scope (enclosingCallArgs, localsAt)
 import Language.LSP.Lask.Context (Fields (..), Where (..), whereAt)
+import Language.LSP.Lask.Navigation (Target (..), definitionAt, prepareRenameAt, referencesAt, renameAt)
+import Language.LSP.Lask.Signature (Signature (..), signatureAt)
+import Language.LSP.Lask.Symbols (Kind (..), Outline (..), outlineOf)
 import Language.Lask.Core.Access (accessFieldNames)
 import Language.Lask.Types (Type (..), renderBound, renderType)
 import System.Exit (ExitCode (ExitFailure), exitSuccess, exitWith)
@@ -83,14 +95,31 @@ import Language.Lask.Confirm (describeRule, ruleFor)
 import qualified Language.Lask.Span as S
 import Language.Lask.Utils (Pretty (pretty))
 
-data Config = Config
-  deriving (Generic, Show)
+-- | The settings an editor gives the server, under @lask@ (spec
+-- 11.13).
+newtype Config = Config
+  { -- | Whether to show the environment dispatch derives for a command
+    -- expression as an inlay hint (10.9).
+    cfgInlayHints :: Bool
+  }
+  deriving (Generic, Show, Eq)
+
+defaultConfig' :: Config
+defaultConfig' = Config {cfgInlayHints = True}
 
 instance J.ToJSON Config where
-  toJSON _ = J.object []
+  toJSON c = J.object ["inlayHints" J..= cfgInlayHints c]
 
-instance J.FromJSON Config where
-  parseJSON _ = pure Config
+-- | A setting left out keeps the value it had; anything but an object
+-- is no settings at all.
+parseConfigFrom :: Config -> J.Value -> Either Text Config
+parseConfigFrom old v = case v of
+  J.Object _ -> either (Left . T.pack) Right (J.parseEither parse v)
+  _ -> Right old
+  where
+    parse = J.withObject "lask" $ \o -> do
+      hints <- o J..:? "inlayHints"
+      pure old {cfgInlayHints = fromMaybe (cfgInlayHints old) hints}
 
 newtype ReactorInput = ReactorAction (IO ())
 
@@ -104,20 +133,29 @@ serve = do
       dualLogger = clientLogger <> L.hoistLogAction liftIO stderrLogger
 
   rin <- atomically newTChan :: IO (TChan ReactorInput)
+  -- What the session compiled, kept while the documents are open.
+  cache <- newEditorCache
   runServer $
     ServerDefinition
-      { defaultConfig = Config,
-        parseConfig = \_old v -> do
-          case J.fromJSON v of
-            J.Error e -> Left (T.pack e)
-            J.Success cfg -> Right cfg,
-        onConfigChange = const $ pure (),
+      { defaultConfig = defaultConfig',
+        parseConfig = parseConfigFrom,
+        onConfigChange = const refreshInlayHints,
         configSection = "lask",
         doInitialize = \env _ -> forkIO (reactor stderrLogger rin) >> pure (Right env),
-        staticHandlers = \_caps -> lspHandlers dualLogger rin,
+        staticHandlers = \_caps -> lspHandlers cache dualLogger rin,
         interpretHandler = \env -> Iso (runLspT env) liftIO,
         options = lspOptions
       }
+
+-- | Ask the editor to ask for the inlay hints again, when it can be
+-- asked: a setting that turns them on or off changes them all.
+refreshInlayHints :: LspM Config ()
+refreshInlayHints = do
+  caps <- getClientCapabilities
+  let supported = caps ^? LSP.workspace . _Just . LSP.inlayHint . _Just . LSP.refreshSupport . _Just
+  case supported of
+    Just True -> () <$ sendRequest LSP.SMethod_WorkspaceInlayHintRefresh Nothing (const (pure ()))
+    _ -> pure ()
 
 reactor :: L.LogAction IO (WithSeverity T.Text) -> TChan ReactorInput -> IO ()
 reactor logger inp = do
@@ -126,8 +164,8 @@ reactor logger inp = do
     ReactorAction act <- atomically $ readTChan inp
     act
 
-lspHandlers :: (m ~ LspM Config) => L.LogAction m (WithSeverity T.Text) -> TChan ReactorInput -> Handlers m
-lspHandlers logger rin = mapHandlers goReq goNot (handle logger) <> exitHandler
+lspHandlers :: (m ~ LspM Config) => EditorCache -> L.LogAction m (WithSeverity T.Text) -> TChan ReactorInput -> Handlers m
+lspHandlers cache logger rin = mapHandlers goReq goNot (handle cache logger) <> exitHandler
   where
     -- The exit notification ends the process, so it is handled here
     -- rather than on the reactor thread: the exit code is that of the
@@ -153,7 +191,9 @@ lspOptions =
       -- A space only brings what a command string offers next
       -- ('completionTriggered'); the rest open a list wherever they
       -- are typed.
-      optCompletionTriggerCharacters = Just ['.', '-', '=', '(', ',', ' ']
+      optCompletionTriggerCharacters = Just ['.', '-', '=', '(', ',', ' '],
+      optSignatureHelpTriggerCharacters = Just ['(', ','],
+      optSignatureHelpRetriggerCharacters = Just ['=']
     }
 
 syncOptions :: LSP.TextDocumentSyncOptions
@@ -166,14 +206,14 @@ syncOptions =
       LSP._save = Just $ LSP.InR $ LSP.SaveOptions $ Just False
     }
 
-handle :: (m ~ LspM Config) => L.LogAction m (WithSeverity T.Text) -> Handlers m
-handle logger =
+handle :: (m ~ LspM Config) => EditorCache -> L.LogAction m (WithSeverity T.Text) -> Handlers m
+handle cache logger =
   mconcat
     [ notificationHandler LSP.SMethod_Initialized $ \_msg -> do
         logger <& "Processing the Initialized notification" `WithSeverity` Info,
-      notificationHandler LSP.SMethod_TextDocumentDidOpen $ sendDocumentDiagnostics logger,
-      notificationHandler LSP.SMethod_TextDocumentDidChange $ sendDocumentDiagnostics logger,
-      notificationHandler LSP.SMethod_TextDocumentDidSave $ sendDocumentDiagnostics logger,
+      notificationHandler LSP.SMethod_TextDocumentDidOpen $ sendDocumentDiagnostics cache logger,
+      notificationHandler LSP.SMethod_TextDocumentDidChange $ sendDocumentDiagnostics cache logger,
+      notificationHandler LSP.SMethod_TextDocumentDidSave $ sendDocumentDiagnostics cache logger,
       requestHandler LSP.SMethod_TextDocumentSemanticTokensFull $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
             doc = LSP.toNormalizedUri uri
@@ -181,7 +221,7 @@ handle logger =
         mdoc <- getVirtualFile doc
         case mdoc of
           Just file -> do
-            toksE <- liftIO $ semanticTokens path (virtualFileText file)
+            toksE <- liftIO $ semanticTokens cache path (virtualFileText file)
             let emit ts = case makeSemanticTokens defaultSemanticTokensLegend ts of
                   Right ts' -> responder $ Right $ LSP.InL ts'
                   Left t -> responder $ Left $ LSP.TResponseError (LSP.InR LSP.ErrorCodes_InternalError) t Nothing
@@ -196,7 +236,11 @@ handle logger =
         case mdoc of
           Nothing -> responder $ Right $ LSP.InR LSP.Null
           Just file -> do
-            hints <- liftIO $ inlayHintsIn path (virtualFileText file) rng
+            cfg <- getConfig
+            hints <-
+              if cfgInlayHints cfg
+                then liftIO $ inlayHintsIn cache path (virtualFileText file) rng
+                else pure []
             responder $ Right $ LSP.InL hints,
       requestHandler LSP.SMethod_TextDocumentHover $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
@@ -207,7 +251,7 @@ handle logger =
         case mdoc of
           Nothing -> responder $ Right $ LSP.InR LSP.Null
           Just file -> do
-            h <- liftIO $ hoverAt path (virtualFileText file) pos
+            h <- liftIO $ hoverAt cache path (virtualFileText file) pos
             responder $ Right $ maybe (LSP.InR LSP.Null) LSP.InL h,
       requestHandler LSP.SMethod_TextDocumentCompletion $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
@@ -219,8 +263,68 @@ handle logger =
         case mdoc of
           Nothing -> responder $ Right $ LSP.InL []
           Just file -> do
-            items <- liftIO $ completionTriggered trigger path (virtualFileText file) pos
+            items <- liftIO $ completionTriggered cache trigger path (virtualFileText file) pos
             responder $ Right $ LSP.InL items,
+      requestHandler LSP.SMethod_TextDocumentDefinition $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR $ LSP.InR LSP.Null
+          Just file -> do
+            locs <- liftIO $ definitionsAt cache (uriPath uri) (virtualFileText file) pos
+            responder $ Right $ LSP.InL $ LSP.Definition $ LSP.InR locs,
+      requestHandler LSP.SMethod_TextDocumentReferences $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+            withDecl = req ^. LSP.params . LSP.context . LSP.includeDeclaration
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            locs <- liftIO $ referencesFor cache (uriPath uri) (virtualFileText file) pos withDecl
+            responder $ Right $ LSP.InL locs,
+      requestHandler LSP.SMethod_TextDocumentPrepareRename $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            r <- liftIO $ prepareRenameFor cache (uriPath uri) (virtualFileText file) pos
+            responder $ case r of
+              Left e -> Left (LSP.TResponseError (LSP.InL LSP.LSPErrorCodes_RequestFailed) e Nothing)
+              Right (rng, placeholder) ->
+                Right $ LSP.InL $ LSP.PrepareRenameResult $ LSP.InR $ LSP.InL $ LSP.PrepareRenamePlaceholder rng placeholder,
+      requestHandler LSP.SMethod_TextDocumentRename $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+            new = req ^. LSP.params . LSP.newName
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            r <- liftIO $ renameEdits cache (uriPath uri) (virtualFileText file) pos new
+            responder $ case r of
+              Left e -> Left (LSP.TResponseError (LSP.InL LSP.LSPErrorCodes_RequestFailed) e Nothing)
+              Right edit -> Right (LSP.InL edit),
+      requestHandler LSP.SMethod_TextDocumentDocumentSymbol $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR $ LSP.InR LSP.Null
+          Just file -> do
+            syms <- liftIO $ documentSymbols cache (uriPath uri) (virtualFileText file)
+            responder $ Right $ LSP.InR $ LSP.InL syms,
+      requestHandler LSP.SMethod_TextDocumentSignatureHelp $ \req responder -> do
+        let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
+            pos = req ^. LSP.params . LSP.position
+        mdoc <- getVirtualFile (LSP.toNormalizedUri uri)
+        case mdoc of
+          Nothing -> responder $ Right $ LSP.InR LSP.Null
+          Just file -> do
+            h <- liftIO $ signatureHelpAt cache (uriPath uri) (virtualFileText file) pos
+            responder $ Right $ maybe (LSP.InR LSP.Null) LSP.InL h,
       requestHandler LSP.SMethod_TextDocumentCodeAction $ \req responder -> do
         let uri = req ^. LSP.params . LSP.textDocument . LSP.uri
             diags = req ^. LSP.params . LSP.context . LSP.diagnostics
@@ -235,15 +339,20 @@ handle logger =
           Nothing -> []
           Just file -> formattingEdits (uriPath uri) (virtualFileText file),
       notificationHandler LSP.SMethod_WorkspaceDidChangeConfiguration $ \_ -> pure (),
-      notificationHandler LSP.SMethod_TextDocumentDidClose $ \_ -> pure ()
+      -- What was kept for a document goes when the editor closes it:
+      -- otherwise every file opened in a session stays compiled until
+      -- the server exits.
+      notificationHandler LSP.SMethod_TextDocumentDidClose $ \msg ->
+        liftIO (forgetDocument cache (uriPath (msg ^. LSP.params . LSP.textDocument . LSP.uri)))
     ]
 
 sendDocumentDiagnostics ::
   (m ~ LspM Config, LSP.HasUri a1 Uri, LSP.HasTextDocument a2 a1, LSP.HasParams s a2) =>
+  EditorCache ->
   L.LogAction m (WithSeverity T.Text) ->
   s ->
   LspT Config IO ()
-sendDocumentDiagnostics logger msg = do
+sendDocumentDiagnostics cache logger msg = do
   let uri = msg ^. LSP.params . LSP.textDocument . LSP.uri
       doc = LSP.toNormalizedUri uri
       path = uriPath uri
@@ -251,7 +360,7 @@ sendDocumentDiagnostics logger msg = do
   mdoc <- getVirtualFile doc
   case mdoc of
     Just file -> do
-      (ds, projectDs) <- liftIO $ documentDiagnostics path (virtualFileText file)
+      (ds, projectDs) <- liftIO $ documentDiagnostics cache path (virtualFileText file)
       sendDiagnostics doc (Just $ virtualFileVersion file) ds
       -- What is wrong in the project file is shown there, and cleared
       -- there once it is fixed (spec 5).
@@ -264,9 +373,9 @@ sendDocumentDiagnostics logger msg = do
 --
 -- The second list is for the project file: a @confirm@ entry that no
 -- longer refers to the program is reported where it is written.
-documentDiagnostics :: FilePath -> Text -> IO ([LSP.Diagnostic], [LSP.Diagnostic])
-documentDiagnostics path src = do
-  r <- compileText path src
+documentDiagnostics :: EditorCache -> FilePath -> Text -> IO ([LSP.Diagnostic], [LSP.Diagnostic])
+documentDiagnostics cache path src = do
+  r <- compileText cache path src
   pure . over _1 (map (LSP.range %~ rangeToUtf16 (docLines src))) $ case r of
     Left ds ->
       let (inProject, inModule) = partition inProjectFile ds
@@ -397,9 +506,9 @@ quickFixes uri src diags =
 --
 -- The spans come from the same table and the same procedure as
 -- dispatch, never from a second matcher of the editor's own.
-semanticTokens :: FilePath -> Text -> IO (Either Text [SemanticTokenAbsolute])
-semanticTokens path src = do
-  partial <- compileTextPartial path src
+semanticTokens :: EditorCache -> FilePath -> Text -> IO (Either Text [SemanticTokenAbsolute])
+semanticTokens cache path src = do
+  partial <- compileTextPartial cache path src
   let wordSpans = maybe [] commandWordSpans (partialCore partial)
   pure (lexSemanticTokensWith wordSpans path src)
   where
@@ -719,6 +828,115 @@ rangeToUtf16 ls (Range a b) = Range (toUtf16 ls a) (toUtf16 ls b)
 rangeFromUtf16 :: DocLines -> Range -> Range
 rangeFromUtf16 ls (Range a b) = Range (fromUtf16 ls a) (fromUtf16 ls b)
 
+-- Definition ----------------------------------------------------------------
+
+-- | Where the name at a document position is declared (go to
+-- definition), in this document or in any module the program loads.
+definitionsAt :: EditorCache -> FilePath -> Text -> Position -> IO [LSP.Location]
+definitionsAt cache path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  targets <- definitionAt cache path src (fromIntegral l + 1) (fromIntegral c + 1)
+  pure
+    [ LSP.Location
+        (LSP.filePathToUri (targetPath t))
+        (rangeToUtf16 (docLines (targetSource t)) (toRange (targetSpan t)))
+    | t <- targets
+    ]
+
+-- | Every place the name at a document position is referred to, in
+-- any module of the program, and its declaration when asked for.
+referencesFor :: EditorCache -> FilePath -> Text -> Position -> Bool -> IO [LSP.Location]
+referencesFor cache path src pos withDecl = do
+  let Position l c = fromUtf16 (docLines src) pos
+  map location <$> referencesAt cache path src (fromIntegral l + 1) (fromIntegral c + 1) withDecl
+
+location :: Target -> LSP.Location
+location t =
+  LSP.Location
+    (LSP.filePathToUri (targetPath t))
+    (rangeToUtf16 (docLines (targetSource t)) (toRange (targetSpan t)))
+
+-- | The range a rename at a document position rewrites, with the name
+-- there, or why nothing there can be renamed.
+prepareRenameFor :: EditorCache -> FilePath -> Text -> Position -> IO (Either Text (LSP.Range, Text))
+prepareRenameFor cache path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  r <- prepareRenameAt cache path src (fromIntegral l + 1) (fromIntegral c + 1)
+  pure (fmap (\(sp, n) -> (rangeToUtf16 (docLines src) (toRange sp), n)) r)
+
+-- | The edits of a rename, in every module of the project that writes
+-- the name, or why it is refused.
+renameEdits :: EditorCache -> FilePath -> Text -> Position -> Text -> IO (Either Text LSP.WorkspaceEdit)
+renameEdits cache path src pos new = do
+  let Position l c = fromUtf16 (docLines src) pos
+  r <- renameAt cache path src (fromIntegral l + 1) (fromIntegral c + 1) new
+  pure $ do
+    files <- r
+    pure
+      LSP.WorkspaceEdit
+        { LSP._changes =
+            Just $
+              Map.fromList
+                [ ( LSP.filePathToUri file,
+                    [LSP.TextEdit (rangeToUtf16 (docLines text) (toRange sp)) new | sp <- sps]
+                  )
+                | (file, text, sps) <- files
+                ],
+          LSP._documentChanges = Nothing,
+          LSP._changeAnnotations = Nothing
+        }
+
+-- | The outline of a document.
+documentSymbols :: EditorCache -> FilePath -> Text -> IO [LSP.DocumentSymbol]
+documentSymbols cache path src = map symbol <$> outlineOf cache path src
+  where
+    ls = docLines src
+    symbol o =
+      LSP.DocumentSymbol
+        { LSP._name = if T.null (olName o) then "_" else olName o,
+          LSP._detail = olDetail o,
+          LSP._kind = kind (olKind o),
+          LSP._tags = Nothing,
+          LSP._deprecated = Nothing,
+          LSP._range = rangeToUtf16 ls (toRange (olSpan o)),
+          LSP._selectionRange = rangeToUtf16 ls (toRange (olNameSpan o)),
+          LSP._children = if null (olChildren o) then Nothing else Just (map symbol (olChildren o))
+        }
+    kind k = case k of
+      KValue -> LSP.SymbolKind_Variable
+      KFunction -> LSP.SymbolKind_Function
+      KType -> LSP.SymbolKind_Interface
+      KAccess -> LSP.SymbolKind_Constant
+      KClass -> LSP.SymbolKind_Class
+      KInstance -> LSP.SymbolKind_Object
+      KMethod -> LSP.SymbolKind_Method
+      KCommand -> LSP.SymbolKind_Event
+      KNamespace -> LSP.SymbolKind_Module
+
+-- | The signature of the call whose arguments the cursor is in.
+signatureHelpAt :: EditorCache -> FilePath -> Text -> Position -> IO (Maybe LSP.SignatureHelp)
+signatureHelpAt cache path src pos = do
+  let Position l c = fromUtf16 (docLines src) pos
+  fmap help <$> signatureAt cache path src (fromIntegral l) (fromIntegral c)
+  where
+    help sig =
+      LSP.SignatureHelp
+        { LSP._signatures =
+            [ LSP.SignatureInformation
+                { LSP._label = sigLabel sig,
+                  LSP._documentation = LSP.InR . LSP.MarkupContent LSP.MarkupKind_Markdown <$> sigDoc sig,
+                  LSP._parameters =
+                    Just
+                      [ LSP.ParameterInformation (LSP.InR (fromIntegral a, fromIntegral b)) Nothing
+                      | (a, b) <- sigParams sig
+                      ],
+                  LSP._activeParameter = LSP.InL . fromIntegral <$> sigActive sig
+                }
+            ],
+          LSP._activeSignature = Just 0,
+          LSP._activeParameter = LSP.InL . fromIntegral <$> sigActive sig
+        }
+
 -- Hover -----------------------------------------------------------------------
 
 -- | The environment dispatch derived, shown in the notation the author
@@ -733,9 +951,9 @@ rangeFromUtf16 ls (Range a b) = Range (fromUtf16 ls a) (fromUtf16 ls b)
 --
 -- The command word that selected it is not repeated in the label: it is
 -- already highlighted as the reference it is.
-inlayHintsIn :: FilePath -> Text -> LSP.Range -> IO [LSP.InlayHint]
-inlayHintsIn path src (LSP.Range (Position startLine _) (Position endLine _)) = do
-  partial <- compileTextPartial path src
+inlayHintsIn :: EditorCache -> FilePath -> Text -> LSP.Range -> IO [LSP.InlayHint]
+inlayHintsIn cache path src (LSP.Range (Position startLine _) (Position endLine _)) = do
+  partial <- compileTextPartial cache path src
   pure . map (LSP.position %~ toUtf16 (docLines src)) $ case partialCore partial of
     Nothing -> []
     Just core -> mapMaybe hint (cpCommandUses core)
@@ -774,15 +992,15 @@ inlayHintsIn path src (LSP.Range (Position startLine _) (Position endLine _)) = 
 -- under the cursor (name references recorded during elaboration, or
 -- the declaration name itself), plus the comment block directly above
 -- the referenced declaration as documentation.
-hoverAt :: FilePath -> Text -> Position -> IO (Maybe Hover)
-hoverAt path src pos =
-  fmap (LSP.range . _Just %~ rangeToUtf16 ls) <$> hoverAtChar path src (fromUtf16 ls pos)
+hoverAt :: EditorCache -> FilePath -> Text -> Position -> IO (Maybe Hover)
+hoverAt cache path src pos =
+  fmap (LSP.range . _Just %~ rangeToUtf16 ls) <$> hoverAtChar cache path src (fromUtf16 ls pos)
   where
     ls = docLines src
 
-hoverAtChar :: FilePath -> Text -> Position -> IO (Maybe Hover)
-hoverAtChar path src (Position pl pc) = do
-  r <- compileText path src
+hoverAtChar :: EditorCache -> FilePath -> Text -> Position -> IO (Maybe Hover)
+hoverAtChar cache path src (Position pl pc) = do
+  r <- compileText cache path src
   case r of
     Left _ -> pure Nothing
     Right compiled -> do
@@ -954,9 +1172,14 @@ declDocs compiled docPath docSrc (Just (declPath, name)) = do
   pure $ do
     srcText <- mSrc
     declLine <- declStartLine
-    comments <- case lexTokensWithComments declPath srcText of
-      Right (_, cs) -> Just cs
-      Left _ -> Nothing
+    -- The comments the module was parsed with, when it is the text read
+    -- here: lexing a dependency again for each hover is most of what
+    -- the hover takes.
+    comments <- case Map.lookup (normalisedKey declPath) modules of
+      Just lm | lmSource lm == srcText -> Just (lmComments lm)
+      _ -> case lexTokensWithComments declPath srcText of
+        Right (_, cs) -> Just cs
+        Left _ -> Nothing
     docBlockAbove srcText comments declLine
   where
     declStartLine = do
@@ -992,12 +1215,12 @@ data Cand = Cand
 -- (locals, module top level, imports, builtins), reserved words, the
 -- public members of a namespace or the fields of a record after a
 -- dot, and the keyword parameters of the call being written.
-completionAt :: FilePath -> Text -> Position -> IO [CompletionItem]
-completionAt path src pos0 = do
-  offered <- commandCompletion path src pos
+completionAt :: EditorCache -> FilePath -> Text -> Position -> IO [CompletionItem]
+completionAt cache path src pos0 = do
+  offered <- commandCompletion cache path src pos
   map (LSP.textEdit . _Just %~ editInUtf16) <$> case offered of
     Just items -> pure items
-    Nothing -> languageCompletion path src pos
+    Nothing -> languageCompletion cache path src pos
   where
     ls = docLines src
     pos = fromUtf16 ls pos0
@@ -1008,21 +1231,21 @@ completionAt path src pos0 = do
 -- given trigger character was typed. A space is typed everywhere, so
 -- it brings only the options, subcommands and values of a command
 -- string: a list of every name after each space would be in the way.
-completionTriggered :: Maybe Text -> FilePath -> Text -> Position -> IO [CompletionItem]
-completionTriggered (Just " ") path src pos = fromMaybe [] <$> commandCompletion path src pos
-completionTriggered _ path src pos = completionAt path src pos
+completionTriggered :: EditorCache -> Maybe Text -> FilePath -> Text -> Position -> IO [CompletionItem]
+completionTriggered cache (Just " ") path src pos = fromMaybe [] <$> commandCompletion cache path src pos
+completionTriggered cache _ path src pos = completionAt cache path src pos
 
 -- | Completion inside a dispatched command string whose command word
 -- has a command schema (spec appendix A): the options and subcommands that
 -- may come next, or the values of the option awaiting one. 'Nothing'
 -- anywhere else, which leaves the position to the language's own
 -- completion.
-commandCompletion :: FilePath -> Text -> Position -> IO (Maybe [CompletionItem])
-commandCompletion path src (Position pl pc) = do
+commandCompletion :: EditorCache -> FilePath -> Text -> Position -> IO (Maybe [CompletionItem])
+commandCompletion cache path src (Position pl pc) = do
   -- The word being written becomes a hole the shell parses, at which
   -- reading stops (6.6): neither a half-written word nor an option
   -- still awaiting its value keeps the rest from compiling.
-  p <- compileTextPartial path (replaceLine (\l -> T.take tokenStart l <> "#!{\"\"}" <> T.drop col l))
+  p <- compileTextPartial cache path (replaceLine (\l -> T.take tokenStart l <> "#!{\"\"}" <> T.drop col l))
   pure $ do
     core <- partialCore p
     cu <-
@@ -1142,10 +1365,14 @@ commandParts start = go start ""
 -- what may be written at the position ('whereAt'): a type annotation
 -- offers types, @within@ the access constraints, and the braces of an
 -- environment or a constraint their fields.
-languageCompletion :: FilePath -> Text -> Position -> IO [CompletionItem]
-languageCompletion path src (Position pl pc)
+languageCompletion :: EditorCache -> FilePath -> Text -> Position -> IO [CompletionItem]
+languageCompletion cache path src (Position pl pc)
   | afterDot = do
-      p <- compileTextPartial path (if context == InType then healedQualifiedType else healedDot)
+      p <- compileTextPartial cache path $ case context of
+        InType -> healedQualified "Any"
+        -- An inline constraint keeps the declaration whole.
+        InWithin -> healedQualified "{}"
+        _ -> healedDot
       pure (items (dotCands p))
   | InFields f seen <- context = pure (items (fieldCands f seen))
   | InType <- context = do
@@ -1177,10 +1404,10 @@ languageCompletion path src (Position pl pc)
     -- is replaced by a trivial binding so that the rest of the buffer
     -- is still analysed.
     healed placeholder = do
-      first <- compileTextPartial path (healedWord placeholder)
+      first <- compileTextPartial cache path (healedWord placeholder)
       if hasSyntax first
         then pure first
-        else compileTextPartial path healedLine
+        else compileTextPartial cache path healedLine
 
     -- Narrowing is left to the client: it matches case-insensitively
     -- and fuzzily, so filtering here only ever removes candidates the
@@ -1232,9 +1459,9 @@ languageCompletion path src (Position pl pc)
     -- The dot and the partial member name are dropped entirely, so the
     -- receiver keeps its own type instead of becoming a bad selection.
     healedDot = replaceLine (\l -> T.take dotCol l <> T.drop col l)
-    -- A namespace is no type: the qualified name as a whole is
-    -- replaced.
-    healedQualifiedType = replaceLine (\l -> T.take (dotCol - maybe 0 T.length qualifier) l <> "Any" <> T.drop col l)
+    -- A namespace is no type, nor an access constraint: the qualified
+    -- name as a whole is replaced.
+    healedQualified placeholder = replaceLine (\l -> T.take (dotCol - maybe 0 T.length qualifier) l <> placeholder <> T.drop col l)
 
     cursor = S.Position path (lineIdx + 1) (startCol + 1)
     -- The last character of the receiver, for the hover lookup.
@@ -1305,6 +1532,7 @@ languageCompletion path src (Position pl pc)
           Nothing -> []
           Just q
             | InType <- context -> [c | c <- namespaceCands p (scopeFor p) q, candKind c == CompletionItemKind_Interface]
+            | InWithin <- context -> namespaceAccessCands p (scopeFor p) q
             | otherwise -> case namespaceCands p (scopeFor p) q of
                 [] -> recordCands p
                 cs -> cs
@@ -1455,11 +1683,33 @@ languageCompletion path src (Position pl pc)
         | (n, tgt) <- Map.toList (gsTypes gs),
           isAccess p tgt
         ]
+          -- A namespace an access constraint may be qualified with.
+          <> [ Cand n CompletionItemKind_Module Nothing Nothing 4
+             | (n, key) <- Map.toList (gsNamespaces gs),
+               not (null (accessMembers p key))
+             ]
       Nothing ->
         [ Cand n CompletionItemKind_Constant Nothing Nothing 2
         | m <- maybeToList (partialModule p),
           AST.Decl _ (AST.DAccess n _) <- AST.moduleDecls m
         ]
+
+    -- The access constraints a namespace makes public.
+    namespaceAccessCands p scope q =
+      [ Cand n CompletionItemKind_Constant Nothing Nothing 4
+      | gs <- maybeToList scope,
+        key <- maybeToList (Map.lookup q (gsNamespaces gs)),
+        n <- accessMembers p key
+      ]
+
+    accessMembers p key =
+      [ n
+      | prog <- maybeToList (partialProgram p),
+        lm <- maybeToList (Map.lookup key (progModules prog)),
+        n <- Set.toList (pubTypes (modulePublics lm)),
+        tgt <- maybeToList (Map.lookup key (partialScopes p) >>= Map.lookup n . gsTypes),
+        isAccess p tgt
+      ]
 
     -- The type parameters of the declaration the cursor is in.
     typeParamsAt p =

@@ -89,7 +89,7 @@ spec = beforeAll findLask $ do
               let fromParser = sort (nub (filter ("--" `isPrefixOf`) (lines (resOut r))))
               (path, fromGrammar path) `shouldBe` (path, fromParser)
           | path <-
-              [ ["serve"],
+              [ ["lsp", "serve"],
                 ["check"],
                 ["fmt"],
                 ["run"],

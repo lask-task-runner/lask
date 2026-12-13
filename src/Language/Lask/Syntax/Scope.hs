@@ -3,6 +3,8 @@
 -- position sits inside.
 module Language.Lask.Syntax.Scope
   ( localsAt,
+    localBindingsAt,
+    localBindingSites,
     enclosingCall,
     enclosingCallArgs,
     childExprs,
@@ -22,7 +24,13 @@ import System.FilePath (normalise)
 -- and lambda parameters, @do@ bindings preceding the position, and
 -- @for@\/@catch@ variables.
 localsAt :: FilePath -> Module -> Position -> [Text]
-localsAt path (Module ds _ _) pos = nub (concat (reverse (concatMap goDecl ds)))
+localsAt path m pos = nub (map fst (localBindingsAt path m pos))
+
+-- | 'localsAt', each name with the span of what binds it: the
+-- parameter, the @do@ statement, or the @for@\/@catch@ variable. A
+-- name bound twice is listed at each binding, the innermost first.
+localBindingsAt :: FilePath -> Module -> Position -> [(Text, Span)]
+localBindingsAt path (Module ds _ _) pos = concat (reverse (concatMap goDecl ds))
   where
     at :: Span -> Bool
     at = spanContains path pos
@@ -32,22 +40,33 @@ localsAt path (Module ds _ _) pos = nub (concat (reverse (concatMap goDecl ds)))
       | otherwise = case f of
           DValue _ _ _ e -> goExpr e
           DFunction _ _ ps _ _ body ->
-            [map paramName ps] <> concatMap goExpr (paramDefaults ps) <> goExpr body
+            [params ps] <> concatMap goExpr (paramDefaults ps) <> goExpr body
+          -- The methods of an instance, and the defaults of a class.
+          DInstance _ _ _ _ ms -> concatMap goDecl ms
+          DClass _ _ ms ->
+            concat
+              [ [params (cmParams cm)] <> concatMap goExpr (paramDefaults (cmParams cm)) <> goExpr d
+              | cm <- ms,
+                at (cmSpan cm),
+                d <- maybeToList (cmDefault cm)
+              ]
           _ -> []
+
+    params ps = [(paramName p, paramSpan p) | p <- ps]
 
     goExpr e@(Expr sp f)
       | not (at sp) = []
       | otherwise = case f of
           ELambda _ ps _ b ->
-            [map paramName ps] <> concatMap goExpr (paramDefaults ps) <> goExpr b
-          EFor (Spanned _ x) xs b
-            | at (blockSpan b) -> [x] : goBlock b
+            [params ps] <> concatMap goExpr (paramDefaults ps) <> goExpr b
+          EFor (Spanned xsp x) xs b
+            | at (blockSpan b) -> [(x, xsp)] : goBlock b
             | otherwise -> goExpr xs
           ETry b mCatch mFin ->
             goBlock b
               <> concat
-                [ if at (blockSpan h) then [c] : goBlock h else []
-                | (Spanned _ c, h) <- maybeToList mCatch
+                [ if at (blockSpan h) then [(c, csp)] : goBlock h else []
+                | (Spanned csp c, h) <- maybeToList mCatch
                 ]
               <> maybe [] goBlock mFin
           EDo b -> goBlock b
@@ -62,14 +81,52 @@ localsAt path (Module ds _ _) pos = nub (concat (reverse (concatMap goDecl ds)))
         go acc [] = [acc]
         go acc (Stmt ssp sf : rest)
           | at ssp = acc : goStmt sf
-          | otherwise = go (acc <> bound sf) rest
-        bound (SBind n _ _ _) = [n]
-        bound _ = []
+          | otherwise = go (acc <> bound ssp sf) rest
+        bound ssp (SBind n _ _ _) = [(n, ssp)]
+        bound _ _ = []
 
     goStmt sf = case sf of
       SBind _ _ _ e -> goExpr e
       SFunDecl {} -> goStmt (stmtF (stmtBinding (Stmt NoSpan sf)))
       SExpr e -> goExpr e
+
+-- | Every local binding of a module, with the span of what binds it,
+-- as 'localBindingsAt' gives them.
+localBindingSites :: Module -> [(Text, Span)]
+localBindingSites (Module ds _ _) = concatMap goDecl ds
+  where
+    goDecl (Decl _ f) = case f of
+      DValue _ _ _ e -> goExpr e
+      DFunction _ _ ps _ _ body -> params ps <> concatMap goExpr (paramDefaults ps <> [body])
+      DInstance _ _ _ _ ms -> concatMap goDecl ms
+      DClass _ _ ms ->
+        concat
+          [ params (cmParams cm) <> concatMap goExpr (paramDefaults (cmParams cm) <> [d])
+          | cm <- ms,
+            d <- maybeToList (cmDefault cm)
+          ]
+      _ -> []
+
+    params ps = [(paramName p, paramSpan p) | p <- ps]
+
+    goExpr e@(Expr _ f) =
+      ( case f of
+          ELambda _ ps _ _ -> params ps
+          EFor (Spanned xsp x) _ _ -> [(x, xsp)]
+          ETry _ mCatch _ -> [(c, csp) | (Spanned csp c, _) <- maybeToList mCatch]
+          _ -> []
+      )
+        <> concat [stmts b | b <- blocks f]
+        <> concatMap goExpr (childExprs e)
+
+    blocks f = case f of
+      EDo b -> [b]
+      EIf _ t mElse -> t : maybeToList mElse
+      EFor _ _ b -> [b]
+      ETry b mCatch mFin -> b : map snd (maybeToList mCatch) <> maybeToList mFin
+      _ -> []
+
+    stmts (Block _ ss) = [(n, ssp) | Stmt ssp (SBind n _ _ _) <- map stmtBinding ss]
 
 -- | The dotted name of the callee of the innermost call whose
 -- argument list the position sits in, e.g. @["tf", "init"]@.

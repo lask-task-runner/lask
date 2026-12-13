@@ -57,7 +57,7 @@ build_all(--version: Version = "dev"): Array<String> =
 A release named `1.0` instead of `v1.0.0`, or a scan told to fail on `hihg`, would otherwise be found minutes in, or never: Grype would reject the typo only after the build, and a wrong version would end up in every file name. The arguments have types with a condition after `where` instead:
 
 ```lask
-type Version = String where it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")
+type Version = String where it == "dev" || regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")
 type Severity = String where contains_array(["negligible", "low", "medium", "high", "critical"], it)
 type Os = String where contains_array(["linux", "darwin", "windows"], it)
 type Arch = String where contains_array(["amd64", "arm64"], it)
@@ -71,17 +71,17 @@ A value from the command line is checked before the task starts, so nothing is b
 
 ```console
 $ lask eval release --version 1.0
-E-CLI-USAGE: the argument --version is "1.0", which is not a Version (it does not satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")')
+E-CLI-USAGE: the argument --version is "1.0", which is not a Version (it does not satisfy 'it == "dev" || regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")')
 ```
 
-A value the file makes itself is proven by `lask check`, without running anything. It proves that every entry of `platforms` is an `Os` and an `Arch`, and that `build_all` passes `build` a `Version`. So a typo in the list is an error. So is a version the file builds from the one it was given: `"#{version}-rc"` is no `Version`, and `lask check` shows a value for which it is not, as `dev` gives `dev-rc`:
+A value the file makes itself is proven by `lask check`, without running anything. It proves that every entry of `platforms` is an `Os` and an `Arch`, and that `build_all` passes `build` a `Version`. So a typo in the list is an error. So is a version the file builds from the one it was given: `"#{version}-rc"` is no `Version` whatever `version` is, since `regex_full_test` matches the whole string and no version ends in `-rc`, and `lask check` says it can never be one:
 
 ```console
 $ lask check     # with { os: "macos", arch: "arm64" } in platforms
 main.lask:46:30-51:2: E-TYPE-REFINEMENT [static]: the value of 'platforms' at [2].os is "macos", which is not an Os (it does not satisfy 'contains_array(["linux", "darwin", "windows"], it)')
 
 $ lask check     # with build_all(version = "#{version}-rc") in release
-main.lask:159:34-159:49: E-TYPE-REFINEMENT-UNPROVEN [static]: parameter 'version' of build_all is not proven to satisfy 'it == "dev" || regex_test(it, "^v[0-9]+\\.[0-9]+\\.[0-9]+$")': it does not when version is "dev"
+main.lask:159:34-159:49: E-TYPE-REFINEMENT [static]: parameter 'version' of build_all can never satisfy 'it == "dev" || regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")': the check at run time fails on every way it is reached
 ```
 
 ## Running the scan alongside

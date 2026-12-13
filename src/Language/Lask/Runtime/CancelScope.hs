@@ -4,11 +4,14 @@
 -- A scope belongs to the thread that opened it, and to every
 -- computation started from inside it, however deeply, which is why
 -- membership is looked up by thread: @spawn@ has no other way to know
--- which bodies it is running inside. The registry is process-wide for
--- the same reason the secret registry is (12.8): a scope must be seen
--- from any thread the run starts.
+-- which bodies it is running inside. The registry belongs to a run
+-- (its 'Language.Lask.Runtime.Context.Runtime'), and is seen from any
+-- thread the run starts; another run in the same process has its own,
+-- so cancelling one run's scope never reaches what another started.
 module Language.Lask.Runtime.CancelScope
-  ( ScopeId,
+  ( Scopes,
+    newScopes,
+    ScopeId,
     withScope,
     spawnInScopes,
     cancelScope,
@@ -21,7 +24,6 @@ import Control.Exception (finally, mask_)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 import Language.Lask.Runtime.Value (Value)
-import System.IO.Unsafe (unsafePerformIO)
 
 newtype ScopeId = ScopeId Int
   deriving (Eq, Ord, Show)
@@ -34,14 +36,17 @@ data Registry = Registry
     regMembers :: !(Map.Map ScopeId [Async Value])
   }
 
-registry :: IORef Registry
-registry = unsafePerformIO (newIORef (Registry 0 Map.empty Map.empty))
-{-# NOINLINE registry #-}
+-- | The cancellation scopes of one run.
+newtype Scopes = Scopes (IORef Registry)
+
+-- | No scope open yet.
+newScopes :: IO Scopes
+newScopes = Scopes <$> newIORef (Registry 0 Map.empty Map.empty)
 
 -- | Run an action inside a new scope, opened for the current thread
 -- and closed when the action ends, however it ends.
-withScope :: (ScopeId -> IO a) -> IO a
-withScope action = do
+withScope :: Scopes -> (ScopeId -> IO a) -> IO a
+withScope (Scopes registry) action = do
   tid <- myThreadId
   sid <- atomicModifyIORef' registry $ \r ->
     let sid = ScopeId (regNext r)
@@ -64,8 +69,8 @@ withScope action = do
 -- | Start a computation that belongs to every scope the current
 -- thread is inside. It is registered before the caller can be
 -- interrupted, so a scope abandoned at that moment still reaches it.
-spawnInScopes :: IO Value -> IO (Async Value)
-spawnInScopes action = do
+spawnInScopes :: Scopes -> IO Value -> IO (Async Value)
+spawnInScopes (Scopes registry) action = do
   tid <- myThreadId
   scopes <- Map.findWithDefault [] tid . regThreads <$> readIORef registry
   mask_ $ do
@@ -81,8 +86,8 @@ spawnInScopes action = do
 -- | Cancel every computation started inside the scope, waiting for
 -- each to stop (which stops the commands they run, 8.7), and return
 -- them.
-cancelScope :: ScopeId -> IO [Async Value]
-cancelScope sid = do
+cancelScope :: Scopes -> ScopeId -> IO [Async Value]
+cancelScope (Scopes registry) sid = do
   members <- Map.findWithDefault [] sid . regMembers <$> readIORef registry
   mapM_ cancel members
   pure members

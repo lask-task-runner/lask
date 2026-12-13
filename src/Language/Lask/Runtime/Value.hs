@@ -3,6 +3,14 @@
 -- | Runtime values (spec 8.2) and the failure exception (8.10).
 module Language.Lask.Runtime.Value
   ( Value (..),
+    MapKey (..),
+    keyValue,
+    valueKey,
+    keyText,
+    numberKey,
+    stringMap,
+    textKeyed,
+    stringKeyed,
     EnvValue (..),
     withRunOptions,
     imageParams,
@@ -33,6 +41,7 @@ import Control.Exception (Exception, throwIO)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Scientific (FPFormat (Fixed), Scientific, formatScientific, isInteger)
+import Data.String (IsString (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Vector (Vector)
@@ -51,7 +60,9 @@ data Value
   | VNull
   | VVoid
   | VArray !(Vector Value)
-  | VMap !(Map Text Value)
+  | -- | A map (spec 4.2). Its keys are all of one keyable type, which
+    -- the checker and @cast@ ensure (4.4, 15.8).
+    VMap !(Map MapKey Value)
   | VRecord !(Map Text Value)
   | VClosure !Closure
   | -- | Builtin function value, applied by name through the
@@ -60,6 +71,65 @@ data Value
   | VAsync !AsyncHandle
   | VEnv !EnvValue
   deriving (Show)
+
+-- | A key of a map: a value of a keyable type (spec 4.4). One map
+-- holds keys of one type, so the order across the two constructors,
+-- which 'Ord' needs, is never seen; within each it is the order of
+-- 15.4, code points for a string and value for a number.
+data MapKey = KStr !Text | KNum !Scientific
+  deriving (Show, Eq, Ord)
+
+-- | A string literal is a string key.
+instance IsString MapKey where
+  fromString = KStr . T.pack
+
+-- | The value a key is.
+keyValue :: MapKey -> Value
+keyValue k = case k of
+  KStr t -> VString t
+  KNum n -> VNumber n
+
+-- | The key a value is, when it is of a keyable type.
+valueKey :: Value -> Maybe MapKey
+valueKey v = case v of
+  VString t -> Just (KStr t)
+  VNumber n -> Just (KNum n)
+  _ -> Nothing
+
+-- | The text a key is written as (spec 13.1): a string as itself, a
+-- number as its canonical text.
+keyText :: MapKey -> Text
+keyText k = case k of
+  KStr t -> t
+  KNum n -> formatNumber n
+
+-- | The number a key's text is the canonical text of (spec 15.8):
+-- only the text 'keyText' writes reads back, so that writing and
+-- reading a number-keyed map are each other's inverse.
+numberKey :: Text -> Maybe Scientific
+numberKey t = case reads (T.unpack t) :: [(Scientific, String)] of
+  [(n, "")] | formatNumber n == t -> Just n
+  _ -> Nothing
+
+-- | A string-keyed map.
+stringMap :: Map Text Value -> Value
+stringMap = VMap . Map.mapKeysMonotonic KStr
+
+-- | A map's entries under the text of their keys, in the order of the
+-- keys: for the maps whose keys are strings (spec 10.2), and for
+-- writing one out (13.1).
+textKeyed :: Map MapKey Value -> [(Text, Value)]
+textKeyed m = [(keyText k, v) | (k, v) <- Map.toAscList m]
+
+-- | A map's entries by their string keys, when every key is a string:
+-- the maps a record may be read from (spec 15.8), and the ones that
+-- have a text form apart from their values.
+stringKeyed :: Map MapKey Value -> Maybe (Map Text Value)
+stringKeyed m = Map.fromDistinctAscList <$> traverse one (Map.toAscList m)
+  where
+    one (k, x) = case k of
+      KStr t -> Just (t, x)
+      KNum _ -> Nothing
 
 -- | Structural equality via 'valueEq'; functions and async handles
 -- compare unequal (they are never comparable in the language).

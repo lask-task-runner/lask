@@ -63,8 +63,8 @@ production =
           :& RNil
       )
 
--- limits: Map<Number> = { "cpu": 2, "memory": 4096 }
-limits :: ValueDecl ('TMap 'TNumber)
+-- limits: Map<String, Number> = { "cpu": 2, "memory": 4096 }
+limits :: ValueDecl ('TMap 'TString 'TNumber)
 limits = value "limits" (mapOf [("cpu", 2), ("memory", 4096)])
 
 -- limit_of(name: String): Number = get_or(limits, name, 0)

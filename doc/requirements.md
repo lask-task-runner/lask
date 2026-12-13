@@ -101,7 +101,7 @@ This section describes the specifications that must be satisfied.
       * Void: A type indicating that no return value exists.
    * Composite types:
       * Array<T>: An array type with an element type. When the element type is Any, mixed elements are permitted.
-      * Map<T>: A map type with string keys (keys are always String).
+      * Map<K, T>: A map type whose keys are String or Number.
       * Record<...>: A record type with fixed fields.
       * Function<Args..., R>: A function type with argument types and a return type (including lambda expressions and higher-order functions).
       * AsyncHandle<T>: A handle to the result of an asynchronous computation, resolved by waiting for it.

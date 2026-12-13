@@ -56,7 +56,7 @@ type Sample =
      'TRunnable,
      'TArray 'TString,
      'TArray 'TNumber,
-     'TMap 'TNumber,
+     'TMap 'TString 'TNumber,
      Rec '["name" := 'TString, "X-Api-Key" :? 'TString],
      Rec '["a" := 'TNumber],
      VT,
@@ -71,7 +71,7 @@ type Sample =
      -- function parameters contravariant and results covariant.
      'TArray 'TEnv,
      'TArray 'TRunnable,
-     'TMap ('TNumber :| 'TNull),
+     'TMap 'TNumber ('TNumber :| 'TNull),
      'TAsync 'TString,
      'TAsync ('TString :| 'TNull),
      Rec '["a" := ('TNumber :| 'TNull)],
