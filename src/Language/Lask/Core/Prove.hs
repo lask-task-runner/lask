@@ -410,7 +410,7 @@ data St = St
     -- | The contracts each value of unknown sort is known to satisfy.
     sKnown :: Map Text [Contract],
     -- | The top-level values met, and those being met.
-    sTops :: Map (FilePath, Text) Sym,
+    sTops :: Map (FilePath, Text) (Term, Sym),
     -- | Each arithmetic result: when it is below the least magnitude,
     -- and the exact result it is otherwise.
     sFlushed :: Map Term (Term, Term),
@@ -693,7 +693,7 @@ tr env c = case coreF c of
   CVar (LocalRef x) -> case Map.lookup x (eLocals env) of
     Just s -> pure ("true", s)
     Nothing -> (,) "true" <$> fresh
-  CVar (TopRef p n) -> (,) "true" <$> topValue p n
+  CVar (TopRef p n) -> topValue p n
   CArray es -> do
     rs <- mapM (tr env) es
     pure (conj (map fst rs), SArr (T.pack (show (length es))) (Just (map snd rs)))
@@ -766,14 +766,15 @@ tr env c = case coreF c of
     (dx, sx) <- tr env xs
     (di, _) <- tr env i
     v <- fresh
-    elementOf sx >>= maybe (pure ()) (assumeOf env v)
-    pure (conj [dx, di], v)
+    -- Known where the element is taken, as of an array that has it.
+    f <- elementOf sx >>= maybe (pure Nothing) (factOf env v)
+    pure (conj [dx, di, fromMaybe "true" f], v)
   CIndex IdxMap m i -> do
     (dm, sm) <- tr env m
     (di, _) <- tr env i
     v <- fresh
-    valueOf sm >>= maybe (pure ()) (assumeOf env v)
-    pure (conj [dm, di], v)
+    f <- valueOf sm >>= maybe (pure Nothing) (factOf env v)
+    pure (conj [dm, di, fromMaybe "true" f], v)
   CApp (Core _ (CVar (BuiltinRef b))) pos [] -> builtin env b pos
   CApp (Core _ (CVar (TopRef p n))) pos kws -> call env (coreSpan c) p n pos kws
   _ -> do
@@ -933,7 +934,7 @@ builtin env b args = do
             ("filter", SArr n _, p : _) -> do
               holds <- asBool r
               built "(<=" n (conj [given, db, fromMaybe "false" holds]) p
-            ("sort_by", SArr n _, p : _) -> built "(=" n "true" p
+            ("sort_by", SArr n _, p : _) -> built "(=" n given p
             _ -> fresh
           pure ([(dx, sx), ("true", v)], case v of SArr {} -> Just v; _ -> Nothing)
     [xs, z, Core _ (CLam lam)]
@@ -1085,10 +1086,10 @@ builtin env b args = do
         case (ms, mt) of
           (Just x, Just y) -> pure (SBool ("(str.contains " <> x <> " " <> y <> ")"))
           _ -> fresh
-      ("index_of", [s, t], _) -> strs [s, t] $ \[x, y] -> SNum <$> named ("(to_real (str.indexof " <> x <> " " <> y <> " 0))")
+      ("index_of", [s, t], _) -> str2 s t $ \x y -> SNum <$> named ("(to_real (str.indexof " <> x <> " " <> y <> " 0))")
       -- Both ends clamped to the string, and of whole numbers exactly
       -- SMT-LIB's str.substr; of any other, a part of the string.
-      ("substring", [s, a, z], _) -> strs [s] $ \[x] -> do
+      ("substring", [s, a, z], _) -> str1 s $ \x -> do
         ma <- asNum a
         mz <- asNum z
         v <- strVar =<< freshName "_"
@@ -1102,7 +1103,7 @@ builtin env b args = do
           _ -> pure ()
         pure (SStr v)
       -- A part of the string.
-      ("trim", [s], _) -> strs [s] $ \[x] -> do
+      ("trim", [s], _) -> str1 s $ \x -> do
         v <- strVar =<< freshName "_"
         axiom ("(str.contains " <> x <> " " <> v <> ")")
         pure (SStr v)
@@ -1110,7 +1111,7 @@ builtin env b args = do
       -- when the string is.
       ("to_lower", [s], _) -> recased s
       ("to_upper", [s], _) -> recased s
-      ("repeat", [s, _], args') -> strs [s] $ \[x] -> do
+      ("repeat", [s, _], args') -> str1 s $ \x -> do
         v <- strVar =<< freshName "_"
         keeps v [x]
         case args' of
@@ -1120,7 +1121,7 @@ builtin env b args = do
       ("pad_start", [s, _, p], _ : _ : padArg : _) -> padded True s p padArg
       ("pad_end", [s, _, p], _ : _ : padArg : _) -> padded False s p padArg
       -- Each element a part of the string.
-      ("split", [s, _], _) -> strs [s] $ \[x] -> do
+      ("split", [s, _], _) -> str1 s $ \x -> do
         m <- sizeVar =<< freshName "_"
         e <- strVar =<< freshName "_"
         modify (\st -> st {sElements = Map.insert m ("(str.contains " <> x <> " " <> e <> ")", SStr e) (sElements st)})
@@ -1145,18 +1146,22 @@ builtin env b args = do
       ("regex_full_test", [s, _], _ : Core _ (CStrLit pat) : _) -> regex b wholeRegex s pat
       _ -> fresh
     one x f = snd <$> each x (fmap ((,) "true") . f)
-    strs xs f = mapM asStr xs >>= maybe fresh f . sequence
+    str1 x f = asStr x >>= maybe fresh f
+    str2 x y f = do
+      mx <- asStr x
+      my <- asStr y
+      maybe fresh id (f <$> mx <*> my)
     -- That a string holds a line break only when one of others does.
     keeps v xs = forM_ ["\n", "\r"] $ \c ->
-      axiom ("(=> " <> holds v c <> " (or false " <> T.unwords [holds x c | x <- xs] <> "))")
-    holds t c = "(str.in_re " <> t <> " (re.++ re.all (str.to_re " <> strLit c <> ") re.all))"
-    recased s = strs [s] $ \[x] -> do
+      axiom ("(=> " <> hasChar v c <> " (or false " <> T.unwords [hasChar x c | x <- xs] <> "))")
+    hasChar t c = "(str.in_re " <> t <> " (re.++ re.all (str.to_re " <> strLit c <> ") re.all))"
+    recased s = str1 s $ \x -> do
       v <- strVar =<< freshName "_"
       axiom ("(= (= " <> x <> " \"\") (= " <> v <> " \"\"))")
-      forM_ ["\n", "\r"] $ \c -> axiom ("(= " <> holds v c <> " " <> holds x c <> ")")
+      forM_ ["\n", "\r"] $ \c -> axiom ("(= " <> hasChar v c <> " " <> hasChar x c <> ")")
       pure (SStr v)
     -- The string, after or before a fill of the characters of the pad.
-    padded atStart s p padArg = strs [s, p] $ \[x, y] -> do
+    padded atStart s p padArg = str2 s p $ \x y -> do
       fill <- strVar =<< freshName "_"
       keeps fill [y]
       case padArg of
@@ -1471,7 +1476,10 @@ lambdaOf'' env sps hints paramHints lam = do
     name <- freshName x
     s <- symOf name (TyArray TyAny)
     pure (x, s)
-  forM_ (zip (map snd params) hints) $ \(s, h) -> maybe (pure ()) (assumeOf env s) h
+  -- What is known of a parameter by the call holds only where it is
+  -- called, not as an axiom: of an array whose elements cannot be, a
+  -- function given its elements is never called.
+  hinted <- forM (zip (map snd params) hints) $ \(s, h) -> maybe (pure Nothing) (factOf env s) h
   let locals = Map.union (Map.fromList (params <> maybe [] pure variadic)) (eLocals env)
       env0 = env {eLocals = locals, eShown = reverse params <> eShown env}
   facts <- forM (lamChecks lam) $ \pc ->
@@ -1479,10 +1487,11 @@ lambdaOf'' env sps hints paramHints lam = do
       Just s -> do
         factOf env0 s (pcContract pc)
       Nothing -> pure Nothing
-  let env' = assume (numeric <> catMaybes facts) env0
+  let known = numeric <> catMaybes hinted <> catMaybes facts
+      env' = assume known env0
   forM_ [dc | (_, Just dc) <- lamKeywords lam] (tr env')
   body <- tr env' (lamBody lam)
-  pure (conj (numeric <> catMaybes facts), [p | (x, p) <- params, x `elem` lamPositional lam], body)
+  pure (conj known, [p | (x, p) <- params, x `elem` lamPositional lam], body)
 
 -- | A block: each statement evaluated where the ones before it did not
 -- fail.
@@ -1500,29 +1509,32 @@ block env stmts = case stmts of
     (d', v) <- block env' rest
     pure (conj [d, implies d d'], v)
 
--- | A top-level value: what is known of it where it is declared, once.
-topValue :: FilePath -> Text -> M Sym
+-- | A top-level value, and what is known of it where it is declared,
+-- once: known where it is read, which it is only when it was evaluated
+-- and so held to its contract, not as an axiom.
+topValue :: FilePath -> Text -> M (Term, Sym)
 topValue p n = do
   met <- gets (Map.lookup (p, n) . sTops)
   case met of
-    Just s -> pure s
+    Just r -> pure r
     Nothing -> do
       cd <- gets (Map.lookup (p, n) . cpDecls . sCore)
       case cd of
         Just d
           | Just k <- checkedContract (cdCore d) -> do
               s <- freshOf n (cdType d)
-              modify (\st -> st {sTops = Map.insert (p, n) s (sTops st)})
-              factOf emptyEnv s k >>= maybe (pure ()) axiom
-              pure s
-          | CNumber x <- coreF (cdCore d) -> pure (SNum (realLit x))
-          | CStrLit x <- coreF (cdCore d), T.all (<= maxChar) x -> pure (SStr (strLit x))
-          | CBool b <- coreF (cdCore d) -> pure (SBool (if b then "true" else "false"))
+              modify (\st -> st {sTops = Map.insert (p, n) ("true", s) (sTops st)})
+              f <- fromMaybe "true" <$> factOf emptyEnv s k
+              modify (\st -> st {sTops = Map.insert (p, n) (f, s) (sTops st)})
+              pure (f, s)
+          | CNumber x <- coreF (cdCore d) -> pure ("true", SNum (realLit x))
+          | CStrLit x <- coreF (cdCore d), T.all (<= maxChar) x -> pure ("true", SStr (strLit x))
+          | CBool b <- coreF (cdCore d) -> pure ("true", SBool (if b then "true" else "false"))
           | otherwise -> do
               s <- freshOf n (cdType d)
-              modify (\st -> st {sTops = Map.insert (p, n) s (sTops st)})
-              pure s
-        Nothing -> fresh
+              modify (\st -> st {sTops = Map.insert (p, n) ("true", s) (sTops st)})
+              pure ("true", s)
+        Nothing -> (,) "true" <$> fresh
   where
     checkedContract c = case coreF c of
       CCheck _ k _ -> Just k
@@ -1598,10 +1610,6 @@ within :: Contract -> [Contract]
 within k = case k of
   KWhere _ _ _ (Just inner) _ -> k : within inner
   _ -> [k]
-
--- | Take a contract as holding of a value.
-assumeOf :: Env -> Sym -> Contract -> M ()
-assumeOf env s k = factOf env s k >>= maybe (pure ()) axiom
 
 -- | What is known of a value that satisfies a contract: it is
 -- recorded as satisfying it, and what can be stated of it is, its
