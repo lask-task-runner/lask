@@ -23,6 +23,12 @@
 --     angle, which begins a line not followed by @=@ or @:@ (after the
 --     @!!@ of an assumed refinement, if any), or ends one, alone or
 --     with that @!!@;
+--   * the next token is a @within@ or the @=@ (spec 5) while the header of a
+--     top-level function or value declaration is open: the
+--     declaration began with a name, not with a contextual keyword,
+--     and has not reached its @=@ outside brackets. A newline there
+--     would otherwise end a declaration that has no @=@, which is an
+--     error, so no program that parses changes meaning;
 --   * additionally, as normalization: at start of input and end of
 --     input, right after a block @{@, right before @}@, and right
 --     after @;@ (terminators there are optional per spec 5\/6.5).
@@ -63,20 +69,24 @@ data Delim = DParen | DBracket | DObj | DBlock
   deriving (Show, Eq)
 
 layout :: [Spanned Token] -> [Spanned Token]
-layout = go False False [] Nothing Nothing
+layout = go False False False [] Nothing Nothing
   where
     -- @header@: within the header of a class or an instance, whose
     -- brace opens a block. @refining@: the previous token is the
     -- @where@ of a refinement, or the @!!@ right after it that makes
-    -- the refinement assumed.
-    go :: Bool -> Bool -> [Delim] -> Maybe Token -> Maybe Token -> [Spanned Token] -> [Spanned Token]
-    go _ _ _ _ _ [] = []
-    go header refining stack prev2 prev (t : rest)
+    -- the refinement assumed. @signature@: within the header of a
+    -- top-level function or value declaration, before its @=@.
+    go :: Bool -> Bool -> Bool -> [Delim] -> Maybe Token -> Maybe Token -> [Spanned Token] -> [Spanned Token]
+    go _ _ _ _ _ _ [] = []
+    go header refining signature stack prev2 prev (t : rest)
       | TNewline <- spannedValue t =
           let rest' = dropWhile ((== TNewline) . spannedValue) rest
-           in if not refining && not (refinementNext prev2 prev rest') && keepNewline stack prev2 prev rest'
-                then t : go False False stack prev (Just TNewline) rest'
-                else go header refining stack prev2 prev rest'
+           in if not refining
+                && not (refinementNext prev2 prev rest')
+                && not (signature && null stack && signatureNext rest')
+                && keepNewline stack prev2 prev rest'
+                then t : go False False False stack prev (Just TNewline) rest'
+                else go header refining signature stack prev2 prev rest'
       | otherwise =
           let v = spannedValue t
               stack'
@@ -90,9 +100,19 @@ layout = go False False [] Nothing Nothing
                 | v == whereWord = typeEnd prev2 prev
                 | v == TBangBang = refining
                 | otherwise = False
-           in t : go header' refining' stack' prev (Just v) rest
+              signature'
+                | null stack, declStart prev = case v of
+                    TLowerId n -> n `notElem` ["class", "instance", "access", "within"]
+                    _ -> False
+                | null stack, v == TAssign = False
+                | otherwise = signature
+           in t : go header' refining' signature' stack' prev (Just v) rest
 
     whereWord = TLowerId "where"
+
+    signatureNext next = case next of
+      n : _ -> spannedValue n `elem` [TLowerId "within", TAssign]
+      [] -> False
 
     -- Whether the previous token ends a type: a type name, or a
     -- closing angle of type arguments.
@@ -165,6 +185,7 @@ layout = go False False [] Nothing Nothing
         typeCloseContext (TOp OpGt) = True
         typeCloseContext (TOp OpCompR) = True
         typeCloseContext (TOp OpLt) = True -- empty Record<>
+        typeCloseContext TComma = True -- after a trailing comma: Record<a: T,>
         typeCloseContext _ = False
 
     updateStack :: [Delim] -> Maybe Token -> Token -> [Delim]

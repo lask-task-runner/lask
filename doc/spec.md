@@ -1020,7 +1020,22 @@ Declaration termination rules:
 - `export` and `internal` are reserved words (3.3), so a leading marker is unambiguous and needs no lookahead: `Visibility` appears only at the start of a top-level declaration, and for `export` a following `{` begins an `ExportDecl` instead. Neither word can be a declaration name, and like every reserved word neither is a `lower_id` in any other position (4.2 covers what this means for field names).
 - `export` is not a continuation token. An `ExportDecl` must be written on one line, except inside the braces of `NamedImports`; the closing `}` and the `from` clause must be placed on the same line.
 - `schema` is a contextual keyword, like `on`: it is a keyword only after the environment of a command declaration, and remains usable as an identifier everywhere else. The environment expression ends before it, and it must be placed on the same line as the end of that expression; the schema expression may span lines by the open-bracket continuation rule.
-- `within` is a contextual keyword (3.3). In a `FunctionDecl` it is placed on the same line as the end of the return type, or of the parameter list when there is none, and in a `ValueDecl` on the same line as the end of its type, or of its name when it has none; the `AccessSpec` may span lines by the open-bracket continuation rule, a line-final `&` continues the `AccessBound` (6.5), and the `=` follows the closing `}`, or the `AccessName`, of its last `AccessTerm`. Like the braces of `RunOptions` (6.7), an `AccessSpec` is not an object literal and builds no value.
+- `within` is a contextual keyword (3.3). In a `FunctionDecl` it is placed on the same line as the end of the return type, or of the parameter list when there is none, and in a `ValueDecl` on the same line as the end of its type, or of its name when it has none, or it begins the next line (Signature lines, below); the `AccessSpec` may span lines by the open-bracket continuation rule, a line-final `&` continues the `AccessBound` (6.5), and the `=` follows the closing `}`, or the `AccessName`, of its last `AccessTerm`. Like the braces of `RunOptions` (6.7), an `AccessSpec` is not an object literal and builds no value.
+- Signature lines: in a top-level `FunctionDecl` or `ValueDecl`, a line that begins with `within` or with the `=` of the declaration continues it while that `=` has not been reached outside brackets (6.5). The header can then put its parts on lines of their own, the `=` and the body last:
+
+  ```lask
+  type Version = Record<major: Number, minor: Number, patch: Number>
+
+  bump_patch(v: Version): Version
+    where it.major > v.major || (it.major == v.major && (it.minor > v.minor || (it.minor == v.minor && it.patch > v.patch)))
+    = { major: v.major, minor: v.minor, patch: v.patch + 1 }
+
+  test(): String
+    within { outbound: false } =
+    "offline"
+  ```
+
+  Such a line could begin nothing else there: a top-level declaration does not begin with `=`, and a `within` that begins a module constraint follows a declaration that is complete. A declaration that has no `=` of its own, such as a `ClassDecl`, is not continued. The rule is for top-level declarations only; a `FunctionStmt` takes no access constraint (6.5), and a line of a block that begins with `within` may be a call of a function of that name.
 - `access` is a contextual keyword (3.3). An `AccessDecl` is written on one line up to its first `AccessTerm`; an `AccessSpec` may span lines by the open-bracket continuation rule, and a line-final `&` continues the `AccessBound` (6.5).
 - `class` and `instance` are contextual keywords (3.3). A `ClassDecl` or an `InstanceDecl` is written on one line up to its `{`. The braces enclose a block, as those of `do` do (6.5), not an object literal: each method in them is ended by a newline or `;`, and an expression in a method spans lines by the continuation rules of 6.5. `ClassDecl` and `InstanceDecl` are defined in 4.6.
 
@@ -1784,8 +1799,18 @@ Statement termination rules:
   - A newline where the leading token of the next line is a binary operator (`|>`, `+`, `==`, etc.), or the `?` or `:` of a conditional expression (6.2)
   - A newline where the leading token of the next line is `else` (continuation after the closing `}` of the then block of an `IfExpr`). Inside a `case` block the same rule is what lets an `else` arm begin a line (6.4)
   - A newline where the leading token of the next line is `catch` or `finally` (continuation after the closing `}` of a block of a `TryExpr`)
+  - A newline before a line-leading `within`, or a line-leading `=`, while the header of a top-level function or value declaration is open: the declaration begins with its name and has not reached its `=` outside brackets (Signature lines, Chapter 5)
   - A newline before or after the `where` or `where!!` of a refinement (4.7): a `where` right after the end of a type — a type name or the `>` closing its type arguments — that leads the next line and is not followed by `=` or `:`, which would declare a value named `where`, or a `where` or `where!!` that ends the line
 - `as` and `from` are neither continuation tokens nor leading tokens of continuation. A line-leading `as` or `from` does not continue the preceding statement or declaration (see the constraints on `import` declarations in Chapter 5).
+- A list separated by `,` and closed by a bracket may end with a `,` after its last item: the parameters and arguments in `(...)`, the items of an array literal `[...]`, the entries of an object literal, of run options and of an `AccessSpec` in `{...}`, the names of an import, a re-export and a command declaration in `{...}`, and the type arguments, type parameters and record fields in `<...>`. It changes nothing: `[1, 2,]` is `[1, 2]`. A list with no items takes no `,`, and the heads of a `case` arm, which no bracket closes, take none after their last.
+
+  ```lask
+  envs: Map<String, Environment> = {
+    "local": #local,
+    "alpine": #alpine:3.22.2,
+  }
+  ```
+
 - A line-leading `(` or `[` is interpreted as the start of a new statement. The call argument list or index access of the preceding statement must not begin with a line-leading `(` or `[`.
 - Because numeric literals do not include a sign (3.3), a line-leading `-` or `+` is always uniquely interpreted as continuation of the preceding statement (a binary operator).
 - In the rules and examples from this section onward, the statement separator `;` may be read as a newline. The two are synonymous as statement termination.
@@ -4471,6 +4496,8 @@ What changes, and what does not:
     |> trim
   ```
 
+- A `,` after the last item of a list (6.5) is kept when the closing bracket is on a line of its own, and removed when it is not.
+- A `within` or `=` that the source begins a line with, in the header of a declaration (Chapter 5), begins a line, indented one level.
 - The `->` of `case` arms that the source writes in one column stay in one column.
 - Comments are kept, each with the declaration, statement, `case` arm or list item it stands above or beside, so a documentation comment (3.1) stays directly above its declaration. A comment that ends a line keeps the space the source puts before it, so a column of such comments stays aligned. An item with a comment in any other place is kept exactly as written.
 - Runs of blank lines become one blank line; a blank line is never added.
