@@ -217,3 +217,10 @@ listed(a: Line, b: Line): Line = join([a, "and", b], ", ")
 csv(xs: Array<String> where size(it) > 0): NonEmptyText = join(xs, ",") == "" ? "-" : join(xs, ",")
 type NonEmptyText = String where length(it) > 0
 any_words(xs: Array<String>): Line = join(xs, " ") // expect: E-TYPE-REFINEMENT-UNPROVEN
+// What reduce gives, by induction over the elements.
+total(xs: Array<WholeN>): WholeN = reduce(xs, 0, \(a, x) -> a + x)
+spread(xs: Array<Number>): Number where it >= 0 = reduce(xs, 0, \(a, x) -> a + abs(x))
+sentence(xs: Array<Line>): Line = reduce(xs, "", \(a, x) -> "#{a} #{x}")
+triangle(n: WholeN): WholeN = reduce(range(0, n), 0, \(a, i) -> a + i)
+// Not proven: an element below 0 breaks it.
+any_total(xs: Array<Number>): WholeN = reduce(xs, 0, \(a, x) -> a + x) // expect: E-TYPE-REFINEMENT-UNPROVEN

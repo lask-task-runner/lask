@@ -127,6 +127,10 @@ data Obligation = Obligation
     obHeld :: Refinement,
     obFacts :: [Term],
     obGoal :: Maybe Term,
+    -- | A goal that implies it, of a value @reduce@ gives: that the
+    -- initial value satisfies the contract, and that the function keeps
+    -- it ('induction').
+    obInductive :: Maybe Term,
     -- | The locals in scope, as terms and as they are shown.
     obShown :: [(Term, Text)]
   }
@@ -141,6 +145,7 @@ decide st ob = case obGoal ob of
         | weaker [failing] -> Proven
         | provenExactly -> Proven
         | conjunctsProven -> Proven
+        | inductive -> Proven
         | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
         | otherwise -> Unproven Nothing
       -- The facts hold together, so the crossing is reached: one that
@@ -150,6 +155,7 @@ decide st ob = case obGoal ob of
           Unsat -> Refuted
           _ | weaker [goal] -> Refuted
           _ | provenExactly -> Proven
+          _ | inductive -> Proven
           _ ->
             -- Values found loosely may break the goal only in a range
             -- of numbers other than the true one, as a product that is
@@ -165,6 +171,9 @@ decide st ob = case obGoal ob of
       -- A goal that is a conjunction holds when each of its conjuncts
       -- does: Z3 often decides each of a few string predicates alone
       -- where it gives up on all of them at once.
+      inductive = case obInductive ob of
+        Just alt -> let f = notT alt in solve (script Loose [f]) [] == Unsat || weaker [f]
+        Nothing -> False
       conjunctsProven = case conjuncts goal of
         gs@(_ : _ : _) -> all (\g -> let f = notT g in solve (script Loose [f]) [] == Unsat || weaker [f]) gs
         _ -> False
@@ -421,14 +430,20 @@ data St = St
     sParts :: Map Term [Sym],
     -- | The joins met, by the array and the separator: the same join of
     -- the same array is the same string.
-    sJoins :: Map (Term, Term) Term
+    sJoins :: Map (Term, Term) Term,
+    -- | The values @reduce@ gives, by their term: how they are made.
+    sReduces :: Map Term Reduction
   }
+
+-- | A @reduce@: where it is, the initial value, what is known of every
+-- element, the bounds of a range reduced, and the function.
+data Reduction = Reduction Env Sym (Maybe Contract) (Maybe (Term, Term)) Lam
 
 -- | What a term the prover leaves unknown divides to.
 data Divided = Quotient | Remainder
 
 initial :: CoreProgram -> St
-initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty [] Map.empty Map.empty Map.empty Map.empty
+initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty [] Map.empty Map.empty Map.empty Map.empty Map.empty
 
 type M = State St
 
@@ -726,7 +741,7 @@ tr env c = case coreF c of
     -- Each part of an array or a record literal is its own crossing,
     -- named as the check at run time names it.
     forM_ (crossingParts v s k) $ \(path, x, pk) ->
-      obligation env (coreSpan v) (what <> pathText path) pk (d : ePath env) (\h -> contractGoal env {eHeld = h} x pk)
+      obligation env (coreSpan v) (what <> pathText path) pk (d : ePath env) x (\h -> contractGoal env {eHeld = h} x pk)
     know s k
     pure (conj [d, fromMaybe "true" goal], s)
   CHolds v k -> do
@@ -927,9 +942,15 @@ builtin env b args = do
           rz <- tr env z
           k <- elementOf sx
           bounds <- rangeOf sx
-          () <$ lambdaOf'' env Nothing [Nothing, k] [Nothing, fmap between bounds] lam
-          v <- fresh
-          pure ([(dx, sx), rz, ("true", v)], Nothing)
+          () <$ lambdaOf'' env Nothing [Nothing, k] [PNone, maybe PNone (PNumber . between) bounds] lam
+          -- A value of the sort of the initial one, of which what is
+          -- known is proven by induction ('induction').
+          v <- like (snd rz)
+          case v of
+            SNum t -> modify (\st -> st {sReduces = Map.insert t (Reduction env (snd rz) k bounds lam) (sReduces st)})
+            SStr t -> modify (\st -> st {sReduces = Map.insert t (Reduction env (snd rz) k bounds lam) (sReduces st)})
+            _ -> pure ()
+          pure ([(dx, sx), rz, ("true", v)], Just v)
     _ -> (\r -> (r, Nothing)) <$> mapM (tr env) args
   let d = conj (map fst rs)
       vs = map snd rs
@@ -1264,7 +1285,7 @@ call env callSpan p n pos kws = do
                   KArray e <- pcContract pc ->
                     forM_ (zip [0 :: Int ..] extra) $ \(i, (a, x)) ->
                       forM_ (crossingParts a x e) $ \(path, y, pk) ->
-                        obligation env (coreSpan a) (what pc <> pathText (("[" <> T.pack (show i) <> "]") : path)) pk (d : ePath env) (\h -> contractGoal penv {eHeld = h} y pk)
+                        obligation env (coreSpan a) (what pc <> pathText (("[" <> T.pack (show i) <> "]") : path)) pk (d : ePath env) y (\h -> contractGoal penv {eHeld = h} y pk)
                 | otherwise -> do
                     let written = case argOf lam pc of
                           Just a -> Just a
@@ -1272,7 +1293,7 @@ call env callSpan p n pos kws = do
                         sp = maybe callSpan coreSpan (argOf lam pc)
                         parts = maybe (partsOf [] s (pcContract pc)) (\a -> crossingParts a s (pcContract pc)) written
                     forM_ parts $ \(path, y, pk) ->
-                      obligation env sp (what pc <> pathText path) pk (d : ePath env) (\h -> contractGoal penv {eHeld = h} y pk)
+                      obligation env sp (what pc <> pathText path) pk (d : ePath env) y (\h -> contractGoal penv {eHeld = h} y pk)
               Nothing -> pure ()
           r <- case cdType cd of
             TyFun _ rt -> freshOf ("result of " <> n) rt
@@ -1306,6 +1327,33 @@ built rel n given element = do
   axiom (rel <> " " <> m <> " " <> n <> ")")
   modify (\st -> st {sElements = Map.insert m (given, element) (sElements st)})
   pure (SArr m Nothing)
+
+-- | A fresh value of the sort of one given.
+like :: Sym -> M Sym
+like s = case s of
+  SNum _ -> SNum <$> (numVar =<< freshName "_")
+  SStr _ -> SStr <$> (strVar =<< freshName "_")
+  _ -> fresh
+
+-- | That a contract holds of what @reduce@ gives, by induction over the
+-- elements: of the initial value, and of what the function gives of
+-- any value that satisfies it and any element, as every element is
+-- known to be. Nothing of any other value.
+induction :: Env -> Sym -> Contract -> M (Maybe Term)
+induction env s k = do
+  red <- case s of
+    SNum t -> gets (Map.lookup t . sReduces)
+    SStr t -> gets (Map.lookup t . sReduces)
+    _ -> pure Nothing
+  case red of
+    Nothing -> pure Nothing
+    Just (Reduction renv z ek bounds lam) -> unrecorded $ do
+      acc <- like z
+      (given, _, (db, r)) <- lambdaOf'' renv Nothing [Nothing, ek] [PSym acc, maybe PNone (PNumber . between) bounds] lam
+      held <- factOf env acc k
+      base <- contractGoal env z k
+      step <- contractGoal env r k
+      pure $ (\b st -> conj [b, implies (conj [fromMaybe "true" held, given, db]) st]) <$> base <*> step
 
 -- | Strings joined, one term.
 joined :: [Term] -> Term
@@ -1389,23 +1437,32 @@ lambdaOf env sps hints = lambdaOf' env sps hints Nothing
 -- | 'lambdaOf', with what is known of its first positional parameter,
 -- a number, as well.
 lambdaOf' :: Env -> Maybe StaticParams -> [Maybe Contract] -> Maybe (Term -> Term) -> Lam -> M (Term, [Sym], (Term, Sym))
-lambdaOf' env sps hints fact = lambdaOf'' env sps hints [fact]
+lambdaOf' env sps hints fact = lambdaOf'' env sps hints [maybe PNone PNumber fact]
 
--- | 'lambdaOf', with what is known of each positional parameter that is
--- a number, by position.
-lambdaOf'' :: Env -> Maybe StaticParams -> [Maybe Contract] -> [Maybe (Term -> Term)] -> Lam -> M (Term, [Sym], (Term, Sym))
-lambdaOf'' env sps hints numFacts lam = do
+-- | What is known of a positional parameter of a lambda, besides its
+-- contract: nothing, that it is a number of which a fact holds, or the
+-- value it is.
+data ParamHint = PNone | PNumber (Term -> Term) | PSym Sym
+
+-- | 'lambdaOf', with what is known of each positional parameter, by
+-- position.
+lambdaOf'' :: Env -> Maybe StaticParams -> [Maybe Contract] -> [ParamHint] -> Lam -> M (Term, [Sym], (Term, Sym))
+lambdaOf'' env sps hints paramHints lam = do
   let types = paramTypes sps lam
-      factAt i = case drop i numFacts of
-        Just f : _ -> Just f
+      hintAt i = case drop i paramHints of
+        h : _ -> h
+        [] -> PNone
+      factAt i = case hintAt i of
+        PNumber f -> Just f
         _ -> Nothing
   params <- forM (zip [0 ..] (lamPositional lam <> map fst (lamKeywords lam))) $ \(i, x) -> do
     name <- freshName x
-    s <- case factAt i of
+    s <- case hintAt i of
       -- An element of a range is a number, whatever the parameter
       -- is written to be.
-      Just _ -> SNum <$> numVar name
-      Nothing -> symOf name (fromMaybe TyAny (lookup x types))
+      PNumber _ -> SNum <$> numVar name
+      PSym given -> pure given
+      PNone -> symOf name (fromMaybe TyAny (lookup x types))
     pure (x, s)
   -- Facts of the call, not axioms: they hold only where the function
   -- is called, as of an element of an array that has one.
@@ -1635,9 +1692,10 @@ unrecorded act = do
 
 -- | Record a crossing: one of the predicates of each way they are
 -- held, each with its goal.
-obligation :: Env -> Span -> Text -> Contract -> [Term] -> (Maybe Refinement -> M (Maybe Term)) -> M ()
-obligation env sp what k facts goalOf = forM_ (contractHeld k) $ \held -> do
+obligation :: Env -> Span -> Text -> Contract -> [Term] -> Sym -> (Maybe Refinement -> M (Maybe Term)) -> M ()
+obligation env sp what k facts value goalOf = forM_ (contractHeld k) $ \held -> do
   goal <- goalOf (Just held)
+  alt <- induction env {eHeld = Just held} value k
   let shownOf x s = case s of
         SNum t -> [(t, x)]
         SStr t -> [(t, x)]
@@ -1653,6 +1711,7 @@ obligation env sp what k facts goalOf = forM_ (contractHeld k) $ \held -> do
             obHeld = held,
             obFacts = filter (/= "true") facts,
             obGoal = goal,
+            obInductive = alt,
             obShown = shown
           }
   modify (\st -> st {sObligations = ob : sObligations st})
