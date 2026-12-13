@@ -283,7 +283,10 @@ instance Arbitrary Builtins where
                 (\x k -> "repeat(" <> x <> ", " <> k <> ")") <$> str <*> num,
                 (\f w p -> f <> "(n, " <> w <> ", " <> p <> ")") <$> elements ["pad_start", "pad_end"] <*> num <*> lit,
                 (\a b -> "replace(n, " <> a <> ", " <> b <> ")") <$> lit <*> lit,
-                (\x a -> "\"#{" <> x <> "}" <> a <> "\"") <$> elements ["n"] <*> elements ["", "/..", "x"]
+                (\x a -> "\"#{" <> x <> "}" <> a <> "\"") <$> elements ["n"] <*> elements ["", "/..", "x"],
+                (\x -> "join(split(n, \",\"), " <> x <> ")") <$> lit,
+                (\x -> "join([n, " <> x <> "], \",\")") <$> lit,
+                pure "join(take(split(n, \"a\"), 0), \"x\")"
               ]
             <*> elements
               [ "!contains(it, \"\\n\")",

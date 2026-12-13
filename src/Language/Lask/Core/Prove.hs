@@ -40,7 +40,7 @@ where
 
 import Control.Monad (forM, forM_)
 import Control.Monad.State.Strict (State, evalState, get, gets, modify, put)
-import Data.List (inits, nub)
+import Data.List (inits, intersperse, nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -418,14 +418,17 @@ data St = St
     sRanges :: Map Term (Term, Term),
     -- | The arrays made of the elements of others, by their size: those
     -- others, every element of which is one of theirs.
-    sParts :: Map Term [Sym]
+    sParts :: Map Term [Sym],
+    -- | The joins met, by the array and the separator: the same join of
+    -- the same array is the same string.
+    sJoins :: Map (Term, Term) Term
   }
 
 -- | What a term the prover leaves unknown divides to.
 data Divided = Quotient | Remainder
 
 initial :: CoreProgram -> St
-initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty [] Map.empty Map.empty Map.empty
+initial core = St core Map.empty [] 0 [] Map.empty Map.empty Map.empty Map.empty [] Map.empty Map.empty Map.empty Map.empty
 
 type M = State St
 
@@ -954,6 +957,40 @@ builtin env b args = do
         _ -> (,) d <$> fresh
     -- Arrays of the elements of another: their size, and what is known
     -- of every element of it.
+    ("join", [xs, sep]) -> do
+      my <- asStr sep
+      case (xs, my) of
+        -- The elements written out, and the separator between them.
+        (SArr _ (Just es), Just y) -> do
+          mes <- mapM asStr es
+          case sequence mes of
+            Just ts -> pure (d, SStr (joined (intersperse y ts)))
+            Nothing -> (,) d <$> fresh
+        (SArr n _, Just y) -> do
+          met <- gets (Map.lookup (n, y) . sJoins)
+          case met of
+            Just v -> pure (d, SStr v)
+            Nothing -> do
+              v <- strVar =<< freshName "_"
+              modify (\st -> st {sJoins = Map.insert (n, y) v (sJoins st)})
+              axiom ("(=> (= " <> n <> " 0) (= " <> v <> " \"\"))")
+              -- A line break of the join is one of an element or of the
+              -- separator: of an element, one that satisfies what every
+              -- element is known to, a witness of its own.
+              k <- elementOf xs
+              forM_ ["\n", "\r"] $ \c -> do
+                some <- boolVar =<< freshName "_"
+                case k of
+                  Just ek -> do
+                    w <- freshOf "element" TyString
+                    fact <- factOf env w ek
+                    case w of
+                      SStr wt -> axiom ("(=> " <> some <> " (and " <> fromMaybe "true" fact <> " " <> lineIn wt c <> "))")
+                      _ -> pure ()
+                  Nothing -> pure ()
+                axiom ("(=> " <> lineIn v c <> " (or " <> some <> " " <> lineIn y c <> "))")
+              pure (d, SStr v)
+        _ -> (,) d <$> fresh
     ("reverse", [xs]) -> (,) d <$> partOf [xs] (\ns m -> "(= " <> m <> " " <> T.concat ns <> ")")
     ("take", [xs, k]) -> withArgs d $ numeric1 k $ \t -> (,) "true" <$> partOf [xs] (\ns m -> sliceSize ns m "0.0" t)
     ("drop", [xs, k]) -> withArgs d $ numeric1 k $ \t -> (,) "true" <$> partOf [xs] (\ns m -> sliceSize ns m t ("(to_real " <> T.concat ns <> ")"))
@@ -1269,6 +1306,17 @@ built rel n given element = do
   axiom (rel <> " " <> m <> " " <> n <> ")")
   modify (\st -> st {sElements = Map.insert m (given, element) (sElements st)})
   pure (SArr m Nothing)
+
+-- | Strings joined, one term.
+joined :: [Term] -> Term
+joined ts = case ts of
+  [] -> "\"\""
+  [t] -> t
+  _ -> "(str.++ " <> T.unwords ts <> ")"
+
+-- | That a string holds a character.
+lineIn :: Term -> Text -> Term
+lineIn t c = "(str.in_re " <> t <> " (re.++ re.all (str.to_re " <> strLit c <> ") re.all))"
 
 -- | What a size and a length are below (spec 4.7): no array or string
 -- held in memory comes near it, and a sum of a few of them stays well
