@@ -139,6 +139,14 @@ spec = describe "proveDecl" $ do
       [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
       other -> expectationFailure (show other)
 
+  it "shows a whole number so large that a quotient of it rounds to 1" $ do
+    -- n / (n + 1) is below 1, and rounds to 1 once n is 2e34 or more.
+    let src = programOf "Number where is_integer(it) && it >= 0" "n / (n + 1)" "it < 1"
+    verdicts <- verdictsOf src
+    case verdicts of
+      [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
+      other -> expectationFailure (show other)
+
   it "shows no values a remainder of a divisor not a literal only seems to reach" $
     -- mod(n, n) is 0, so mod(100, 0) fails for every n.
     showsOnlyBroken "mod(mod(floor(100), mod(n, n)), min(n, floor(1)))" "!(is_integer(it))"

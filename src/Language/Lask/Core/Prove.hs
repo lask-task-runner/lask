@@ -191,9 +191,40 @@ judge st ob = case obGoal ob of
       -- limit (the comment of 'Bounds').
       found model = fmap (filter ((`elem` relevant) . fst)) $ case search [] searchRounds model of
         Just vs -> Just vs
-        Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
+        Nothing
+          | vs : _ <-
+              [ vs
+              | margin <- [scientific 5 (-35), scientific 5 (-34)],
+                let told = rounding margin,
+                not (null told),
+                -- Of numbers short enough to read first: Z3 may
+                -- otherwise give ones of hundreds of digits.
+                readable <- [legible, []],
+                Sat model' <- [solveExactly (script Exact (failing : told <> readable)) (map fst shown)],
+                Just vs <- [shownValues told Exact solveExactly model']
+              ] ->
+              Just vs
+        _ -> case solveExactly (script Exact [failing]) (map fst shown) of
           Sat model' -> shownValues [] Exact solveExactly model'
           _ -> Nothing
+      -- That a quotient of a divisor not a literal is the exact one
+      -- rounded to 34 significant digits, or 0, as it is of a literal
+      -- one, times the divisor: |v * y - x| <= 5e-34 * |x|; and first
+      -- that it is within a tenth of that, as it is of a quotient whose
+      -- leading digit is 9, which is where one rounds to the next
+      -- power of ten. Either only guides where values are looked for,
+      -- and those found are checked as any are. Products of
+      -- unknowns slow Z3 in every proof, so it is told only where
+      -- values are looked for, and of the range itself, whose largest
+      -- magnitude Z3 then need not choose: of `a / b < 1`, it leads to
+      -- a dividend and a divisor so large that the quotient rounds to
+      -- 1.
+      legible = ["(< " <> magnitudeOf t <> " " <> realLit 1e36 <> ")" | (t, _) <- shown, Just d <- [Map.lookup t (sDecls st)], "() Real)" `T.isSuffixOf` d]
+      rounding margin =
+        [ "(or (= " <> v <> " 0.0) (<= " <> magnitudeOf ("(- (* " <> v <> " " <> y <> ") " <> x <> ")") <> " (* " <> realLit margin <> " " <> magnitudeOf x <> ")))"
+        | (x, y, v, Quotient) <- quotients,
+          Nothing <- [rationalValue y]
+        ]
       failing = "(not " <> goal <> ")"
       -- A refutation names the predicates that cannot hold where the
       -- crossing is reached, of a contract of more than one, and gives
