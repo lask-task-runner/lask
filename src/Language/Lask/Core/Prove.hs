@@ -40,11 +40,11 @@ where
 
 import Control.Monad (forM, forM_)
 import Control.Monad.State.Strict (State, evalState, get, gets, modify, put)
-import Data.List (inits, intersperse, nub)
+import Data.List (inits, intersperse, nub, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Ratio (numerator)
 import Text.Read (readMaybe)
 import Data.Scientific (scientific)
@@ -81,17 +81,25 @@ data Verdict
 -- the program.
 proveRefinements :: CoreProgram -> ([Diagnostic], [Advisory])
 proveRefinements core =
-  let results = concat [proveDecl core cd | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
-   in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results, obHeld ob == Proved]
-          <> [mkDiagnostic ETypeRefinementUnproven StageStatic (obSpan ob) (unprovenMessage ob v) | (ob, v) <- results, obHeld ob == Proved, v /= Proven, v /= Refuted],
-        [Advisory WRefinementRefuted (obSpan ob) (refutedMessage ob) | (ob, Refuted) <- results, obHeld ob == Assumed]
+  let results = concat [judgeDecl core cd | cd <- Map.elems (cpDecls core), not (isTemplate cd)]
+   in ( [mkDiagnostic ETypeRefinement StageStatic (obSpan ob) (refutedMessage ob r) | (ob, (Refuted, r)) <- results, obHeld ob == Proved]
+          <> [mkDiagnostic ETypeRefinementUnproven StageStatic (obSpan ob) (unprovenMessage ob v) | (ob, (v, _)) <- results, obHeld ob == Proved, v /= Proven, v /= Refuted],
+        [Advisory WRefinementRefuted (obSpan ob) (refutedMessage ob r) | (ob, (Refuted, r)) <- results, obHeld ob == Assumed]
       )
 
 -- | The crossings of one declaration, each with its verdict.
 proveDecl :: CoreProgram -> CoreDecl -> [(Obligation, Verdict)]
-proveDecl core cd =
+proveDecl core cd = [(ob, v) | (ob, (v, _)) <- judgeDecl core cd]
+
+-- | What a refutation says beyond its verdict: the predicates it
+-- breaks, and values of the locals it breaks them at, if any.
+type Refutation = ([Text], Maybe [(Text, Text)])
+
+-- | 'proveDecl', with the refutation of each crossing refuted.
+judgeDecl :: CoreProgram -> CoreDecl -> [(Obligation, (Verdict, Refutation))]
+judgeDecl core cd =
   let (obs, st) = evalState ((,) <$> (topDecl >> gets sObligations) <*> gets id) (initial core)
-   in [(ob, decide st ob) | ob <- reverse obs]
+   in [(ob, judge st ob) | ob <- reverse obs]
   where
     topDecl = case coreF (cdCore cd) of
       CLam lam -> lambda emptyEnv (cdParams cd) [] lam
@@ -99,9 +107,23 @@ proveDecl core cd =
 
 -- Messages ----------------------------------------------------------------
 
-refutedMessage :: Obligation -> Text
-refutedMessage ob =
-  obWhat ob <> " can never satisfy " <> obPredicates ob <> ": the check at run time fails on every way it is reached"
+-- | A verdict with nothing refuted.
+plain :: Verdict -> (Verdict, Refutation)
+plain v = (v, ([], Nothing))
+
+refutedMessage :: Obligation -> Refutation -> Text
+refutedMessage ob (broken, values) =
+  obWhat ob
+    <> " can never satisfy "
+    <> (if null broken then obPredicates ob else quoted broken)
+    <> ": the check at run time fails on every way it is reached"
+    <> case values of
+      Just shown@(_ : _) -> ", as when " <> T.intercalate " and " [n <> " is " <> v | (n, v) <- shown]
+      _ -> ""
+
+-- | Predicates as a message names them.
+quoted :: [Text] -> Text
+quoted ps = T.intercalate " and " ["'" <> p <> "'" | p <- ps]
 
 unprovenMessage :: Obligation -> Verdict -> Text
 unprovenMessage ob verdict =
@@ -131,43 +153,57 @@ data Obligation = Obligation
     -- initial value satisfies the contract, and that the function keeps
     -- it ('induction').
     obInductive :: Maybe Term,
+    -- | The goal of each predicate alone, as written, when there are
+    -- more than one.
+    obParts :: [(Text, Term)],
     -- | The locals in scope, as terms and as they are shown.
     obShown :: [(Term, Text)]
   }
 
-decide :: St -> Obligation -> Verdict
-decide st ob = case obGoal ob of
-  Nothing -> Unproven Nothing
+-- | The verdict of a crossing, and, when it is refuted, what is broken
+-- and where.
+judge :: St -> Obligation -> (Verdict, Refutation)
+judge st ob = case obGoal ob of
+  Nothing -> plain (Unproven Nothing)
   Just goal ->
     case solve (script Loose [failing]) (map fst shown) of
-      Unsat -> Proven
+      Unsat -> plain Proven
       Unknown why
-        | weaker [failing] -> Proven
-        | provenExactly -> Proven
-        | conjunctsProven -> Proven
-        | inductive -> Proven
-        | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> OutOfLimit
-        | otherwise -> Unproven Nothing
+        | weaker [failing] -> plain Proven
+        | provenExactly -> plain Proven
+        | conjunctsProven -> plain Proven
+        | inductive -> plain Proven
+        | any (`T.isInfixOf` T.toLower why) ["resource", "canceled", "timeout"] -> plain OutOfLimit
+        | otherwise -> plain (Unproven Nothing)
       -- The facts hold together, so the crossing is reached: one that
       -- breaks the goal wherever it is reached is refuted.
       Sat model ->
         case solve (script Loose [goal]) [] of
-          Unsat -> Refuted
-          _ | weaker [goal] -> Refuted
-          _ | provenExactly -> Proven
-          _ | inductive -> Proven
-          _ ->
-            -- Values found loosely may break the goal only in a range
-            -- of numbers other than the true one, as a product that is
-            -- zero there: then they are looked for exactly, within a
-            -- smaller limit (the comment of 'Bounds').
-            Unproven . fmap (filter ((`elem` relevant) . fst)) $ case shownValues Loose solve model of
-              Just vs -> Just vs
-              Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
-                Sat model' -> shownValues Exact solveExactly model'
-                _ -> Nothing
+          Unsat -> refuted model
+          _ | weaker [goal] -> refuted model
+          _ | provenExactly -> plain Proven
+          _ | inductive -> plain Proven
+          _ -> plain (Unproven (found model))
     where
+      -- Values found loosely may break the goal only in a range of
+      -- numbers other than the true one, as a product that is zero
+      -- there: then they are looked for exactly, within a smaller
+      -- limit (the comment of 'Bounds').
+      found model = fmap (filter ((`elem` relevant) . fst)) $ case search [] searchRounds model of
+        Just vs -> Just vs
+        Nothing -> case solveExactly (script Exact [failing]) (map fst shown) of
+          Sat model' -> shownValues [] Exact solveExactly model'
+          _ -> Nothing
       failing = "(not " <> goal <> ")"
+      -- A refutation names the predicates that cannot hold where the
+      -- crossing is reached, of a contract of more than one, and gives
+      -- values at which it is reached, as any would do.
+      refuted model =
+        ( Refuted,
+          ( [p | (p, g) <- obParts ob, solve (script Loose [g]) [] == Unsat || weaker [g]],
+            found model
+          )
+        )
       -- A goal that is a conjunction holds when each of its conjuncts
       -- does: Z3 often decides each of a few string predicates alone
       -- where it gives up on all of them at once.
@@ -213,18 +249,52 @@ decide st ob = case obGoal ob of
         let tied = Set.unions (symbols goal : map symbols related)
          in [n | (t, n) <- shown, not (Set.disjoint (symbols t) tied)]
       related' extra = T.unlines (boundsOf Loose <> Map.elems (sDecls st) <> ["(assert " <> a <> ")" | a <- related <> extra])
+      -- Values that break the goal, looked for again where those found
+      -- do not: Z3 knows only some of what a quotient is, so the
+      -- operands it finds may be ones division is exact at, as 1 and 2
+      -- of `a / b * b >= 1`. What division gives at them is then told,
+      -- which rules them out, and values asked for once more, a few
+      -- times at most. What is told is so, so values found with it
+      -- are checked as any are.
+      search learned k m = case shownValues learned Loose solve m of
+        Just vs -> Just vs
+        Nothing
+          | k > 0,
+            not (null quotients),
+            Sat at <- solveExactly (script Loose (failing : learned <> pinnedAt m)) operands,
+            Just ds <- traverse (dividedAt at) quotients,
+            let new = filter (`notElem` learned) (concatMap snd ds),
+            not (null new),
+            Sat m' <- solveExactly (script Loose (failing : learned <> new)) (map fst shown) ->
+              search (learned <> new) (k - 1 :: Int) m'
+        _ -> Nothing
+      pinnedAt m = ["(= " <> t <> " " <> v <> ")" | (t, _) <- shown, Just v <- [lookup t m]]
       -- The values of a model, made brief, when they break the goal
-      -- exactly.
-      shownValues bounds ask model =
+      -- exactly, with what is learned of the quotients at values found
+      -- before.
+      shownValues learned bounds ask model =
         let numeric = [t | (t, _) <- shown, Just v <- [lookup t model], Just _ <- [rationalValue v]]
-            first = settle bounds ask model numeric
+            first = settle learned bounds ask model numeric
             -- Pinning one local can leave another only long values:
-            -- when it does, the other order, and none, are tried,
-            -- and the briefest kept.
-            model' =
-              if any long (map snd first)
-                then snd (minimum [(sum (map (shownLength . snd) m), m) | m <- [first, settle bounds ask model (reverse numeric), model]])
-                else first
+            -- when it does, the other order, and none, are tried too.
+            -- Each is checked, the briefest first, and the first that
+            -- breaks the goal is shown: a long number is shown cut, and
+            -- the cut one may not break it.
+            others = if any long (map snd first) then [settle learned bounds ask model (reverse numeric), model] else []
+            -- Values that break the goal only as a sum or a product
+            -- below the least magnitude is 0 are long near any other
+            -- number, as `-1` and `-1 - 4e-324`, and short near the
+            -- least magnitude, as `5e-324` and `7.5e-324`; they are
+            -- looked for there too, of the range itself only.
+            small = ["(<= " <> magnitudeOf t <> " (* 1000.0 " <> minNum <> "))" | t <- numeric]
+            near = case bounds of
+              Exact | not (null others), Sat m <- ask (script bounds (failing : learned <> small)) (map fst shown) -> [settle (learned <> small) bounds ask m numeric]
+              _ -> []
+            candidates = sortOn (sum . map (shownLength . snd)) (first : others <> near)
+         in listToMaybe (mapMaybe (breaksAt learned) candidates)
+      -- The values of a model, shown, when they break the goal exactly.
+      breaksAt learned model' =
+        let told b extra = script b (learned <> extra)
             -- Each value as it is shown, and as it is checked: a number
             -- that does not end is shown cut, and then the cut one is
             -- what is checked.
@@ -247,31 +317,32 @@ decide st ob = case obGoal ob of
             -- narrows what is asked, so a way found is one; the goal is
             -- asked of what a quotient is at those operands, which is
             -- so whatever else holds.
-            divided = case solveExactly (script Exact pinned) operands of
+            divided = case solveExactly (told Exact pinned) operands of
               Sat m -> traverse (dividedAt m) quotients
               _ -> Nothing
-            reached = maybe False (\ds -> isSat solveExactly (script Exact (pinned <> concatMap fst ds))) divided
+            reached = maybe False (\ds -> isSat solveExactly (told Exact (pinned <> concatMap fst ds))) divided
             breaks = case divided of
-              Just ds | reached -> case solveExactly (script Exact (goal : pinned <> concatMap snd ds)) [] of
+              Just ds | reached -> case solveExactly (told Exact (goal : pinned <> concatMap snd ds)) [] of
                 Unsat -> True
                 _ -> False
               _ -> False
          in if breaks then Just [(n, brief r) | (_, n, _, r) <- given] else Nothing
+      magnitudeOf t = "(ite (< " <> t <> " 0.0) (- " <> t <> ") " <> t <> ")"
       brief v = if "\"" `T.isPrefixOf` v then v else briefNumber v
       shownLength v = maybe 0 T.length (renderValue v)
       long v = shownLength v > 40
       -- Each number that is long to read is pinned, one local after the
       -- other, to the first shorter one under which the goal still
       -- fails, if any; then the values the pins leave.
-      settle bounds ask fallback order =
-        let pins = foldl (pin bounds ask) [] order
-         in case ask (script bounds (failing : pins)) (map fst shown) of
+      settle learned bounds ask fallback order =
+        let pins = foldl (pin learned bounds ask) [] order
+         in case ask (script bounds (failing : learned <> pins)) (map fst shown) of
               Sat m -> m
               _ -> fallback
-      pin bounds ask pins t = case ask (script bounds (failing : pins)) [t] of
+      pin learned bounds ask pins t = case ask (script bounds (failing : learned <> pins)) [t] of
         Sat [(_, v)]
           | Just r <- rationalValue v,
-            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat ask (script bounds (failing : pins <> [p]))] ->
+            p : _ <- [p | c <- simpler r, let p = "(= " <> t <> " " <> realLit c <> ")", isSat ask (script bounds (failing : learned <> pins <> [p]))] ->
               pins <> [p]
         _ -> pins
       isSat ask sc = case ask sc [] of
@@ -316,6 +387,11 @@ decide st ob = case obGoal ob of
 -- others, since its steps can be far slower (the comment of 'Bounds').
 exactLimit :: Int
 exactLimit = resourceLimit `div` 10
+
+-- | How many times values that break a goal are looked for again, when
+-- those found break it only by what Z3 leaves unknown of a quotient.
+searchRounds :: Int
+searchRounds = 8
 
 -- | The assertions that share a symbol with those given, or with one
 -- that does, and so on.
@@ -392,11 +468,13 @@ data Env = Env
     -- | What holds wherever the expression is evaluated.
     ePath :: [Term],
     -- | The locals as they are shown, innermost first.
-    eShown :: [(Text, Sym)]
+    eShown :: [(Text, Sym)],
+    -- | The one predicate, as written, a goal is made of, when not all.
+    eOnly :: Maybe Text
   }
 
 emptyEnv :: Env
-emptyEnv = Env Map.empty Nothing [] []
+emptyEnv = Env Map.empty Nothing [] [] Nothing
 
 data St = St
   { sCore :: CoreProgram,
@@ -741,7 +819,7 @@ tr env c = case coreF c of
     -- Each part of an array or a record literal is its own crossing,
     -- named as the check at run time names it.
     forM_ (crossingParts v s k) $ \(path, x, pk) ->
-      obligation env (coreSpan v) (what <> pathText path) pk (d : ePath env) x (\h -> contractGoal env {eHeld = h} x pk)
+      obligation env (coreSpan v) (what <> pathText path) pk (d : ePath env) x (\f -> contractGoal (f env) x pk)
     know s k
     pure (conj [d, fromMaybe "true" goal], s)
   CHolds v k -> do
@@ -1290,7 +1368,7 @@ call env callSpan p n pos kws = do
                   KArray e <- pcContract pc ->
                     forM_ (zip [0 :: Int ..] extra) $ \(i, (a, x)) ->
                       forM_ (crossingParts a x e) $ \(path, y, pk) ->
-                        obligation env (coreSpan a) (what pc <> pathText (("[" <> T.pack (show i) <> "]") : path)) pk (d : ePath env) y (\h -> contractGoal penv {eHeld = h} y pk)
+                        obligation env (coreSpan a) (what pc <> pathText (("[" <> T.pack (show i) <> "]") : path)) pk (d : ePath env) y (\f -> contractGoal (f penv) y pk)
                 | otherwise -> do
                     let written = case argOf lam pc of
                           Just a -> Just a
@@ -1298,7 +1376,7 @@ call env callSpan p n pos kws = do
                         sp = maybe callSpan coreSpan (argOf lam pc)
                         parts = maybe (partsOf [] s (pcContract pc)) (\a -> crossingParts a s (pcContract pc)) written
                     forM_ parts $ \(path, y, pk) ->
-                      obligation env sp (what pc <> pathText path) pk (d : ePath env) y (\h -> contractGoal penv {eHeld = h} y pk)
+                      obligation env sp (what pc <> pathText path) pk (d : ePath env) y (\f -> contractGoal (f penv) y pk)
               Nothing -> pure ()
           r <- case cdType cd of
             TyFun _ rt -> freshOf ("result of " <> n) rt
@@ -1648,8 +1726,9 @@ contractGoal env s k = do
 -- | 'contractGoal' of a value that is not one of alternatives.
 contractGoal1 :: Env -> Sym -> Contract -> M (Maybe Term)
 contractGoal1 env s k = case k of
-  KWhere held _ _ inner _
+  KWhere held p _ inner _
     | Just h <- eHeld env, h /= held -> maybe (pure (Just "true")) (contractGoal env s) inner
+    | Just only <- eOnly env, only /= p -> maybe (pure (Just "true")) (contractGoal env s) inner
   KWhere _ _ predicate inner _ -> do
     (d, v) <- tr env {eLocals = Map.insert "it" s (eLocals env)} predicate
     b <- asBool v
@@ -1700,9 +1779,16 @@ unrecorded act = do
 
 -- | Record a crossing: one of the predicates of each way they are
 -- held, each with its goal.
-obligation :: Env -> Span -> Text -> Contract -> [Term] -> Sym -> (Maybe Refinement -> M (Maybe Term)) -> M ()
+obligation :: Env -> Span -> Text -> Contract -> [Term] -> Sym -> ((Env -> Env) -> M (Maybe Term)) -> M ()
 obligation env sp what k facts value goalOf = forM_ (contractHeld k) $ \held -> do
-  goal <- goalOf (Just held)
+  goal <- goalOf (\e -> e {eHeld = Just held})
+  let predicates = nub (predicatesHeld held k)
+  -- The goal of each predicate alone, when there are more, so that a
+  -- refutation names only those it breaks.
+  parts <-
+    if length predicates > 1
+      then fmap catMaybes . forM predicates $ \p -> fmap ((,) p) <$> unrecorded (goalOf (\e -> e {eHeld = Just held, eOnly = Just p}))
+      else pure []
   alt <- induction env {eHeld = Just held} value k
   let shownOf x s = case s of
         SNum t -> [(t, x)]
@@ -1715,7 +1801,8 @@ obligation env sp what k facts value goalOf = forM_ (contractHeld k) $ \held -> 
         Obligation
           { obSpan = sp,
             obWhat = what,
-            obPredicates = T.intercalate " and " ["'" <> p <> "'" | p <- nub (predicatesHeld held k)],
+            obPredicates = quoted predicates,
+            obParts = parts,
             obHeld = held,
             obFacts = filter (/= "true") facts,
             obGoal = goal,
