@@ -69,7 +69,7 @@ reachableCores core = map cdCore (reachableFrom core roots) <> envs
   where
     envs = commandEnvs core
     roots =
-      [k | k@(p, _) <- Map.keys (cpDecls core), p == cpEntry core]
+      cpRoots core
         <> [(p, n) | c <- envs, CVar (TopRef p n) <- map coreF (c : descendants c)]
 
 -- | The environments reachable from one declaration: its own
@@ -211,7 +211,7 @@ collectHeadUses core scope = dedupe $ case scope of
       [] -> minimum group
     commands = Map.findWithDefault Map.empty (cpEntry core) (cpCommands core)
     roots =
-      [k | k@(p, _) <- Map.keys (cpDecls core), p == cpEntry core]
+      cpRoots core
         <> [(p, n) | c <- Map.elems commands, CVar (TopRef p n) <- map coreF (c : descendants c)]
     declUses cd = usesIn (Requirer (cdModule cd) (cdName cd) Nothing) (cdCore cd)
 
@@ -286,7 +286,7 @@ collectCommandSites core scope = concatMap declSites decls
   where
     decls = case scope of
       Just key -> reachableDecls core key
-      Nothing -> reachableFrom core [k | k@(p, _) <- Map.keys (cpDecls core), p == cpEntry core]
+      Nothing -> reachableFrom core (cpRoots core)
 
     declSites cd = case coreF (cdCore cd) of
       CLam lam -> walkLam cd (cdParams cd) Map.empty lam

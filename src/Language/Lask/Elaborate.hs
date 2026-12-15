@@ -50,7 +50,7 @@ import Language.Lask.Elaborate.Decl
 import Language.Lask.ErrorCode
 import Language.Lask.Lexer.Token (Op (..), Spanned (..))
 import Language.Lask.Module.Loader (LoadedModule (..), Program (..))
-import Language.Lask.Module.Resolve (GlobalScope (..))
+import Language.Lask.Module.Resolve (GlobalScope (..), entryPublicValues)
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Syntax.AST
 import Language.Lask.Types
@@ -115,6 +115,7 @@ elaborateRecoveringFrom resumed prog scopes nameErrors =
           { cpEntry = progEntry prog,
             cpBaseDir = progBaseDir prog,
             cpDecls = stDecls st,
+            cpRoots = rootsOf (stDecls st),
             cpInternal = internal,
             cpCommands = Map.map (Map.map ceEnv) (stCommands st),
             cpCommandUses = stCommandUses st,
@@ -149,7 +150,11 @@ elaborateRecoveringFrom resumed prog scopes nameErrors =
       maybe Set.empty (moduleInternal . lmModule) $
         Map.lookup (progEntry prog) (progModules prog)
     emptyCore =
-      CoreProgram (progEntry prog) (progBaseDir prog) Map.empty internal Map.empty [] [] [] Map.empty Map.empty [] Map.empty
+      CoreProgram (progEntry prog) (progBaseDir prog) Map.empty [] internal Map.empty [] [] [] Map.empty Map.empty [] Map.empty
+    rootsOf decls =
+      nub $
+        [k | k@(p, _) <- Map.keys decls, p == progEntry prog]
+          <> [k | (_, k) <- entryPublicValues prog scopes, Map.member k decls]
 
 -- | The state no unit has been elaborated in, given the units that
 -- hold an error of name resolution.

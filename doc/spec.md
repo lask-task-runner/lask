@@ -3079,7 +3079,7 @@ A `container` environment names its image by its head, as a registry reference o
 Statically known images:
 
 - An image is named only by a head (6.7), and its image options are literals. The images a program can use are therefore found by reading its source files, without evaluating them, and every one of them can be materialized and pinned ahead of execution.
-- The images a program requires are those named by the heads reachable from its entry module (11.4): from its declarations, keyword parameter defaults included, and from the environments of its command words, through every declaration they reference, in any module. A head in a module of the graph that nothing reachable references is not required.
+- The images a program requires are those named by the heads reachable from its entry module (11.4): from its declarations, keyword parameter defaults included, from the declarations it re-exports, by name or through a namespace, which the command line calls as it calls the module's own (11.2), and from the environments of its command words, through every declaration they reference, in any module. A head in a module of the graph that nothing reachable references is not required.
 - Reachability over-approximates, as 11.4 does. A function's default image counts whenever the function is reachable, even where every caller passes another.
 - A program also requires the egress proxy image (10.12) when a reachable runnable is given `egress`, other than as a literal `null`.
 
@@ -3804,7 +3804,7 @@ lask envs list [--module <path>] [<function>]
 
 Enumeration rules:
 
-- If no function is specified, the environments reachable from the module are enumerated (static scan of environment heads, 6.7): those in its declarations, keyword parameter defaults included, and in the environment of every command word the module has, declared or imported, through every declaration they reference in any module (Chapter 5). A declaration of an imported module that nothing reachable references is not scanned.
+- If no function is specified, the environments reachable from the module are enumerated (static scan of environment heads, 6.7): those in its declarations, keyword parameter defaults included, in the declarations it re-exports, by name or through a namespace (Chapter 5), and in the environment of every command word the module has, declared or imported, through every declaration they reference in any module (Chapter 5). A declaration of an imported module that nothing reachable references is not scanned; one the module re-exports is reachable, since the command line calls it (11.2).
 - If `<function>` is specified, the enumeration is limited to the environments used on the call graph reachable from that function. It names a function the command line can call, as `run` takes it, by the function-name mapping and the function path of 11.2.
 - Reachability is an over-approximation. A superset of the environments that may be used must be reported; under-reporting is not permitted. Functions passed around as function values are included conservatively.
 - What is enumerated is the heads: every image is named by one (6.7), so every environment is enumerated concretely. Run options change no image, and add no entry.
