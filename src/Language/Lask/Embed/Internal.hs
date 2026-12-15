@@ -1064,6 +1064,7 @@ assemble exports = case nameErrors <> dupErrors <> docErrors <> kwErrors <> comm
         { cpEntry = programModule,
           cpBaseDir = ".",
           cpDecls = Map.fromList [(declKey d, declCore d) | d <- decls],
+          cpRoots = map declKey decls,
           -- Whatever is not exported is internal, whether it was named
           -- with 'internal' or only reached through a call.
           cpInternal = Set.fromList (map (snd . declKey) decls) `Set.difference` Set.fromList exported,

@@ -397,7 +397,7 @@ collectUseSites cons core scope = walkRoots cons core roots
   where
     roots = case scope of
       Just key -> [key]
-      Nothing -> [k | k@(p, _) <- Map.keys (cpDecls core), p == cpEntry core]
+      Nothing -> cpRoots core
 
 -- | The uses found walking each declaration on its own.
 walkRoots :: Constraints -> CoreProgram -> [Key] -> [UseSite]

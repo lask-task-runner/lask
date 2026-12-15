@@ -120,6 +120,12 @@ data CoreProgram = CoreProgram
   { cpEntry :: FilePath,
     cpBaseDir :: FilePath,
     cpDecls :: Map Key CoreDecl,
+    -- | The declarations everything the program can evaluate starts
+    -- from (spec 10.3, 11.4): every declaration of the entry module,
+    -- and every public value it re-exports, by name or through a
+    -- namespace, since the CLI calls those as it calls its own
+    -- (11.2).
+    cpRoots :: [Key],
     -- | Names of the entry module marked @internal@ (spec 5): not
     -- reachable from the CLI or from help listings.
     cpInternal :: Set Text,
