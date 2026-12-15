@@ -18,7 +18,10 @@ module Language.Lask.Module.Loader
     loadProgram,
     loadProgramWith,
     loadProgramEnv,
+    loadProgramEnvIn,
     defaultLoaderEnv,
+    defaultLoaderEnvIn,
+    projectDirOf,
     fileReader,
     collapseDots,
   )
@@ -130,8 +133,12 @@ fileReader path = do
 -- | The entry path determines the project's base directory, and with
 -- it the per-project dependency cache.
 defaultLoaderEnv :: ModuleReader -> FilePath -> IO LoaderEnv
-defaultLoaderEnv reader entryPath = do
-  let baseDir = takeDirectory entryPath
+defaultLoaderEnv reader entryPath = defaultLoaderEnvIn reader (takeDirectory entryPath)
+
+-- | 'defaultLoaderEnv' for a project whose base directory is given
+-- rather than read from the entry module's path.
+defaultLoaderEnvIn :: ModuleReader -> FilePath -> IO LoaderEnv
+defaultLoaderEnvIn reader baseDir = do
   cacheDir <- cacheDirFor baseDir
   -- The content hash that pins each dependency comes from the lock
   -- file (spec chapter 5); the project file records intent only.
@@ -158,6 +165,23 @@ defaultLoaderEnv reader entryPath = do
         leHolds = holds
       }
 
+-- | The project a module belongs to, for a module checked on its own
+-- (spec 11.13): the nearest directory at or above the module's that
+-- holds a @main.lask@ or a project file, or the module's own when none
+-- does.
+projectDirOf :: FilePath -> IO FilePath
+projectDirOf path = go (takeDirectory (collapseDots (normalise path)))
+  where
+    go dir = do
+      found <- or <$> mapM (doesFileExist . (dir </>)) ["main.lask", defaultDepsFileName]
+      let up = takeDirectory dir
+      if found
+        then pure dir
+        else
+          if up == dir
+            then pure (takeDirectory (collapseDots (normalise path)))
+            else go up
+
 loadProgram :: FilePath -> IO (Either [Diagnostic] Program)
 loadProgram = loadProgramWith fileReader
 
@@ -167,9 +191,15 @@ loadProgramWith reader entryPath = do
   loadProgramEnv env entryPath
 
 loadProgramEnv :: LoaderEnv -> FilePath -> IO (Either [Diagnostic] Program)
-loadProgramEnv env entryPath = do
+loadProgramEnv env entryPath = loadProgramEnvIn env (takeDirectory (collapseDots (normalise entryPath))) entryPath
+
+-- | 'loadProgramEnv' with the base directory given: the project file,
+-- the lock and the cache are those of that directory, while the entry
+-- module's own imports are relative to its own (spec 11.13).
+loadProgramEnvIn :: LoaderEnv -> FilePath -> FilePath -> IO (Either [Diagnostic] Program)
+loadProgramEnvIn env baseDirIn entryPath = do
   let entry = collapseDots (normalise entryPath)
-      baseDir = takeDirectory entry
+      baseDir = collapseDots (normalise baseDirIn)
   lockE <- leLoadLock env baseDir
   rootDepsE <- leLoadDeps env baseDir
   case (rootDepsE, lockE) of
@@ -180,7 +210,7 @@ loadProgramEnv env entryPath = do
       Nothing -> do
         started <- newIORef Map.empty
         result <-
-          go started (ModCtx baseDir rootDeps "" Nothing) NoSpan [] Map.empty [] entry
+          go started (ModCtx (takeDirectory entry) rootDeps "" Nothing) NoSpan [] Map.empty [] entry
             -- What was started for a module the load did not reach,
             -- once an error ended it, is not waited for.
             `finally` (readIORef started >>= mapM_ cancel)
