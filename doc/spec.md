@@ -4322,7 +4322,8 @@ Name resolution rules:
 Argument boundary rules:
 
 - Options of `lask` itself must be placed before `<command>`, following the boundary rule of 11.2.
-- All tokens after `<command>` are passed to the program verbatim, with no interception. Unlike 11.2 there is no exception for `--help`: `lask cmd go --help` must reach the program (11.6).
+- All tokens after `<command>` are passed to the program verbatim, with no interception. Unlike 11.2 there is no exception for `--help`: `lask cmd go --help` must reach the program (11.6). A `--` is passed on as well: `lask cmd kubectl exec pod -- sh` gives kubectl its `--`.
+- A `--` before `<command>` ends the options of `lask`, and the token after it is `<command>`: `lask cmd -- kubectl get pods`.
 - Arguments are not decoded. `--arg-decode` (11.2) does not apply, and an argument is the string the invoking shell produced.
 
 Execution rules:

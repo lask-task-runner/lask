@@ -58,6 +58,18 @@ spec = beforeAll findLask $ do
         resExit r `shouldBe` 0
         resOut r `shouldBe` "--list"
 
+    it "passes -- after the command name to the program" $ \lask ->
+      withProject proj $ \dir -> do
+        r <- runLask lask dir ["cmd", "printf", "[%s]", "a", "--", "-c", "--"] ""
+        resExit r `shouldBe` 0
+        resOut r `shouldBe` "[a][--][-c][--]"
+
+    it "reads the word after a -- before the command name as the command" $ \lask ->
+      withProject proj $ \dir -> do
+        r <- runLask lask dir ["cmd", "--", "printf", "[%s]", "--"] ""
+        resExit r `shouldBe` 0
+        resOut r `shouldBe` "[--]"
+
     it "reports an unknown command as a usage error (exit 4)" $ \lask ->
       withProject proj $ \dir -> do
         r <- runLask lask dir ["cmd", "nope"] ""
