@@ -23,6 +23,7 @@ where
 
 import Command.Lask.ArgCodec
 import Command.Lask.Complete (Shell, parseShell)
+import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Options.Applicative
@@ -202,14 +203,23 @@ pCommon =
 -- interception at all (spec 11.8) — not even @--help@, which a program
 -- may define itself. @noIntersperse@ gives exactly that boundary, as it
 -- does for @run@ / @eval@.
+--
+-- A @--@ is the program's too: the marker 'protectArgSeparator' put in
+-- its place is turned back into it. A @--@ before the command name only
+-- ends lask's options, so the name is the word after it.
 pCmdOpts :: Parser CmdOpts
 pCmdOpts =
-  CmdOpts
+  build
     <$> pCommon
     <*> pObs
     <*> switch (long "help" <> short 'h' <> help "Show this help text and list the module's commands")
     <*> optional (T.pack <$> argument str (metavar "COMMAND"))
     <*> many (T.pack <$> argument str (metavar "ARGS..."))
+  where
+    build common obs showHelp name args = case name of
+      Just n | n == argSeparator -> CmdOpts common obs showHelp (unmark <$> listToMaybe args) (map unmark (drop 1 args))
+      _ -> CmdOpts common obs showHelp name (map unmark args)
+    unmark a = if a == argSeparator then "--" else a
 
 pObs :: Parser ObsOpts
 pObs =
