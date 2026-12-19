@@ -762,11 +762,11 @@ spec = do
         writeFile (dir </> "outer.lask") "export command { \"jq\" } from \"./tools.lask\"\n"
         let src = "import command { \"jq\" } from \"./outer.lask\"\nx() = ${ jq . }\n"
             target = [(Just (dir </> "tools.lask"), Range (Position 0 10) (Position 0 14))]
-            at l c = do
+            definedAt l c = do
               locs <- definitionsAt (dir </> "main.lask") src (Position l c)
               pure [(uriToFilePath (loc ^. L.uri), loc ^. L.range) | loc <- locs]
-        at 1 10 `shouldReturn` target
-        at 0 18 `shouldReturn` target
+        definedAt 1 10 `shouldReturn` target
+        definedAt 0 18 `shouldReturn` target
     it "goes to the local binding a name stands for, not to a declaration it shadows" $
       withProject $ \dir ->
         at dir 4 30 `shouldReturn` [(Just (dir </> "main.lask"), Position 4 2)]
@@ -784,11 +784,11 @@ spec = do
                 "  n + 1",
                 "}"
               ]
-          at l c = map (^. L.range . L.start) <$> definitionsAt "test.lask" src (Position l c)
-      at 4 22 `shouldReturn` [Position 4 7]
-      at 8 2 `shouldReturn` [Position 7 2]
+          definedAt l c = map (^. L.range . L.start) <$> definitionsAt "test.lask" src (Position l c)
+      definedAt 4 22 `shouldReturn` [Position 4 7]
+      definedAt 8 2 `shouldReturn` [Position 7 2]
       -- An instance method is the class's method.
-      at 4 2 `shouldReturn` [Position 1 2]
+      definedAt 4 2 `shouldReturn` [Position 1 2]
     it "answers nothing, without failing, in a document that does not load" $ do
       locs <- definitionsAt "test.lask" "f( = " (Position 0 0)
       locs `shouldBe` []

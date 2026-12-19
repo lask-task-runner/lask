@@ -246,6 +246,29 @@ spec = beforeAll findLask $ do
             r <- runLaskEnv lask dir extra ["eval", "hi"] ""
             resExit r `shouldBe` 0
 
+    -- A function the entry module re-exports is one the command line
+    -- calls (spec 11.2), so the images it reaches are required as
+    -- those of its own declarations are, with nothing of the entry
+    -- module referring to it (spec 10.3).
+    it "materializes the images of the functions the entry module re-exports" $ \lask ->
+      withFakeDocker $ \state extra ->
+        withProject
+          [ ("main.lask", "export * as lab from \"./lab.lask\"\nexport { hi } from \"./one.lask\"\n"),
+            ("lab.lask", "up(): String = $[#alpine:3.22.2] cat x\n"),
+            ("one.lask", "hi(): String = $[#busybox:1.37] cat x\nunused(): Environment = #node:24\n")
+          ]
+          $ \dir -> do
+            writeFile (state </> "registry" </> "busybox_1.37") "sha256:bbb"
+            b <- runLaskEnv lask dir extra ["sync"] ""
+            resExit b `shouldBe` 0
+            lockText dir >>= (`shouldContain` "alpine:3.22.2")
+            lockText dir >>= (`shouldContain` "busybox:1.37")
+            lockText dir >>= (`shouldNotContain` "node:24")
+            l <- runLaskEnv lask dir extra ["envs", "list"] ""
+            resOut l `shouldContain` "#alpine:3.22.2"
+            r <- runLaskEnv lask dir extra ["eval", "lab", "up"] ""
+            resExit r `shouldBe` 0
+
     -- One reference used for two platforms is one lock entry, pulled
     -- for each by the pinned digest (spec 10.3).
     it "pulls a reference for each platform it is used with" $ \lask ->

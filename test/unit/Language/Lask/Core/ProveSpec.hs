@@ -50,6 +50,28 @@ spec = describe "proveDecl" $ do
         [Refuted] -> Holds `notElem` outcomes
         _ -> True
 
+  it "proves of a reduce only what holds of every array reduced" $
+    withMaxSuccess 200 . property $ \(Reduce src tried) -> monadicIO $ do
+      verdicts <- run (verdictsOf src)
+      outcomes <- run (mapM (outcome src) tried)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
+      monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
+      assert $ case verdicts of
+        [Proven] -> Broken `notElem` outcomes
+        [Refuted] -> Holds `notElem` outcomes
+        _ -> True
+
+  it "knows of the string and array built-ins only what holds when run" $
+    withMaxSuccess 300 . property $ \(Builtins src tried) -> monadicIO $ do
+      verdicts <- run (verdictsOf src)
+      outcomes <- run (mapM (outcome src) tried)
+      monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
+      monitor (classify (verdicts == [Proven]) "proven" . classify (verdicts == [Refuted]) "refuted")
+      assert $ case verdicts of
+        [Proven] -> Broken `notElem` outcomes
+        [Refuted] -> Holds `notElem` outcomes
+        _ -> True
+
   it "shows only values under which the check fails when run" $
     withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
       let src = programOf param body predicate
@@ -86,9 +108,10 @@ spec = describe "proveDecl" $ do
   it "shows no values that break only a quotient left unknown" $
     -- 1 is never odd, though some unknown quotient lets (n + 1) / d
     -- make it so, of a divisor d that is 2 but not a literal: 1 is not
-    -- shown.
+    -- shown. It is proven since a quotient of a number by itself is
+    -- known to be 1.
     verdictsOf (program "floor(n) == n && floor((n + 1) / (n * 0 + 2)) * 2 != n + 1 ? n : 2" "it != 1")
-      `shouldReturn` [Unproven Nothing]
+      `shouldReturn` [Proven]
 
   it "knows a quotient of a literal divisor of twos and fives exactly (spec 6.2)" $ do
     verdictsOf (program "floor(n) == n && floor(n / 2) * 2 != n ? n : 1" "it != 0")
@@ -102,6 +125,23 @@ spec = describe "proveDecl" $ do
 
   it "shows values that a quotient leads to, as division gives it" $ do
     let src = program "floor(n) == n && floor(n / 2) * 2 == n ? n : 1" "it < 7"
+    verdicts <- verdictsOf src
+    case verdicts of
+      [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
+      other -> expectationFailure (show other)
+
+  it "looks again for values when division is exact at those found first" $ do
+    -- Z3 first finds 1 or 2, at which 1 / n * n is 1: what division
+    -- gives there is told, and a divisor that rounds, as 3, is found.
+    let src = programOf "Number where is_integer(it) && it >= 1" "1 / n * n" "it >= 1"
+    verdicts <- verdictsOf src
+    case verdicts of
+      [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
+      other -> expectationFailure (show other)
+
+  it "shows a whole number so large that a quotient of it rounds to 1" $ do
+    -- n / (n + 1) is below 1, and rounds to 1 once n is 2e34 or more.
+    let src = programOf "Number where is_integer(it) && it >= 0" "n / (n + 1)" "it < 1"
     verdicts <- verdictsOf src
     case verdicts of
       [Unproven (Just [("n", v)])] -> outcome src v `shouldReturn` Broken
@@ -249,6 +289,89 @@ instance Arbitrary Iteration where
             <> ["[" <> v <> "]" | v <- values]
             <> ["[" <> v <> ", " <> w <> "]" | (v, w) <- zip values (drop 3 values <> take 3 values)]
     pure (Iteration src arrays)
+
+-- | A function that reduces an array it is given, whose result is
+-- refined, and the arrays it is tried at.
+data Reduce = Reduce Text [Text]
+  deriving (Show)
+
+instance Arbitrary Reduce where
+  arbitrary = do
+    param <- elements ["Number", whole, "Number where it >= 0"]
+    initial <- literal
+    body <- elements ["a + n", "max(a, n)", "a * n", "a - n", "min(a, n) + 1", "abs(a) + abs(n)", "floor(a + n)", "a + 1", "n", "a", "clamp(a + n, 0, 10)"]
+    predicate <- sized (predicateOf . min 2)
+    let src =
+          T.unlines
+            [ "type T = Number where " <> predicate,
+              "type P = " <> param,
+              "f(xs: Array<P>): T = reduce(xs, " <> initial <> ", \\(a, n) -> " <> body <> ")"
+            ]
+        values = filter (\v -> param /= "Number where it >= 0" || not ("0 - " `T.isPrefixOf` v || v == "-3")) (samplesOf param)
+        arrays =
+          ["[]"]
+            <> ["[" <> v <> "]" | v <- values]
+            <> ["[" <> v <> ", " <> w <> "]" | (v, w) <- zip values (drop 3 values <> take 3 values)]
+            <> ["[" <> T.intercalate ", " (take 4 values) <> "]"]
+    pure (Reduce src arrays)
+
+-- | A function of a string through a string or array built-in, whose
+-- result is refined by a predicate that may read the string, and the
+-- strings it is tried at.
+data Builtins = Builtins Text [Text]
+  deriving (Show)
+
+instance Arbitrary Builtins where
+  arbitrary = do
+    let lit = elements ["\"\"", "\"a\"", "\"ab\"", "\"\\n\"", "\"-\"", "\" \""]
+        num = elements ["0", "1", "2", "5", "-1", "1.5"]
+        str = oneof [pure "n", lit]
+    guarded <- arbitrary
+    (result, body, predicate) <-
+      oneof
+        [ (,,) "String"
+            <$> oneof
+              [ (\a b -> "substring(n, " <> a <> ", " <> b <> ")") <$> num <*> num,
+                elements ["trim(n)", "to_lower(n)", "to_upper(n)"],
+                (\x k -> "repeat(" <> x <> ", " <> k <> ")") <$> str <*> num,
+                (\f w p -> f <> "(n, " <> w <> ", " <> p <> ")") <$> elements ["pad_start", "pad_end"] <*> num <*> lit,
+                (\a b -> "replace(n, " <> a <> ", " <> b <> ")") <$> lit <*> lit,
+                (\x a -> "\"#{" <> x <> "}" <> a <> "\"") <$> elements ["n"] <*> elements ["", "/..", "x"],
+                (\x -> "join(split(n, \",\"), " <> x <> ")") <$> lit,
+                (\x -> "join([n, " <> x <> "], \",\")") <$> lit,
+                pure "join(take(split(n, \"a\"), 0), \"x\")"
+              ]
+            <*> elements
+              [ "!contains(it, \"\\n\")",
+                "!contains(it, \"\\r\")",
+                "length(it) <= length(n)",
+                "contains(n, it)",
+                "it == \"\"",
+                "length(it) > 0",
+                "starts_with(it, \"a\")",
+                "ends_with(it, \"a\")",
+                "!ends_with(it, \"/..\")",
+                "it != n",
+                "length(it) >= 2",
+                "regex_full_test(it, \"[ab]*\")",
+                "(it == \"\") == (n == \"\")"
+              ],
+          (,,) "Number"
+            <$> ((\x -> "index_of(n, " <> x <> ")") <$> lit)
+            <*> elements ["it >= -1", "it >= 0", "it < length(n)", "it == 0", "it <= length(n)"],
+          (,,) "Array<String>"
+            <$> oneof
+              [ (\x -> "split(n, " <> x <> ")") <$> lit,
+                (\k -> "take(split(n, \",\"), " <> k <> ")") <$> num,
+                (\k -> "drop(split(n, \",\"), " <> k <> ")") <$> num,
+                pure "reverse(split(n, \"a\"))",
+                pure "concat_array(split(n, \",\"), [\"\"])"
+              ]
+            <*> elements ["size(it) <= length(n) + 1", "size(it) > 0", "size(it) == 1"]
+        ]
+    let body' = if guarded then "!contains(n, \"\\n\") ? " <> body <> " : " <> body else body
+        src = "f(n: String): " <> result <> " where " <> predicate <> " = " <> body' <> "\n"
+    pure (Builtins src ["\"\"", "\"a\"", "\"ab\"", "\" a \"", "\"a\\nb\"", "\"\\r\\n\"", "\"\\u{df}\"", "\"abab\"", "\"-\"", "\"a,b\"", "\"x/..\""])
 
 data Program = Program Text Text Text
   deriving (Show)

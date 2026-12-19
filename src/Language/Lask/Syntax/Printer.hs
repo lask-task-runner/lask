@@ -76,8 +76,9 @@ dedupe = map fst . Map.toAscList . Map.fromList . map (\s -> (s, ()))
 -- Verification -----------------------------------------------------------------
 
 -- | The formatted source must be the same program, token for token and
--- comment for comment. Newlines and @;@ are the only tokens it may add
--- or drop, and @>>@ \/ @>=@ may be spelt apart where they close a type.
+-- comment for comment. Newlines, @;@ and a comma before a closing
+-- bracket are the only tokens it may add or drop, and @>>@ \/ @>=@ may
+-- be spelt apart where they close a type.
 verify :: FilePath -> Text -> Module -> Text -> Either FormatError ()
 verify file src m out = do
   m' <- either (internal . ("the result does not parse: " <>) . firstMessage) Right (parseModule file out)
@@ -90,7 +91,13 @@ verify file src m out = do
     internal = Left . FormatInternal
     firstMessage ds = maybe "" diagMessage (listToMaybe ds)
     lexed s = either (internal . ("the result does not lex: " <>) . diagMessage) Right (lexTokensWithComments file s)
-    tokens = concatMap apart . filter (`notElem` [TNewline, TSemi]) . stripTokens
+    tokens = dropTrailingCommas . concatMap apart . filter (`notElem` [TNewline, TSemi]) . stripTokens
+    -- A comma after the last item of a list may be dropped (spec 5).
+    dropTrailingCommas ts = case ts of
+      TComma : t : rest | closing t -> t : dropTrailingCommas rest
+      t : rest -> t : dropTrailingCommas rest
+      [] -> []
+    closing t = t `elem` [TRParen, TRBracket, TRBrace, TOp OpGt]
     apart t = case t of
       TOp OpCompR -> [TOp OpGt, TOp OpGt]
       TOp OpGe -> [TOp OpGt, TAssign]
@@ -289,20 +296,21 @@ data Item = Item {itemStart :: Pos, itemEnd :: Pos, itemDoc :: P Doc}
 -- | Items one per line, between two positions: the declarations of a
 -- module, the statements of a block, the arms of a @case@.
 seqLines :: Pos -> Pos -> [Item] -> P Doc
-seqLines a b items = (\(d, _, _) -> d) <$> entries True "" "" a b items
+seqLines a b items = (\(d, _, _) -> d) <$> entries True "" "" "" a b items
 
 -- | Items between two positions, in order, each after the comments
 -- above it and before the comments that end its line, and then the
 -- comments after the last one. An item starts a line of its own when
 -- @always@ says so, when a comment is above it, or when the source
 -- starts it on a new line; otherwise it follows the item before it, or
--- @lead@ for the first. Every item but the last is followed by @sep@.
+-- @lead@ for the first. Every item but the last is followed by @sep@,
+-- and the last by @sepLast@.
 -- A blank line in the source stays one blank line.
 --
 -- Returns the document, whether it breaks a line, and where in the
 -- source the last thing it placed ends.
-entries :: Bool -> Text -> Text -> Pos -> Pos -> [Item] -> P (Doc, Bool, Pos)
-entries always lead sep a b items = do
+entries :: Bool -> Text -> Text -> Text -> Pos -> Pos -> [Item] -> P (Doc, Bool, Pos)
+entries always lead sep sepLast a b items = do
   -- Comments on the line that opens the sequence stay on it: those
   -- before its first item. One after the start of an item is in that
   -- item, or ends its line, and is placed with it.
@@ -331,7 +339,7 @@ entries always lead sep a b items = do
             | broken = blank nothingYet from' (itemStart it) <> line
             | nothingYet = text lead
             | otherwise = " "
-          sep' = if null rest then "" else sep
+          sep' = if null rest then sepLast else sep
           -- A comment that ends the line keeps the space the source
           -- puts before it, which keeps a column of them aligned.
           gaps = zipWith (\p c -> snd (cStart c) - snd p) (itemEnd it : map cEnd trailing) trailing
@@ -355,12 +363,20 @@ lastMay xs = Just (last xs)
 -- | A bracketed list, given its opening token and the kind of its
 -- closing one. The lines break where the source breaks them, between
 -- items and before the closing bracket, and the items of a list that
--- breaks are indented.
+-- breaks are indented. A comma after the last item (spec 5) is kept
+-- where the closing bracket starts a line of its own, and dropped
+-- where it does not.
 list :: Text -> Text -> Bool -> (Pos, Pos) -> Token -> [Item] -> P Doc
 list open close padded (_, openEnd) closeTok items = do
   (closeStart, _) <- tokFrom closeTok (maybe openEnd itemEnd (lastMay items))
+  before <- tokBefore closeStart
   let pad = if padded && not (null items) then " " else ""
-  (body, broken, end) <- entries False pad "," openEnd closeStart items
+      trailing = case (before, lastMay items) of
+        (Just (s, _, TComma), Just it) -> s >= itemEnd it
+        _ -> False
+  lastLine <- maybe (pure (fst openEnd)) (\it -> pure (fst (itemEnd it))) (lastMay items)
+  let keep = trailing && fst closeStart > lastLine
+  (body, broken, end) <- entries False pad "," (if keep then "," else "") openEnd closeStart items
   let closeBroken = fst closeStart > fst end
       closing = (if closeBroken then line else text pad) <> text close
   pure $
@@ -445,15 +461,15 @@ decl sp f = case f of
     joinAfter ("type " <> text n <> dtp) "=" (startOf (stypeSpan t)) (const (ty t))
   DValueW n sec t w e -> do
     dt <- traverse ty t
-    dw <- traverse accessSpec w
-    joinAfter (text n <> secrecy sec <> annot dt <> maybe mempty (" within " <>) dw) "=" (startOf (exprSpan e)) (exprOn e)
+    dw <- traverse withinClause w
+    declBody (text n <> secrecy sec <> annot dt <> fromMaybe mempty dw) e
   DFunction n tps ps rt w e -> do
     dtp <- typeParams tps
     open <- tokFrom TLParen start
     dps <- params open ps
     drt <- traverse ty rt
-    dw <- traverse accessSpec w
-    joinAfter (text n <> dtp <> dps <> annot drt <> maybe mempty (" within " <>) dw) "=" (startOf (exprSpan e)) (exprOn e)
+    dw <- traverse withinClause w
+    declBody (text n <> dtp <> dps <> annot drt <> fromMaybe mempty dw) e
   DWithin w -> ("within " <>) <$> accessSpec w
   DAccess n w -> (("access " <> text n <> " = ") <>) <$> accessSpec w
   DCommand ns e sch -> do
@@ -525,6 +541,33 @@ secrecy Secret = "!!"
 -- | The braces of an access constraint (spec 5), spaced as an object
 -- literal is, or the name of one, or a conjunction of those, broken
 -- after an @&@ where the source is.
+-- | The @within@ of a declaration, on the line before it or at the
+-- start of a line of its own, as the source places it (spec 5).
+withinClause :: AccessSpec -> P Doc
+withinClause w = do
+  kw' <- tokBefore (accessStart w)
+  leading <- maybe (pure False) (\(s, _, _) -> brokenBefore s) kw'
+  dw <- accessSpec w
+  pure (if leading then nest (line <> "within " <> dw) else " within " <> dw)
+
+-- | Where an access bound starts.
+accessStart :: AccessSpec -> Pos
+accessStart w = case w of
+  AccessSpec sp _ -> startOf sp
+  AccessRef sp _ _ -> startOf sp
+  AccessAnd (t : _) -> accessStart t
+  AccessAnd [] -> (0, 0)
+
+-- | The @= body@ of a function or value declaration. The @=@ may
+-- start a line of its own (spec 5), which it keeps.
+declBody :: Doc -> Expr -> P Doc
+declBody lhs e = do
+  eq <- tokBefore (startOf (exprSpan e))
+  leading <- maybe (pure False) (\(s, _, _) -> brokenBefore s) eq
+  if leading
+    then (\d -> lhs <> nest (line <> d)) <$> joinAfter mempty "=" (startOf (exprSpan e)) (exprOn e)
+    else joinAfter lhs "=" (startOf (exprSpan e)) (exprOn e)
+
 accessSpec :: AccessSpec -> P Doc
 accessSpec w = case w of
   AccessSpec sp fs -> do
@@ -786,7 +829,9 @@ envExpr a h as os = do
 -- expressions of its holes are Lask and are formatted, each on the
 -- tokens the lexer nested in the command. A braced command on one
 -- line takes one space inside its braces, which the lexer trims: the
--- command string is the same. An environment or hole that spans lines,
+-- command string is the same. A command string written on the line
+-- after its head is put there, one level deeper. An environment or
+-- hole that spans lines,
 -- or a command with a comment in it, is copied as written.
 command :: Pos -> Pos -> Maybe Expr -> [TextPart] -> P Doc
 command a b env ps = do
@@ -844,7 +889,14 @@ command a b env ps = do
                     . (if i == n - 1 && pad then (<> " }") . T.dropWhileEnd hspace . T.dropEnd 1 else id)
                     . (if i == n - 1 && not braced then T.dropWhileEnd hspace else id)
                     $ x
-             in text (maybe (lastPart l') ((l' <>) . lastPart) r)
+                t = maybe (lastPart l') ((l' <>) . lastPart) r
+             in if nextLine && g1 <= bo && bo < g2 then fromNextLine t else text t
+          -- A command string that starts on the line after its head
+          -- (spec 6.6) goes there one level deeper than the head.
+          nextLine = not braced && T.take 1 (T.drop bo src) `elem` ["\n", "\r"]
+          fromNextLine t =
+            let (h, r) = T.breakOn "\n" t
+             in text (T.dropWhileEnd (\c -> hspace c || c == '\r') h) <> nest (line <> text (T.dropWhile hspace (T.drop 1 r)))
           body = mconcat (interleave (zipWith gap [0 ..] gaps) [d | (_, _, d) <- pieces])
       pure (if braced then body else body <> DEol)
     _ -> verbatim a b

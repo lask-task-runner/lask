@@ -18,7 +18,7 @@ import Language.Lask.Diagnostic (Advisory, Diagnostic (..))
 import Language.Lask.Elaborate (CoreProgram (..))
 import Language.Lask.ErrorCode
 import System.Directory (createDirectoryIfMissing)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -91,6 +91,33 @@ spec = describe "compileText" . before newEditorCache $ do
       -- The edits go from valid to invalid and back.
       found <- mapM (fmap (codes . fmap (const ())) . compileText cache entry) edits
       found `shouldBe` [[], [ENameUndefined], [ETypeMismatch], [], []]
+
+  -- A module of the project that is not its entry module is checked
+  -- with the project's dependencies, not as a project of its own
+  -- directory, which declares none (spec 11.13).
+  it "checks a module in a subdirectory with the dependencies of its project" $ \cache ->
+    withProject kitSource $ \entry -> do
+      let dir = takeDirectory entry
+          sub = dir </> "lab" </> "k3s.lask"
+          buffer = "import { double } from \"kit\"\nexport f(): Number = double(2)\n"
+      T.writeFile entry "export * as lab from \"./lab/k3s.lask\"\n"
+      createDirectoryIfMissing True (dir </> "lab")
+      T.writeFile sub buffer
+      found <- compileText cache sub buffer
+      codes found `shouldBe` []
+      -- The project reads it the same way.
+      codes <$> compileFile entry `shouldReturn` []
+
+  -- A directory with a main.lask of its own is a project of its own,
+  -- whose project file declares no dependency.
+  it "checks a module beside a main.lask of its own as that project" $ \cache ->
+    withProject kitSource $ \entry -> do
+      let sub = takeDirectory entry </> "other"
+          buffer = "import { double } from \"kit\"\nf(): Number = double(2)\n"
+      createDirectoryIfMissing True sub
+      T.writeFile (sub </> "main.lask") buffer
+      found <- compileText cache (sub </> "main.lask") buffer
+      codes found `shouldBe` [EModuleUnresolved]
 
   it "checks a buffer importing a broken dependency as the command line does" $ \cache ->
     withProject (kitSource <> "export broken(): Number = missing\n") $ \entry ->

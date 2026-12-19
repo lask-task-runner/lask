@@ -1,0 +1,8 @@
+environment: stg
+oidc:
+  issuer: https://localhost:8443/auth/realms/webapp
+
+# The API sends its traces to the collector on the host, which pods
+# reach at host.docker.internal.
+otel:
+  endpoint: http://host.docker.internal:4318

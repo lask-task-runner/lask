@@ -170,3 +170,57 @@ type Word = String where regex_full_test(it, "[a-z]+")
 archive(name: Word, n: Number where floor(it) == it && it >= 0): Arg = "#{name}-#{n}.tar.gz"
 // Not proven: a line of a string is not the whole of it.
 line_whole(d: Digits): String where regex_full_test(it, "[0-9]+") = d // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Each conjunct of a goal is asked alone when all of them at once are
+// not decided.
+type Ref = String where length(it) > 0 && !starts_with(it, "-") && !starts_with(it, "/")
+  && !ends_with(it, "/") && !ends_with(it, ".") && !contains(it, "..") && !contains(it, "//")
+issue_ref(n: Number): Ref = n >= 1 && is_integer(n) ? "feature/#{n}" : "main"
+// The text of a whole number known by its shape alone.
+type WholeN = Number where is_integer(it) && it >= 0
+vtag(major: WholeN, minor: WholeN, patch: WholeN): Tag = "v#{major}.#{minor}.#{patch}"
+vtag_of(v: Record<major: WholeN, minor: WholeN>): Tag = "v#{v.major}.#{v.minor}.0"
+// A literal begun with, ended with or contained by a joined string is
+// asked of each part.
+type InTree = String where length(it) > 0 && !starts_with(it, "/") && it != ".."
+  && !starts_with(it, "../") && !ends_with(it, "/..") && !contains(it, "/../")
+type Segment = String where length(it) > 0 && it != "." && it != ".." && !contains(it, "/")
+under(base: InTree, sub: InTree): InTree = "#{base}/#{sub}"
+child(base: InTree, name: Segment): InTree = "#{base}/#{name}"
+type Plain = String where length(it) > 0 && !contains(it, "/")
+child_dots(base: InTree, name: Plain): InTree = "#{base}/#{name}" // expect: E-TYPE-REFINEMENT-UNPROVEN
+archive_name(s: String): String where ends_with(it, ".tar.gz") && !starts_with(it, "-") = "./#{s}.tar.gz"
+// Sizes and lengths are below 1e15: a sum of a few stays a Number.
+grown(xs: Array<String>): Array<String> where size(it) == size(xs) + 1 = concat_array(xs, ["x"])
+bracketed(s: String): String where length(it) == length(s) + 2 = "<#{s}>"
+// A quotient keeps 1 and the order of numbers.
+type Fraction = Number where it >= 0 && it <= 1
+ratio(done: WholeN, total: WholeN where it >= done && it > 0): Fraction = done / total
+// Not proven: 1 / 3 * 3 is below 1.
+times_back(a: Pos, b: Pos where it >= 1): Number where it >= a = a / b * b // expect: E-TYPE-REFINEMENT-UNPROVEN
+// Arrays the built-ins make.
+indices(n: WholeN): Array<WholeN> = range(0, n)
+labels(n: WholeN): Array<Digits> = for (i: range(0, n)) { "#{i}" }
+firsts(ps: Array<Port>): Array<Port> = reverse(take(ps, 2))
+with_defaults(ps: Array<Port>): Array<Port> = concat_array(ps, [80, 443])
+// Strings the built-ins make.
+type Line = String where !contains(it, "\n")
+flattened(s: String): Line = replace(replace(s, "\r", ""), "\n", " ")
+lowered(s: Line): Line = to_lower(s)
+trimmed(s: Line): Line = trim(s)
+cut(s: Line, n: WholeN): String where length(it) <= n && !contains(it, "\n") = substring(s, 0, n)
+padded(s: Line, w: WholeN): Line = pad_start(s, w, " ")
+fields(s: Line): Array<Line> = split(s, ",")
+found(s: String): Number where it >= -1 = index_of(s, "x")
+// Joins: of a literal array exactly, of any other by its elements.
+words(xs: Array<Line>): Line = join(xs, " ")
+listed(a: Line, b: Line): Line = join([a, "and", b], ", ")
+csv(xs: Array<String> where size(it) > 0): NonEmptyText = join(xs, ",") == "" ? "-" : join(xs, ",")
+type NonEmptyText = String where length(it) > 0
+any_words(xs: Array<String>): Line = join(xs, " ") // expect: E-TYPE-REFINEMENT-UNPROVEN
+// What reduce gives, by induction over the elements.
+total(xs: Array<WholeN>): WholeN = reduce(xs, 0, \(a, x) -> a + x)
+spread(xs: Array<Number>): Number where it >= 0 = reduce(xs, 0, \(a, x) -> a + abs(x))
+sentence(xs: Array<Line>): Line = reduce(xs, "", \(a, x) -> "#{a} #{x}")
+triangle(n: WholeN): WholeN = reduce(range(0, n), 0, \(a, i) -> a + i)
+// Not proven: an element below 0 breaks it.
+any_total(xs: Array<Number>): WholeN = reduce(xs, 0, \(a, x) -> a + x) // expect: E-TYPE-REFINEMENT-UNPROVEN

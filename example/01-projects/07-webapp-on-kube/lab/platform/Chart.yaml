@@ -1,0 +1,9 @@
+apiVersion: v2
+name: platform
+description: >-
+  What the team's cluster already has before the app is deployed: Kong in
+  front, Keycloak for sign-in, PostgreSQL, and the namespace the app is
+  deployed to with the service account its deploy token belongs to.
+  Installed by `lask run k3s up` with the cluster's admin credentials.
+type: application
+version: 0.1.0

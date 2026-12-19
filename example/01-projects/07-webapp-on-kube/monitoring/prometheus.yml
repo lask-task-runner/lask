@@ -1,0 +1,11 @@
+# Prometheus scrapes nothing: the collector writes the span metrics to
+# its OTLP receiver (--web.enable-otlp-receiver).
+global:
+  scrape_interval: 15s
+otlp:
+  promote_resource_attributes:
+    - service.name
+    - deployment.environment
+storage:
+  tsdb:
+    out_of_order_time_window: 30m

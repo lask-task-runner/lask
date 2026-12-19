@@ -228,6 +228,20 @@ spec = do
       lexed "$ ls | grep 'x; y'"
         `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "ls | grep 'x; y'")]
 
+    it "takes the command string from the next line when the head ends its line" $ do
+      laid "v = $[#local]\n  ls -l\nv"
+        `shouldBe` Right
+          [lid "v", TAssign, TCommand StreamOut (Just [nt (TEnvHead "local")]) (chunk1 "ls -l"), TNewline, lid "v"]
+      lexed "$*  \r\n\tls" `shouldBe` Right [TCommand StreamAll Nothing (chunk1 "ls")]
+      lexed "  $\n    echo a\\\n  b" `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "echo a  b")]
+
+    it "rejects an empty command string" $ do
+      lexed "$" `shouldSatisfy` isLeft
+      lexed "v = $[#local]\nls" `shouldSatisfy` isLeft
+      lexed "  $\n  ls" `shouldSatisfy` isLeft
+      lexed "$\n\n  ls" `shouldSatisfy` isLeft
+      lexed "$\n   \n  ls" `shouldSatisfy` isLeft
+
     it "does not take a spaced [ as environment" $
       lexed "$ [ls]" `shouldBe` Right [TCommand StreamOut Nothing (chunk1 "[ls]")]
 
@@ -276,6 +290,23 @@ spec = do
       lexed "${ls {a}" `shouldSatisfy` isLeft
 
   describe "layout: continuation rules (spec 6.5)" $ do
+    it "continues a top-level signature on a line-leading within or =" $ do
+      laid "f(): N\n  within X\n  = 1"
+        `shouldBe` Right [lid "f", TLParen, TRParen, TColon, TUpperId "N", lid "within", TUpperId "X", TAssign, num 1]
+      laid "x: N where it > 0\n  = 1"
+        `shouldBe` Right [lid "x", TColon, TUpperId "N", lid "where", lid "it", TOp OpGt, num 0, TAssign, num 1]
+
+    it "does not continue a declaration that is complete or has no =" $ do
+      laid "x = 1\nwithin X" `shouldBe` Right [lid "x", TAssign, num 1, TNewline, lid "within", TUpperId "X"]
+      laid "class c<T> {\n}\nwithin X"
+        `shouldBe` Right [lid "class", lid "c", TOp OpLt, TUpperId "T", TOp OpGt, TLBrace, TRBrace, TNewline, lid "within", TUpperId "X"]
+      laid "f() = do {\n  g()\n  within(1)\n}"
+        `shouldBe` Right [lid "f", TLParen, TRParen, TAssign, TKw KDo, TLBrace, lid "g", TLParen, TRParen, TNewline, lid "within", TLParen, num 1, TRParen, TRBrace]
+
+    it "ends a type at a closing angle after a trailing comma" $
+      laid "type R = Record<\n  a: N,\n>\nx = 1"
+        `shouldBe` Right [TKw KType, TUpperId "R", TAssign, TUpperId "Record", TOp OpLt, lid "a", TColon, TUpperId "N", TComma, TOp OpGt, TNewline, lid "x", TAssign, num 1]
+
     it "keeps newlines between top-level declarations" $
       laid "a = 1\nb = 2"
         `shouldBe` Right [lid "a", TAssign, num 1, TNewline, lid "b", TAssign, num 2]

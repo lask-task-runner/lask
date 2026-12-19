@@ -33,7 +33,7 @@ import Language.Lask.Core.Refine (refinementDiagnostics)
 import Data.List (isPrefixOf, sortOn)
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, diagSpan, settleDiagnostics)
 import Language.Lask.Elaborate (CoreProgram (..), Elaborated, elaborateModules, elaborateRecovering, elaborateRecoveringFrom)
-import Language.Lask.Module.Loader (LoadedModule (..), LoaderEnv (..), ModuleReader, Program (..), collapseDots, defaultLoaderEnv, fileReader, loadProgramEnv, loadProgramWith)
+import Language.Lask.Module.Loader (LoadedModule (..), LoaderEnv (..), ModuleReader, Program (..), collapseDots, defaultLoaderEnvIn, fileReader, loadProgramEnvIn, loadProgramWith, projectDirOf)
 import Language.Lask.Module.Resolve (GlobalScope, ResolvedModule, resolveModules, resolveProgram, resolveProgramFrom)
 import Language.Lask.Syntax.AST (Module)
 import qualified Language.Lask.Syntax.AST as AST
@@ -44,7 +44,7 @@ import Language.Lask.ErrorCode (AdvisoryCode (..))
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Utils (kebabToSnake)
 import Language.Lask.Syntax.Parser (parseModule, parseModuleWithComments)
-import System.FilePath (normalise, splitDirectories, takeDirectory, (</>))
+import System.FilePath (normalise, splitDirectories, (</>))
 import System.Directory (getFileSize, getModificationTime, pathIsSymbolicLink)
 import Language.Lask.Deps.Hash (treeStamp)
 import Language.Lask.Deps.Cache (cacheDirFor)
@@ -521,7 +521,11 @@ remembered ::
   (IO (Either [Diagnostic] Program) -> IO (Either [Diagnostic] (Program, ([Diagnostic], Map FilePath GlobalScope, CoreProgram)))) ->
   IO (Either [Diagnostic] (Program, ([Diagnostic], Map FilePath GlobalScope, CoreProgram)))
 remembered cache path txt compile = do
-  cacheDir <- cacheDirFor (takeDirectory path)
+  -- A module of a project is checked as the project reads it: with the
+  -- project file, the lock and the cache of the project it is in, not
+  -- of its own directory (spec 11.13).
+  baseDir <- projectDirOf path
+  cacheDir <- cacheDirFor baseDir
   let memo = ecCompile cache
       unchanged (ModuleInput p before) = (== before) <$> readerFor cache cacheDir p
       unchanged (FileInput p before) = (== before) <$> readMaybe p
@@ -545,7 +549,7 @@ remembered cache path txt compile = do
             if collapseDots (normalise p) == entry then pure () else note (ModuleInput p r)
             pure r
           project dir = mapM_ (\f -> readMaybe (dir </> f) >>= note . FileInput (dir </> f)) [defaultDepsFileName, defaultLockFileName]
-      env0 <- defaultLoaderEnv reader path
+      env0 <- defaultLoaderEnvIn reader baseDir
       let env =
             env0
               { leParse = cachedParse cache,
@@ -555,8 +559,8 @@ remembered cache path txt compile = do
               }
       -- The project's lock, which the loader environment reads before
       -- any module, pins every dependency.
-      project (takeDirectory entry)
-      result <- compile (loadProgramEnv env path)
+      project baseDir
+      result <- compile (loadProgramEnvIn env baseDir path)
       inputs <- readIORef readsRef
       let keep others = take memosPerBuffer (Memo txt inputs result : [m | m@(Memo before _ _) <- others, before /= txt])
       atomicModifyIORef' memo (\m -> (Map.insert path (keep (Map.findWithDefault [] path m)) m, ()))

@@ -21,3 +21,7 @@ elements(s: String): Array<Pos> = [cast(from_json(s)), 2]
 // The other parts of the literal are still crossings.
 other_element(s: String): Number = needs([cast(from_json(s)), 0 - 1]) // expect: E-TYPE-REFINEMENT
 other_unproven(s: String, n: Number): Array<Pos> = [cast(from_json(s)), n] // expect: E-TYPE-REFINEMENT-UNPROVEN
+// What a cast is checked against is known of its parts after it.
+type Svc = Record<name: String, port: Pos>
+cast_field(s: String): Number = do { v: Svc = cast(from_json(s)); need(v.port) }
+cast_elements(s: String): Number = do { xs: Array<Pos> = cast(from_json(s)); size(xs) > 0 ? need(xs[0]) : 0 }

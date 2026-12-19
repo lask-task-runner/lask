@@ -279,8 +279,25 @@ spec = do
     it "leaves the braces of a braced command that ends in an escaped space" $
       unchanged ["f() = ${echo a\\ }"]
 
+    it "puts a command string written after its head one level deeper" $ do
+      ["f() = $[#local]", "        ls -l"] `formatsTo` ["f() = $[#local]", "  ls -l"]
+      ["g() = do {", "  x = $2   ", "      echo #{ 1 } \\", "  b", "  x", "}"]
+        `formatsTo` ["g() = do {", "  x = $2", "    echo #{1} \\", "  b", "  x", "}"]
+
     it "copies the lines of a braced command as written" $
       unchanged ["f() = ${", "  ls |", "    sort", "} |> trim"]
+
+  describe "trailing commas and signature lines" $ do
+    it "keeps a trailing comma before a closing bracket on its own line, and drops one before a bracket that is not" $ do
+      unchanged ["xs = [", "  1,", "  2,", "]"]
+      ["xs = [1, 2,]", "f(a: Number,) = g(a,)"] `formatsTo` ["xs = [1, 2]", "f(a: Number) = g(a)"]
+      unchanged ["type R = Record<", "  a: Number,", ">"]
+
+    it "keeps a within and an = that begin a line" $ do
+      unchanged ["f(): Number", "  within { outbound: false }", "  = 1"]
+      ["f(v: Number): Number", "      where it > v", "    =   v + 1"]
+        `formatsTo` ["f(v: Number): Number", "  where it > v", "  = v + 1"]
+      unchanged ["x: Number", "  within { outbound: false } =", "  1"]
 
   describe "errors" $ do
     it "reports a syntax error instead of formatting" $

@@ -1,0 +1,15 @@
+// A contract no value satisfies is known where a value of it is taken,
+// not of the whole declaration: what is reached without one is still
+// held to its own contract.
+type Never = Number where it > 0 && it < 0
+type Count = Number where is_integer(it) && it >= 0
+
+// An array of none: the function given its elements is never called.
+mapped(xs: Array<Never>): Count = size(map(xs, \(x) -> x)) - size(xs) - 1 // expect: E-TYPE-REFINEMENT
+// An element taken on one branch only.
+indexed(xs: Array<Never>, b: Bool): Count = b ? 0 - 1 : xs[0] // expect: E-TYPE-REFINEMENT
+// A top-level value read on one branch only.
+none: Never = cast(from_json(get_env("NONE")))
+read(b: Bool): Count = b ? 0 - 1 : none // expect: E-TYPE-REFINEMENT
+// Where a value is taken, what follows knows it.
+after(xs: Array<Count> where size(it) > 0): Count = xs[0] + 1

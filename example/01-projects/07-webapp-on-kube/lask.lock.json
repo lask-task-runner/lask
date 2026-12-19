@@ -1,0 +1,108 @@
+{
+    "images": {
+        "#.lask/deps/sha256-5bb3c42697f1d88abe2fc7556a8bc0526d975fd6705880249d7854af452966a6/lib/images/unix/Dockerfile": {
+            "commands": {
+                "bzip2": "present",
+                "curl": "present",
+                "envsubst": "present",
+                "gzip": "present",
+                "jq": "present",
+                "openssl": "present",
+                "rsync": "present",
+                "tar": "present",
+                "unzip": "present",
+                "wget": "present",
+                "xz": "present",
+                "yq": "present",
+                "zip": "present"
+            },
+            "kind": "recipe",
+            "tag": "lask/f3c70895086faa4a967d64417a96c18716f8adcbadc4e43c6170a2fdca98bfe6"
+        },
+        "#alpine/k8s:1.37.3": {
+            "commands": {
+                "kubectl": "present",
+                "kustomize": "present"
+            },
+            "digest": "sha256:13dc944ef9f90986517337e9145e0f25457a825ff2b5c285e06252542326e5aa",
+            "kind": "registry",
+            "ref": "alpine/k8s:1.37.3"
+        },
+        "#aquasec/trivy:0.77.0": {
+            "commands": {
+                "trivy": "present"
+            },
+            "digest": "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36",
+            "kind": "registry",
+            "ref": "aquasec/trivy:0.77.0"
+        },
+        "#ghcr.io/lask-task-runner/lask-egress-proxy@sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d": {
+            "digest": "sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d",
+            "kind": "registry",
+            "ref": "ghcr.io/lask-task-runner/lask-egress-proxy@sha256:97f1181305de62395aafe7ea5f450a0d10f2e6d1176577b00f6bbe0dc8791c4d"
+        },
+        "#hashicorp/vault:2.2.2": {
+            "digest": "sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6",
+            "kind": "registry",
+            "ref": "hashicorp/vault:2.2.2"
+        },
+        "#lab/images/k3d/Dockerfile": {
+            "commands": {
+                "docker": "present",
+                "k3d": "present"
+            },
+            "kind": "recipe",
+            "tag": "lask/1aebaef960b75baa0b18dfa4526362a68a7e8d4f1d91a08a51fb5f52958208a4"
+        },
+        "#node:26.15.0-alpine3.25": {
+            "commands": {
+                "node": "present",
+                "npm": "present",
+                "npx": "present"
+            },
+            "digest": "sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3",
+            "kind": "registry",
+            "ref": "node:26.15.0-alpine3.25"
+        },
+        "#postgres:19.0-alpine3.25": {
+            "commands": {
+                "psql": "present"
+            },
+            "digest": "sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8",
+            "kind": "registry",
+            "ref": "postgres:19.0-alpine3.25"
+        },
+        "#python:3.15.3-alpine3.25": {
+            "commands": {
+                "pip": "present",
+                "pip3": "present",
+                "python": "present",
+                "python3": "present"
+            },
+            "digest": "sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b",
+            "kind": "registry",
+            "ref": "python:3.15.3-alpine3.25"
+        }
+    },
+    "lock_version": 1,
+    "modules": {
+        "tools": {
+            "git": "https://github.com/lask-task-runner/lask-module-tools.git",
+            "hash": "sha256-5bb3c42697f1d88abe2fc7556a8bc0526d975fd6705880249d7854af452966a6",
+            "requested": "v0.11.0",
+            "rev": "8f98c446a2aab484d4937e9a1242ed2de07cc9b6"
+        },
+        "tools>access": {
+            "git": "https://github.com/lask-task-runner/lask-module-access",
+            "hash": "sha256-fa34907295ca4b28e985b35881c4ae4be788702b088e4ea12f58fcb00eef7572",
+            "requested": "v0.2.0",
+            "rev": "6c83907b73405a9fb36f97e0b38bc529ba87636f"
+        },
+        "tools>types": {
+            "git": "https://github.com/lask-task-runner/lask-module-types",
+            "hash": "sha256-1d6096d3389bb3bf8afd1e263ec8465c731d73e18b87161f1f939ff7a3a08b53",
+            "requested": "v0.2.0",
+            "rev": "e68b70c916bdc63cb27c0c0ca8174b2149568a95"
+        }
+    }
+}
