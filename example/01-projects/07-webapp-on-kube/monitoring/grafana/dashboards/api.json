@@ -1,0 +1,145 @@
+{
+  "uid": "webapp-api",
+  "title": "Webapp API",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "tags": [
+    "webapp"
+  ],
+  "description": "The API's requests, errors and latency, with Lask's deploys and rollbacks as markers.",
+  "annotations": {
+    "list": [
+      {
+        "name": "Deploys",
+        "enable": true,
+        "iconColor": "orange",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "expr": "sum by (span_name, user) (increase(traces_span_metrics_calls_total{service_name=\"lask\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[1m])) > 0",
+        "step": "60s",
+        "titleFormat": "{{span_name}}",
+        "textFormat": "by {{user}}",
+        "useValueForTime": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Error rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (deployment_environment) (rate(traces_span_metrics_calls_total{service_name=\"webapp-api\", status_code=\"STATUS_CODE_ERROR\"}[$__rate_interval])) / sum by (deployment_environment) (rate(traces_span_metrics_calls_total{service_name=\"webapp-api\"}[$__rate_interval]))",
+          "legendFormat": "{{deployment_environment}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Requests per second",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (deployment_environment) (rate(traces_span_metrics_calls_total{service_name=\"webapp-api\"}[$__rate_interval]))",
+          "legendFormat": "{{deployment_environment}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "p95 latency",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, deployment_environment) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"webapp-api\"}[$__rate_interval])))",
+          "legendFormat": "{{deployment_environment}}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+# Kong, DB-less, in front of everything the browser reaches: Keycloak
+# under /auth, the API under /api, and the GUI at /. It serves HTTPS with
+# its own self-signed certificate; the LoadBalancer publishes port 443,
+# which lab/k3s.lask maps to the host's site port.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kong-config
+data:
+  kong.yml: |
+    _format_version: "3.0"
+    services:
+      - name: keycloak
+        url: http://keycloak.platform.svc.cluster.local:8080
+        routes:
+          - name: auth
+            paths: [/auth]
+            strip_path: false
+      - name: api
+        url: http://api.webapp.svc.cluster.local:8080
+        routes:
+          - name: api
+            paths: [/api]
+            strip_path: true
+      - name: web
+        url: http://web.webapp.svc.cluster.local:8080
+        routes:
+          - name: web
+            paths: [/]
+            strip_path: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong
+spec:
+  type: LoadBalancer
+  selector:
+    app: kong
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kong
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kong
+  template:
+    metadata:
+      labels:
+        app: kong
+    spec:
+      containers:
+        - name: kong
+          image: {{ .Values.images.kong }}
+          env:
+            - name: KONG_DATABASE
+              value: "off"
+            - name: KONG_DECLARATIVE_CONFIG
+              value: /kong/kong.yml
+            - name: KONG_PROXY_LISTEN
+              value: 0.0.0.0:8443 ssl http2
+            - name: KONG_ADMIN_LISTEN
+              value: "off"
+            - name: KONG_STATUS_LISTEN
+              value: 0.0.0.0:8100
+            - name: KONG_PROXY_ACCESS_LOG
+              value: /dev/stdout
+            - name: KONG_PROXY_ERROR_LOG
+              value: /dev/stderr
+          ports:
+            - containerPort: 8443
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 8100
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /kong
+      volumes:
+        - name: config
+          configMap:
+            name: kong-config

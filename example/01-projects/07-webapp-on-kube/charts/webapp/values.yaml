@@ -1,0 +1,40 @@
+# Image tag for both webapp-api and webapp-web (e.g. v1.5.0). Required.
+# The images are imported into the cluster with `k3d image import`, never
+# pulled from a registry.
+image:
+  tag: ""
+  api: webapp-api
+  web: webapp-web
+  pullPolicy: IfNotPresent
+
+# Pods per Deployment, applied to both api and web.
+replicas: 1
+
+# stg or prd. Shown in labels and in the traces' deployment.environment.
+environment: stg
+
+oidc:
+  # Issuer every token must carry; the browser-facing realm URL.
+  issuer: ""
+  # Where the API fetches the realm's signing keys, inside the cluster.
+  jwksUrl: http://keycloak.platform.svc:8080/auth/realms/webapp/protocol/openid-connect/certs
+
+db:
+  host: postgres.platform.svc
+  port: 5432
+  user: webapp
+  name: webapp
+  # Secret in this namespace holding the password under key `password`.
+  # Created by the lab, not by this chart.
+  secretName: webapp-db
+
+otel:
+  # OTLP/HTTP endpoint for the API's traces; empty disables tracing.
+  endpoint: ""
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
