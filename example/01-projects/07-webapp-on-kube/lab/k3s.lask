@@ -1,0 +1,205 @@
+// The lab: what a real team would already have before it deploys.
+//
+// - Two Kubernetes clusters, stg and prd, each a k3s cluster that k3d
+//   runs in containers on the host's Docker. Each has the platform the
+//   app runs on (platform/: Kong, Keycloak, PostgreSQL) and a deploy
+//   token for the namespace webapp.
+// - Vault, holding each cluster's deploy token and database password, and
+//   one AppRole for each role of the team.
+// - The monitoring stack both clusters share (compose.yaml).
+//
+// k3d and compose start containers, so they are handed the host's Docker
+// daemon, and with it root on the host. That is why these tasks live in a
+// module of their own: the bounds of ../main.lask cover its own
+// declarations, not this module's. ../main.lask re-exports it as the
+// namespace k3s:
+//
+//   lask run k3s up
+//
+// Paths are relative to the project directory, where ../main.lask is.
+
+import * as tools from "tools"
+
+// The Kubernetes release of both clusters; it matches the kubectl and
+// Helm of ../main.lask (alpine/k8s:1.37.3).
+k3s_image = "rancher/k3s:v1.37.3-k3s1"
+
+// k3d, compose and the Docker CLI, built from images/k3d/Dockerfile, with
+// any variables a step gives it. They reach the host's daemon through its
+// socket, and write only the files the lab leaves for the team: the
+// clusters' kubeconfigs, CA certificates and pgpass in lab/out, and the
+// roles' environment files in env.
+internal k3d_with(vars: Map<String, String>): Runnable = runnable(
+  #./images/k3d/Dockerfile,
+  env = vars,
+  volumes = ["/var/run/docker.sock:/var/run/docker.sock"],
+  base_access = { ".": "ro", "lab/out": "rw", "env": "rw" }
+)
+
+k3d = k3d_with({})
+
+command { "k3d", "docker" } on k3d
+
+// One of the two clusters.
+type Cluster = String where it == "stg" || it == "prd"
+
+// A release tag: v<major>.<minor>.<patch>.
+type Release = String where regex_full_test(it, "v[0-9]+\\.[0-9]+\\.[0-9]+")
+
+// Where a cluster is reached from the host: its API server, the HTTPS
+// port of its load balancer, in front of Kong, and its PostgreSQL, a
+// LoadBalancer Service on port 5432 in either cluster. pg_service.conf
+// names the same ports for `lask cmd psql`.
+internal api_port(env: Cluster): Number = env == "stg" ? 6443 : 7443
+internal site_port(env: Cluster): Number = env == "stg" ? 8443 : 9443
+internal db_port(env: Cluster): Number = env == "stg" ? 5432 : 5433
+
+// Helm and kubectl as a cluster's administrator, with any variables a
+// step gives them.
+internal admin(env: Cluster, vars: Map<String, String>): Runnable = tools.helm.env(
+  base_access = { ".": "ro", "lab/out": "rw" },
+  extra_env = merge({ "KUBECONFIG": "/work/lab/out/#{env}.kubeconfig" }, vars)
+)
+
+// Vault's CLI with the lab's root token. Vault runs in dev mode.
+//
+// A secret that a command prints would be written to the log before
+// mark_secret could register it, so no step here reads one into a
+// value: Vault takes the deploy token from a file in lab/out, and the
+// AppRole's secret id goes from Vault straight into the role's
+// environment file, in one command.
+internal vault_admin(vars: Map<String, String>): Runnable = tools.vault.env(
+  addr = "http://host.docker.internal:8200",
+  token = "root",
+  base_access = { ".": "ro", "lab/out": "rw", "env": "rw" },
+  extra_env = vars
+)
+
+// Starts Vault and the monitoring stack, and waits until they run.
+services_up() = $ docker compose -f lab/compose.yaml up --detach --build --wait
+
+// Stops Vault and the monitoring stack, and deletes what they kept.
+services_down() = $ docker compose -f lab/compose.yaml down --volumes
+
+// Sets up Vault's AppRoles and writes each role's environment file.
+//
+// webapp-stg-deployer reads secret/webapp/stg/*, and
+// webapp-prd-deployer secret/webapp/prd/*. The environment files are
+// env/developer.sh and env/release.sh.
+vault_setup() = do {
+  $[vault_admin({})] until vault status > /dev/null 2>&1; do sleep 1; done
+  $[vault_admin({})] vault auth list | grep -q '^approle/' || vault auth enable approle
+  approle("stg", "developer")
+  approle("prd", "release")
+}
+
+internal approle(env: Cluster, file: String) = do {
+  role = "webapp-#{env}-deployer"
+  $[vault_admin({})] vault policy write "#{role}" "lab/vault/#{role}.hcl"
+  $[vault_admin({})] vault write "auth/approle/role/#{role}" token_policies="#{role}" token_ttl=1h
+  role_id = $[vault_admin({})] vault read -field=role_id "auth/approle/role/#{role}/role-id"
+  $[vault_admin({ "ROLE": role, "ROLE_ID": role_id })] SECRET_ID="$(vault write -force -field=secret_id "auth/approle/role/$ROLE/secret-id")" && printf '%s\n' \
+      "# Written by lask run k3s up: the environment of the #{file} role," \
+      "# who signs in to Vault as #{role}. Source it: . env/#{file}.sh" \
+      'unset VAULT_TOKEN' \
+      'export LASK_SECRETS=vault' \
+      'export VAULT_ADDR=http://127.0.0.1:8200' \
+      "export VAULT_ROLE_ID=$ROLE_ID VAULT_SECRET_ID=$SECRET_ID" \
+      "export STG_DEPLOY_TOKEN='{vault://secret/webapp/stg/deployer#token}'" \
+      "export PRD_DEPLOY_TOKEN='{vault://secret/webapp/prd/deployer#token}'" \
+      'export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318' \
+      'export OTEL_RESOURCE_ATTRIBUTES="user=${USER:-unknown}"' \
+      > "env/#{file}.sh" && chmod 600 "env/#{file}.sh"
+}
+
+// Creates one cluster, with its platform and its secrets in Vault.
+//
+// Its kubeconfig and CA certificate are written to
+// lab/out/<env>.kubeconfig and lab/out/<env>-ca.crt. The kubeconfig
+// names the API server as host.docker.internal, where a container
+// reaches it, and its context as k3d-webapp-<env>.
+//
+// The API server's certificate also names host.docker.internal, the
+// name the tasks of ../main.lask reach it by from their containers.
+// Traefik is left out: Kong is the cluster's ingress. Ports are
+// published on the loopback interface only.
+//
+// Then it installs the platform, with a new database password, and
+// keeps the cluster's deploy token and database password in Vault.
+//
+// @param env  stg or prd.
+cluster_up(env: Cluster) = do {
+  $ k3d cluster create "webapp-#{env}" \
+      --image "#{k3s_image}" \
+      --api-port "127.0.0.1:#{api_port(env)}" \
+      --port "127.0.0.1:#{site_port(env)}:443@loadbalancer" \
+      --port "127.0.0.1:#{db_port(env)}:5432@loadbalancer" \
+      --k3s-arg "--tls-san=host.docker.internal@server:0" \
+      --k3s-arg "--disable=traefik@server:0" \
+      --kubeconfig-update-default=false \
+      --kubeconfig-switch-context=false \
+      --wait
+  $ k3d kubeconfig get "webapp-#{env}" | sed 's#https://127.0.0.1:#https://host.docker.internal:#' > "lab/out/#{env}.kubeconfig"
+  $[k3d] sed -n 's/^ *certificate-authority-data: //p' "lab/out/#{env}.kubeconfig" | base64 -d > "lab/out/#{env}-ca.crt"
+  platform(env)
+}
+
+// Installs Kong, Keycloak and PostgreSQL, and the namespace webapp with
+// its deployer, and keeps the deploy token and the database password in
+// Vault, under secret/webapp/<env>/. pgpass gets the password too, for
+// `lask cmd psql`.
+internal platform(env: Cluster) = do {
+  password = mark_secret(random_string(32))
+  $[admin(env, { "DB_PASSWORD": password })] helm upgrade --install platform lab/platform \
+      --namespace platform --create-namespace \
+      --set environment="#{env}" --set sitePort="#{site_port(env)}" \
+      --set-string db.password="$DB_PASSWORD" \
+      --wait --timeout 15m
+  token_file = "lab/out/#{env}-deployer.token"
+  $[admin(env, {})] kubectl --namespace webapp get secret deployer-token -o jsonpath='{.data.token}' | base64 -d > "#{token_file}"
+  $[vault_admin({})] vault kv put "secret/webapp/#{env}/deployer" token="@#{token_file}" && rm -f "#{token_file}"
+  $[vault_admin({ "DB_PASSWORD": password })] vault kv put "secret/webapp/#{env}/db" password="$DB_PASSWORD"
+  line = "host.docker.internal:#{db_port(env)}:webapp:webapp"
+  $[k3d_with({ "DB_PASSWORD": password })] grep -v "^#{line}:" lab/out/pgpass > lab/out/pgpass.new 2> /dev/null; \
+      printf '%s\n' "#{line}:$DB_PASSWORD" >> lab/out/pgpass.new \
+      && mv lab/out/pgpass.new lab/out/pgpass && chmod 600 lab/out/pgpass
+}
+
+// Deletes one cluster and the files cluster_up wrote for it.
+//
+// @param env  stg or prd.
+cluster_down(env: Cluster) = do {
+  $ k3d cluster delete "webapp-#{env}"
+  $[k3d] rm -f "lab/out/#{env}.kubeconfig" "lab/out/#{env}-ca.crt"
+}
+
+// Creates the whole lab: Vault and monitoring, then both clusters.
+up() = do {
+  services_up()
+  vault_setup()
+  cluster_up("stg")
+  cluster_up("prd")
+}
+
+// Deletes the whole lab.
+down() = do {
+  cluster_down("stg")
+  cluster_down("prd")
+  services_down()
+  $[k3d] rm -f lab/out/pgpass env/developer.sh env/release.sh
+}
+
+// Builds a release of the app and loads it into both clusters.
+//
+// It stands in for CI, which would build the images and push them to a
+// registry: webapp-api:<tag> and webapp-web:<tag>.
+//
+// @param tag  The release, such as v1.5.0.
+build(tag: Release) = do {
+  $ docker build --tag "webapp-api:#{tag}" api
+  $ docker build --tag "webapp-web:#{tag}" web
+  $ k3d image import "webapp-api:#{tag}" "webapp-web:#{tag}" --cluster webapp-stg --cluster webapp-prd
+}
+
+// Lists the clusters k3d runs on this machine.
+clusters() = $ k3d cluster list

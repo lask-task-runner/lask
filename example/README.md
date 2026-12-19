@@ -26,6 +26,7 @@ lask run --help     # every task in the module, from its own comments
 | [04-nextjs-e2e/](01-projects/04-nextjs-e2e) | A Next.js app whose lint, build and Playwright tests in Chromium and Firefox run the same on a laptop and in CI, with no Node or browsers installed. | Docker |
 | [05-go-supply-chain/](01-projects/05-go-supply-chain) | A signed Go release: four platforms built at once, an SBOM, a vulnerability scan and a cosign signature, in one task. | Docker |
 | [06-agent-bounds/](01-projects/06-agent-bounds) | A bounded Node project: a task an agent adds that reaches for the host and a token is refused by `lask check`, and a compromised dependency's upload is refused while the tests pass. | Docker |
+| [07-webapp-on-kube/](01-projects/07-webapp-on-kube) | A team's operations on two local Kubernetes clusters, stg and prd: deploy tokens in Vault per role, tasks bounded to their own cluster, a typed confirmation before production, and every run traced into Grafana. | Docker Desktop or Rancher Desktop |
 
 ## 02-language
 
