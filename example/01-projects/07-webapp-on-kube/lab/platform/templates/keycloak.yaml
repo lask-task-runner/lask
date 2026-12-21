@@ -19,7 +19,6 @@ data:
       "resetPasswordAllowed": false,
       "rememberMe": true,
       "bruteForceProtected": true,
-      "passwordPolicy": "length(8) and notUsername",
       "clients": [
         {
           "clientId": "webapp",

@@ -163,9 +163,13 @@ The app is a message board. A signed-in user starts threads, replies to them, an
 | `DELETE /threads/{id}/replies/{id}` | deletes a reply of your own |
 | `GET /` | the health check: whether the API reaches its database |
 
+| The board | A thread |
+| --- | --- |
+| ![The board: a form to start a thread, and the threads, most recently active first, with their authors and reply counts](images/board.png) | ![A thread with two replies: delete buttons appear only on the signed-in user's own posts](images/thread.png) |
+
 The app is for signed-in users only. Before sign-in, the GUI shows a sign-in screen and calls no API. The API refuses the board's `/threads` routes without a valid Keycloak token, and only its health check at `/api/` is open, for the smoke test. Each cluster has its own Keycloak, so an account on staging is not an account on production. A user can be added in three ways:
 
-- **Self-registration.** "Create account" on the sign-in screen opens Keycloak's registration form. "Register" on Keycloak's sign-in page does the same. It asks for a username, an email address and a password of at least 8 characters. The lab has no mail server, so the address is not verified and there is no password reset by mail.
+- **Self-registration.** "Create account" on the sign-in screen opens Keycloak's registration form. "Register" on Keycloak's sign-in page does the same. It asks for a username, an email address and a password. The lab has no mail server, so the address is not verified and there is no password reset by mail.
 - **The admin console.** At https://localhost:8443/auth/admin, sign in as `admin` / `admin`, switch to the realm `webapp`, and open Users → Create new user. Set a password on the user's Credentials tab, with "Temporary" off.
 - **From the command line**, with Keycloak's own CLI in the cluster:
 
@@ -178,6 +182,10 @@ The app is for signed-in users only. Before sign-in, the GUI shows a sign-in scr
   ```
 
   `--temporary` makes Alice choose a new password at her first sign-in.
+
+| Signed out | Create account |
+| --- | --- |
+| ![The sign-in screen: only "Sign in" and "Create account"](images/signin.png) | ![Keycloak's registration form for the realm webapp](images/register.png) |
 
 A production realm would usually turn self-registration off and add users from the company's directory. Here it is on, so that anyone trying the lab can sign up.
 
@@ -295,6 +303,12 @@ Grafana has two dashboards, under Webapp:
 | **Webapp API** | Requests, availability, 5xx errors, rejected sign-ins (401), p95 latency and signed-in users. Requests per second by environment and by route. Responses by status code. Signed-in users over time. Error rate, and 4xx by route. Latency (p50, p95, p99) by environment, and p95 by route. Failed or slow requests, each opening its trace. Environment and route filters. Each `deploy_stg`, `deploy_prd` and `rollback_prd` run is a marker on every panel, with who ran it and how it ended. |
 
 When a panel moves, the marker next to it says which release caused it.
+
+![The Deploys dashboard after the routine above, filtered to alice and bob: deploys to both clusters, a production deploy denied to the developer, a rollback, the time spent in each step, and the runs as traces](images/grafana-deploys.png)
+
+![The Webapp API dashboard: requests, availability, rejected sign-ins and signed-in users, traffic by route and status code, with the deploys as markers](images/grafana-api.png)
+
+The counts come from `increase(...[range] anchored)`, without extrapolation, and Prometheus runs with `created-timestamp-zero-ingestion`. A span-metrics counter is born at 1, and without a zero before it, a task's first run, which is most deploys, would not be counted. The collector flushes the span metrics every 15 seconds, so a one-minute rate has samples to work with.
 
 When production goes wrong, the trace says what the deploy did, and kubectl says what the cluster is doing now:
 
@@ -541,3 +555,4 @@ Everything passed, and the release is still wrong. At 14:05, the API's error rat
 | [charts/webapp/](charts/webapp) | the Helm chart for the API and the GUI, with values for each cluster |
 | [api/](api), [web/](web) | the message board, as an HTTP server and a static site: the API checks Keycloak's tokens, keeps threads and replies in PostgreSQL and sends its traces, and the GUI signs in with Keycloak |
 | [monitoring/](monitoring) | the configuration of the OTel Collector, Tempo, Loki, Prometheus and Grafana, with its dashboards |
+| [images/](images) | the screenshots in this README: the board and the dashboards, after the routine above |
