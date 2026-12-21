@@ -51,37 +51,45 @@ class HandleTest(unittest.TestCase):
         self.assertEqual(event["requestContext"]["http"]["method"], "GET")
 
     @patch("server.lambda_handler", return_value=OK)
-    def test_orders_without_token_is_401(self, handler):
-        response = self.call("GET", "/orders")
+    def test_threads_without_token_is_401(self, handler):
+        response = self.call("GET", "/threads")
         self.assertEqual(response["statusCode"], 401)
         self.assertEqual(json.loads(response["body"])["error"], "missing bearer token")
         self.assertEqual(response["headers"]["WWW-Authenticate"], "Bearer")
         handler.assert_not_called()
 
     @patch("server.lambda_handler", return_value=OK)
-    def test_order_by_id_without_token_is_401(self, handler):
-        response = self.call("DELETE", "/orders/1")
+    def test_thread_by_id_without_token_is_401(self, handler):
+        response = self.call("DELETE", "/threads/1")
         self.assertEqual(response["statusCode"], 401)
         handler.assert_not_called()
 
     @patch("server.lambda_handler", return_value=OK)
     def test_valid_token_reaches_handler(self, handler):
-        response = self.call("GET", "/orders/", f"Bearer {make_token()}")
+        response = self.call("GET", "/threads/", f"Bearer {make_token(preferred_username='alice')}")
         self.assertEqual(response["statusCode"], 200)
-        self.assertEqual(handler.call_args.args[0]["rawPath"], "/orders")
+        event = handler.call_args.args[0]
+        self.assertEqual(event["rawPath"], "/threads")
+        claims = event["requestContext"]["authorizer"]["jwt"]["claims"]
+        self.assertEqual((claims["sub"], claims["preferred_username"]), ("user-1", "alice"))
+
+    @patch("server.lambda_handler", return_value=OK)
+    def test_health_gets_no_claims(self, handler):
+        self.call("GET", "/", f"Bearer {make_token()}")
+        self.assertNotIn("authorizer", handler.call_args.args[0]["requestContext"])
 
     @patch("server.lambda_handler", return_value=OK)
     def test_valid_token_names_the_user_on_the_span(self, handler):
         span = MagicMock()
         with patch("server.trace.get_current_span", return_value=span):
-            self.call("GET", "/orders", f"Bearer {make_token(sub='user-42')}")
+            self.call("GET", "/threads", f"Bearer {make_token(sub='user-42')}")
         span.set_attribute.assert_called_once_with("enduser.id", "user-42")
 
     @patch("server.lambda_handler", return_value=OK)
     def test_query_string_is_split_off(self, handler):
-        self.call("GET", "/orders?limit=5", f"Bearer {make_token()}")
+        self.call("GET", "/threads?limit=5", f"Bearer {make_token()}")
         event = handler.call_args.args[0]
-        self.assertEqual(event["rawPath"], "/orders")
+        self.assertEqual(event["rawPath"], "/threads")
         self.assertEqual(event["rawQueryString"], "limit=5")
 
     @patch("server.lambda_handler", return_value=OK)
@@ -94,20 +102,20 @@ class HandleTest(unittest.TestCase):
         }
         for name, token in cases.items():
             with self.subTest(name):
-                response = self.call("GET", "/orders", f"Bearer {token}")
+                response = self.call("GET", "/threads", f"Bearer {token}")
                 self.assertEqual(response["statusCode"], 401)
         handler.assert_not_called()
 
     @patch("server.lambda_handler", return_value=OK)
     def test_non_bearer_scheme_is_401(self, handler):
-        response = self.call("GET", "/orders", f"Basic {make_token()}")
+        response = self.call("GET", "/threads", f"Basic {make_token()}")
         self.assertEqual(response["statusCode"], 401)
         handler.assert_not_called()
 
     @patch("server.lambda_handler", return_value=OK)
     def test_unconfigured_auth_fails_closed(self, handler):
         with patch.dict(os.environ, {"OIDC_ISSUER": ""}):
-            response = self.call("GET", "/orders", f"Bearer {make_token()}")
+            response = self.call("GET", "/threads", f"Bearer {make_token()}")
         self.assertEqual(response["statusCode"], 503)
         handler.assert_not_called()
 
@@ -122,14 +130,17 @@ class RouteTest(unittest.TestCase):
     def test_route_of(self):
         self.assertEqual(server.route_of("/"), "/")
         self.assertEqual(server.route_of("/anything"), "/")
-        self.assertEqual(server.route_of("/orders"), "/orders")
-        self.assertEqual(server.route_of("/orders/42"), "/orders/{id}")
+        self.assertEqual(server.route_of("/threads"), "/threads")
+        self.assertEqual(server.route_of("/threads/42"), "/threads/{id}")
+        self.assertEqual(server.route_of("/threads/42/replies"), "/threads/{id}/replies")
+        self.assertEqual(server.route_of("/threads/42/replies/7"), "/threads/{id}/replies/{id}")
+        self.assertEqual(server.route_of("/threads/1/2/3/4"), "/threads/...")
 
     def test_requires_auth(self):
         self.assertFalse(server.requires_auth("/"))
-        self.assertFalse(server.requires_auth("/ordersx"))
-        self.assertTrue(server.requires_auth("/orders"))
-        self.assertTrue(server.requires_auth("/orders/1"))
+        self.assertFalse(server.requires_auth("/threadsx"))
+        self.assertTrue(server.requires_auth("/threads"))
+        self.assertTrue(server.requires_auth("/threads/1/replies"))
 
 
 @patch.dict(os.environ, AUTH_ENV)
@@ -156,8 +167,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["database"], "not configured")
 
-    def test_orders_needs_token(self):
-        status, body = self.request("GET", "/orders")
+    def test_threads_needs_token(self):
+        status, body = self.request("GET", "/threads")
         self.assertEqual(status, 401)
         self.assertIn("error", json.loads(body))
 
@@ -165,9 +176,9 @@ class ServerTest(unittest.TestCase):
         # With no database the handler answers 503 after validating input.
         status, body = self.request(
             "POST",
-            "/orders",
+            "/threads",
             headers={"Authorization": f"Bearer {make_token()}", "Content-Type": "application/json"},
-            body=json.dumps({"item": "Widget", "quantity": 1}),
+            body=json.dumps({"title": "Hello", "body": "First post"}),
         )
         self.assertEqual(status, 503)
         self.assertEqual(json.loads(body)["error"], "database not configured")

@@ -117,29 +117,11 @@ button.secondary:hover:not(:disabled) {
   margin-bottom: 1.5rem;
 }
 
-/* Health summary -------------------------------------------------------- */
+/* API health, at the foot of the page ---------------------------------- */
 
-.health {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
-  margin: 0;
-}
-
-.health div {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-}
-
-.health dt {
-  color: var(--muted);
+footer.health {
+  margin-top: 2rem;
   font-size: 0.85rem;
-}
-
-.health dd {
-  margin: 0;
-  font-weight: 600;
 }
 
 .badge {
@@ -157,17 +139,16 @@ button.secondary:hover:not(:disabled) {
   color: var(--ok-text);
 }
 
-/* Order form ------------------------------------------------------------ */
+/* Post forms ------------------------------------------------------------ */
 
-.order-form {
+.post-form {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  flex-direction: column;
+  align-items: stretch;
   gap: 0.75rem;
-  margin-bottom: 1.25rem;
 }
 
-.order-form label {
+.post-form label {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -175,11 +156,12 @@ button.secondary:hover:not(:disabled) {
   color: var(--muted);
 }
 
-.order-form label:first-child {
-  flex: 1 1 12rem;
+.post-form button {
+  align-self: flex-start;
 }
 
-input {
+input,
+textarea {
   padding: 0.45rem 0.6rem;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -189,13 +171,15 @@ input {
   font-size: 0.95rem;
 }
 
-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+textarea {
+  resize: vertical;
+  line-height: 1.5;
 }
 
-.qty input {
-  width: 6rem;
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 button {
@@ -227,40 +211,69 @@ button:disabled {
   background: var(--danger-bg);
 }
 
-/* Orders table ---------------------------------------------------------- */
+/* Threads and replies --------------------------------------------------- */
 
-.table-wrap {
-  overflow-x: auto;
+.threads,
+.replies {
+  list-style: none;
+  margin: 0 0 1.25rem;
+  padding: 0;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.92rem;
-}
-
-th,
-td {
-  padding: 0.55rem 0.7rem;
-  text-align: left;
+.threads li,
+.replies li {
+  padding: 0.75rem 0;
   border-bottom: 1px solid var(--border);
-  white-space: nowrap;
 }
 
-th {
-  font-size: 0.78rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  border-bottom-width: 2px;
-}
-
-tbody tr:last-child td {
+.threads li:last-child,
+.replies li:last-child {
   border-bottom: none;
 }
 
-td.num {
-  font-variant-numeric: tabular-nums;
+.threads a {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.threads a:hover {
+  color: var(--accent);
+}
+
+.byline {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+}
+
+.author {
+  font-weight: 600;
+}
+
+.you {
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  font-size: 0.75rem;
+}
+
+.post h2 {
+  margin-bottom: 0.25rem;
+}
+
+.post-body {
+  margin: 0.75rem 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.back {
+  display: inline-block;
+  margin-bottom: 1rem;
+  color: var(--accent);
+  text-decoration: none;
 }
 
 /* Status messages ------------------------------------------------------- */

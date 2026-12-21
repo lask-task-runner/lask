@@ -304,7 +304,7 @@
       "id": 5,
       "type": "stat",
       "title": "Rejected sign-ins (401)",
-      "description": "/orders requests without a valid Keycloak token: expired sessions, or someone calling the API directly.",
+      "description": "Board requests (/threads...) without a valid Keycloak token: expired sessions, or someone calling the API directly.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

@@ -3,7 +3,7 @@
 Each request becomes an HTTP API (payload format 2.0) event for
 handler.lambda_handler, so the handler stays the same code the Lambda
 version of this app runs. Kong strips the `/api` prefix before the request
-gets here, so the routes are `/` (health) and `/orders...`.
+gets here, so the routes are `/` (health) and the board's `/threads...`.
 
 Environment:
   OIDC_ISSUER     issuer every token must carry (the Keycloak realm URL)
@@ -61,17 +61,26 @@ def setup_tracing():
 tracer = trace.get_tracer("webapp-api")
 
 
+# The board's route templates, by the number of path segments.
+_BOARD_ROUTES = {
+    1: "/threads",
+    2: "/threads/{id}",
+    3: "/threads/{id}/replies",
+    4: "/threads/{id}/replies/{id}",
+}
+
+
 def route_of(path):
-    """The route template for a span name: `/`, `/orders` or `/orders/{id}`."""
-    if path == "/orders":
-        return "/orders"
-    if path.startswith("/orders/"):
-        return "/orders/{id}"
-    return "/"
+    """The route template for a span name, such as `/threads/{id}`, so that
+    the metrics have one series per route rather than one per post."""
+    parts = path.strip("/").split("/")
+    if parts[0] != "threads":
+        return "/"
+    return _BOARD_ROUTES.get(len(parts), "/threads/...")
 
 
 def requires_auth(path):
-    return path == "/orders" or path.startswith("/orders/")
+    return path.strip("/").split("/")[0] == "threads"
 
 
 @functools.lru_cache(maxsize=1)
@@ -82,14 +91,15 @@ def jwks_client():
 
 
 def check_token(authorization):
-    """Returns None when the bearer token is valid, else (status, message)."""
+    """Returns (claims, None) when the bearer token is valid, else
+    (None, (status, message))."""
     issuer = os.environ.get("OIDC_ISSUER")
     if not issuer or not os.environ.get("OIDC_JWKS_URL"):
-        return 503, "authentication not configured"
+        return None, (503, "authentication not configured")
 
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
-        return 401, "missing bearer token"
+        return None, (401, "missing bearer token")
 
     try:
         key = jwks_client().get_signing_key_from_jwt(token.strip())
@@ -103,14 +113,14 @@ def check_token(authorization):
             options={"verify_aud": False},
         )
     except jwt.PyJWKClientConnectionError:
-        return 503, "cannot fetch signing keys"
+        return None, (503, "cannot fetch signing keys")
     except (jwt.InvalidTokenError, jwt.PyJWKClientError):
-        return 401, "invalid token"
+        return None, (401, "invalid token")
     # Who made the request, for the dashboard's signed-in users: Keycloak's
     # opaque user id, not the email address.
     if claims.get("sub"):
         trace.get_current_span().set_attribute("enduser.id", claims["sub"])
-    return None
+    return claims, None
 
 
 def json_response(status, body):
@@ -129,8 +139,9 @@ def handle(method, raw_path, headers, body):
     """
     path = urlsplit(raw_path).path.rstrip("/") or "/"
 
+    claims = None
     if requires_auth(path):
-        denied = check_token(headers.get("Authorization"))
+        claims, denied = check_token(headers.get("Authorization"))
         if denied is not None:
             status, message = denied
             response = json_response(status, {"error": message})
@@ -147,6 +158,9 @@ def handle(method, raw_path, headers, body):
         "body": body,
         "isBase64Encoded": False,
     }
+    if claims is not None:
+        # Where API Gateway's JWT authorizer puts the verified claims.
+        event["requestContext"]["authorizer"] = {"jwt": {"claims": claims}}
     try:
         return lambda_handler(event, None)
     except Exception as exc:  # noqa: BLE001 - never drop the connection

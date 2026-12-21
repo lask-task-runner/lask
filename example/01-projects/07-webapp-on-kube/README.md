@@ -1,6 +1,6 @@
 # Web app on Kubernetes: operating it with Lask
 
-The web app of [02-webapp-on-aws](../02-webapp-on-aws), an API and a GUI, run the way a small team would run it in production. There is a staging and a production cluster. Credentials are kept in Vault. Sign-in goes through Keycloak, behind Kong. Every deploy is visible in Grafana. It all runs on one machine, so you can try every step, including the ones that are supposed to fail.
+A message board, an API and a GUI grown from the app of [02-webapp-on-aws](../02-webapp-on-aws), run the way a small team would run it in production. There is a staging and a production cluster. Credentials are kept in Vault. Sign-in goes through Keycloak, behind Kong. Every deploy is visible in Grafana. It all runs on one machine, so you can try every step, including the ones that are supposed to fail.
 
 ![Architecture: Lask deploys to the stg k3d cluster and is denied by egress when it reaches for prd; Lask reads the stg deploy token from Vault, which also keeps the DB password the lab gives the API; Lask and the API send telemetry over OTLP to the OTel Collector, which exports to Tempo, Loki and Prometheus for Grafana](arch.drawio.svg)
 
@@ -151,7 +151,19 @@ Then, in a browser:
 
 Each cluster runs Kong in front of the API and the GUI, Keycloak for sign-in, and PostgreSQL, in the namespace `platform` ([lab/platform](lab/platform)). The app is deployed to the namespace `webapp`. The deploy token in Vault belongs to the service account `deployer`, an admin of `webapp` and of nothing else. The lab generates each cluster's database password, keeps it in Vault at `secret/webapp/<env>/db`, and gives it to the API as the Secret `webapp-db`.
 
-The app is for signed-in users only. Before sign-in, the GUI shows a sign-in screen and calls no API. The API refuses `/orders` without a valid Keycloak token, and only its health check at `/api/` is open, for the smoke test. Each cluster has its own Keycloak, so an account on staging is not an account on production. A user can be added in three ways:
+The app is a message board. A signed-in user starts threads, replies to them, and deletes their own posts. The API takes the author from the Keycloak token, not from the request, and answers 403 to anyone deleting someone else's post:
+
+| Route (under `/api`) | |
+| --- | --- |
+| `GET /threads` | the threads, the most recently active first, with their reply counts |
+| `POST /threads` | starts a thread: `{"title": ..., "body": ...}`, up to 100 and 2000 characters |
+| `GET /threads/{id}` | a thread and its replies |
+| `DELETE /threads/{id}` | deletes a thread of your own, with its replies |
+| `POST /threads/{id}/replies` | replies: `{"body": ...}` |
+| `DELETE /threads/{id}/replies/{id}` | deletes a reply of your own |
+| `GET /` | the health check: whether the API reaches its database |
+
+The app is for signed-in users only. Before sign-in, the GUI shows a sign-in screen and calls no API. The API refuses the board's `/threads` routes without a valid Keycloak token, and only its health check at `/api/` is open, for the smoke test. Each cluster has its own Keycloak, so an account on staging is not an account on production. A user can be added in three ways:
 
 - **Self-registration.** "Create account" on the sign-in screen opens Keycloak's registration form. "Register" on Keycloak's sign-in page does the same. It asks for a username, an email address and a password of at least 8 characters. The lab has no mail server, so the address is not verified and there is no password reset by mail.
 - **The admin console.** At https://localhost:8443/auth/admin, sign in as `admin` / `admin`, switch to the realm `webapp`, and open Users → Create new user. Set a password on the user's Credentials tab, with "Temporary" off.
@@ -203,6 +215,7 @@ Between the steps, `lask cmd kubectl` shows what the cluster is doing, such as w
 $ lask cmd kubectl --context k3d-webapp-stg -n webapp get pods
 $ lask cmd kubectl --context k3d-webapp-stg -n webapp rollout status deploy/api
 $ lask cmd psql service=stg -c '\dt'      # the app's tables
+$ lask cmd psql service=stg -c 'select id, title, author_name from threads'
 ```
 
 **Check.** `lask check` reads the whole file, and every library it calls, before anything runs. It checks:
@@ -526,5 +539,5 @@ Everything passed, and the release is still wrong. At 14:05, the API's error rat
 | [lab/pg_service.conf](lab/pg_service.conf) | the two databases, as psql services |
 | `lab/out/`, `env/` | what `lask run k3s up` writes: kubeconfigs, CA certificates, pgpass, and each role's environment file. Git ignores them |
 | [charts/webapp/](charts/webapp) | the Helm chart for the API and the GUI, with values for each cluster |
-| [api/](api), [web/](web) | the app of [02-webapp-on-aws](../02-webapp-on-aws), as an HTTP server and a static site: the API checks Keycloak's tokens and sends its traces, and the GUI signs in with Keycloak |
+| [api/](api), [web/](web) | the message board, as an HTTP server and a static site: the API checks Keycloak's tokens, keeps threads and replies in PostgreSQL and sends its traces, and the GUI signs in with Keycloak |
 | [monitoring/](monitoring) | the configuration of the OTel Collector, Tempo, Loki, Prometheus and Grafana, with its dashboards |
