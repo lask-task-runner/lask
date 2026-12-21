@@ -133,8 +133,9 @@ Then, in a browser:
 
 | | |
 | --- | --- |
-| https://localhost:8443 | the app in staging. Sign in as `demo` / `demo`. The certificate is self-signed |
+| https://localhost:8443 | the app in staging. Sign in as `demo` / `demo`, or create an account (see below). The certificate is self-signed |
 | https://localhost:9443 | the app in production |
+| https://localhost:8443/auth/admin | Keycloak's admin console for staging, as `admin` / `admin`; `:9443` for production |
 | http://localhost:3000 | Grafana: the "Deploys" and "Webapp API" dashboards, under Webapp |
 
 `lask run k3s up` creates the environment that a real team would already have:
@@ -149,6 +150,24 @@ Then, in a browser:
 | Vault AppRole that can read it | `webapp-stg-deployer` | `webapp-prd-deployer` |
 
 Each cluster runs Kong in front of the API and the GUI, Keycloak for sign-in, and PostgreSQL, in the namespace `platform` ([lab/platform](lab/platform)). The app is deployed to the namespace `webapp`. The deploy token in Vault belongs to the service account `deployer`, an admin of `webapp` and of nothing else. The lab generates each cluster's database password, keeps it in Vault at `secret/webapp/<env>/db`, and gives it to the API as the Secret `webapp-db`.
+
+The app is for signed-in users only. Before sign-in, the GUI shows a sign-in screen and calls no API. The API refuses `/orders` without a valid Keycloak token, and only its health check at `/api/` is open, for the smoke test. Each cluster has its own Keycloak, so an account on staging is not an account on production. A user can be added in three ways:
+
+- **Self-registration.** "Create account" on the sign-in screen opens Keycloak's registration form. "Register" on Keycloak's sign-in page does the same. It asks for a username, an email address and a password of at least 8 characters. The lab has no mail server, so the address is not verified and there is no password reset by mail.
+- **The admin console.** At https://localhost:8443/auth/admin, sign in as `admin` / `admin`, switch to the realm `webapp`, and open Users → Create new user. Set a password on the user's Credentials tab, with "Temporary" off.
+- **From the command line**, with Keycloak's own CLI in the cluster:
+
+  ```console
+  $ lask cmd kubectl --context k3d-webapp-stg -n platform exec deploy/keycloak -- sh -c '
+      kcadm=/opt/keycloak/bin/kcadm.sh
+      $kcadm config credentials --config /tmp/kcadm.config --server http://localhost:8080/auth --realm master --user admin --password admin &&
+      $kcadm create users --config /tmp/kcadm.config -r webapp -s username=alice -s email=alice@example.com -s enabled=true &&
+      $kcadm set-password --config /tmp/kcadm.config -r webapp --username alice --new-password "change-me-now" --temporary'
+  ```
+
+  `--temporary` makes Alice choose a new password at her first sign-in.
+
+A production realm would usually turn self-registration off and add users from the company's directory. Here it is on, so that anyone trying the lab can sign up.
 
 The clusters' certificates name `host.docker.internal`, and their admin kubeconfigs are written to `lab/out/`, which git ignores. Vault and the monitoring stack run beside the clusters on the host's Docker ([lab/compose.yaml](lab/compose.yaml)), and both clusters share them.
 
@@ -253,7 +272,16 @@ Lask sends the **traces and logs** of every run over OTLP/HTTP to the OTel Colle
 - **`lask cmd` runs are traced too.** `lask cmd kubectl ...` is a trace whose root span is `lask cmd kubectl`, with the arguments and the exit code. Grafana shows who looked at what, next to who deployed what.
 - **Metrics come from the spans.** Lask does not send metrics itself. The collector's `spanmetrics` connector counts the spans and times them, and Prometheus stores the result: deploys per week, failure rate, and how long a production deploy takes, by task and by outcome.
 
-The API sends its own traces to the same collector, and the same connector turns them into its request rate, error rate and latency, so a deploy and its effect on the app are on one dashboard. Grafana's "Webapp API" dashboard marks each `deploy_stg`, `deploy_prd` and `rollback_prd` run on its panels, with who ran it. When a panel moves, the marker next to it says which release caused it.
+The API sends its own traces to the same collector, and the same connector turns them into its request rate, error rate and latency, so a deploy and its effect on the app are on one dashboard. Each request's span carries its response code and the Keycloak id of the signed-in user, never the email address.
+
+Grafana has two dashboards, under Webapp:
+
+| Dashboard | Panels |
+| --- | --- |
+| **Deploys** | Deploys to stg and prd, rollbacks, failures, success rate and the p95 production deploy for the selected range. Deploys and rollbacks by task, outcome and person. Every `lask run` and `lask cmd` by person and by task. Deploy duration (p50, p95). The time spent in each function and program (`rollout`, `smoke`, `helm`, `curl`). The steps that failed. Recent and failed runs, each opening its trace. Lask's warnings and errors, and all its output, from Loki. A person filter and a log search box. |
+| **Webapp API** | Requests, availability, 5xx errors, rejected sign-ins (401), p95 latency and signed-in users. Requests per second by environment and by route. Responses by status code. Signed-in users over time. Error rate, and 4xx by route. Latency (p50, p95, p99) by environment, and p95 by route. Failed or slow requests, each opening its trace. Environment and route filters. Each `deploy_stg`, `deploy_prd` and `rollback_prd` run is a marker on every panel, with who ran it and how it ended. |
+
+When a panel moves, the marker next to it says which release caused it.
 
 When production goes wrong, the trace says what the deploy did, and kubectl says what the cluster is doing now:
 
@@ -474,7 +502,7 @@ Everything passed, and the release is still wrong. At 14:05, the API's error rat
   - Vault runs in dev mode: in memory, unsealed, with a root token that the lab uses for setup.
   - The certificates are self-signed, and the smoke test does not verify them.
   - Telemetry goes to the collector over plain, unauthenticated HTTP.
-  - Keycloak's administrator is `admin` / `admin`, its one user is `demo` / `demo`, and Grafana lets anyone in as an administrator.
+  - Keycloak's administrator is `admin` / `admin`, there is a `demo` / `demo` user, anyone can register without verifying an email address, and Grafana lets anyone in as an administrator.
   - The images of a release are built on this machine and loaded into the clusters, instead of being pushed to a registry by CI.
 - **`lask cmd kubectl` and `lask cmd psql` are the lab's administrator.** They use the admin kubeconfigs and the app's database user, so they can change either cluster and its data, and `within` does not bound them. A real team would give each person credentials of their own, read-only for production, and keep changes in the tasks.
 - **Lask bounds its own tasks, not the people holding the tokens.** A developer can read the staging token from Vault and use Helm by hand. Vault and RBAC still keep that within staging.

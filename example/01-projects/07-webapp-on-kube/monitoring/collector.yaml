@@ -16,14 +16,20 @@ processors:
 connectors:
   # A count and a duration histogram for every span, by service, span
   # name and status: deploys per week, failure rate, how long a deploy
-  # takes, and the API's request and error rates.
+  # takes, and the API's request and error rates. The dimensions add
+  # who ran a task (user), which cluster (deployment.environment), the
+  # API's response code and the signed-in user's Keycloak id
+  # (enduser.id). enduser.id grows a series per user: fine for a lab,
+  # sample or drop it for a large user base.
   spanmetrics:
     histogram:
       explicit:
-        buckets: [10ms, 50ms, 100ms, 500ms, 1s, 5s, 10s, 30s, 1m, 2m, 5m]
+        buckets: [10ms, 50ms, 100ms, 250ms, 500ms, 1s, 5s, 10s, 30s, 1m, 2m, 5m]
     dimensions:
       - name: deployment.environment
       - name: user
+      - name: http.response.status_code
+      - name: enduser.id
 
 exporters:
   otlp/tempo:

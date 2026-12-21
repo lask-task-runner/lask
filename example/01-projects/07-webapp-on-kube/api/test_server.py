@@ -71,6 +71,13 @@ class HandleTest(unittest.TestCase):
         self.assertEqual(handler.call_args.args[0]["rawPath"], "/orders")
 
     @patch("server.lambda_handler", return_value=OK)
+    def test_valid_token_names_the_user_on_the_span(self, handler):
+        span = MagicMock()
+        with patch("server.trace.get_current_span", return_value=span):
+            self.call("GET", "/orders", f"Bearer {make_token(sub='user-42')}")
+        span.set_attribute.assert_called_once_with("enduser.id", "user-42")
+
+    @patch("server.lambda_handler", return_value=OK)
     def test_query_string_is_split_off(self, handler):
         self.call("GET", "/orders?limit=5", f"Bearer {make_token()}")
         event = handler.call_args.args[0]

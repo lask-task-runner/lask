@@ -95,7 +95,7 @@ def check_token(authorization):
         key = jwks_client().get_signing_key_from_jwt(token.strip())
         # Keycloak's default audience is `account`, so only the signature,
         # expiry and issuer are checked.
-        jwt.decode(
+        claims = jwt.decode(
             token.strip(),
             key.key,
             algorithms=["RS256"],
@@ -106,6 +106,10 @@ def check_token(authorization):
         return 503, "cannot fetch signing keys"
     except (jwt.InvalidTokenError, jwt.PyJWKClientError):
         return 401, "invalid token"
+    # Who made the request, for the dashboard's signed-in users: Keycloak's
+    # opaque user id, not the email address.
+    if claims.get("sub"):
+        trace.get_current_span().set_attribute("enduser.id", claims["sub"])
     return None
 
 
