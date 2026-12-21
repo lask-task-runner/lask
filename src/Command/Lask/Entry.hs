@@ -95,10 +95,13 @@ runRootCommand given = do
 
 -- | The common options of a command that reads the entry module. @fmt@
 -- formats files whether or not one is there, @deps@ works on
--- @lask.json@, and @secrets@ on the environment variables too.
+-- @lask.json@, and @secrets@ on the environment variables too. @repl@
+-- starts from an empty module when none is found (spec 11.9), but not
+-- when @--module@ names one that is not there.
 needsEntry :: RootCommand -> Maybe CommonOpts
 needsEntry cmd = case cmd of
   CmdFmt _ -> Nothing
+  CmdRepl o | not (optModuleGiven o) -> Nothing
   CmdDepsList _ -> Nothing
   CmdDepsGraph {} -> Nothing
   CmdDepsAdd {} -> Nothing

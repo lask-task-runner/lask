@@ -3575,7 +3575,7 @@ lask <subcommand> [options]
 
 Common options:
 
-- `--module <path>`: specifies the target module for execution. When unspecified, it is `main.lask` in the execution directory or, when that has none, in the nearest directory above it that has one, so that a task can be run from any directory of its project. The directory of the entry module is the base directory, against which paths, the mount and `lask.json` resolve (10.5), not the execution directory, so a task behaves the same from anywhere in the project; diagnostics name the module relative to the execution directory (`../main.lask`). No `main.lask` up to the root is `E-CLI-USAGE`, as is a `--module` that names no file; `--module` is not looked for above. `fmt`, `deps` and `secrets` do not need the module: without one, `fmt` formats the execution directory, `deps` works on its `lask.json`, and `secrets` on the environment variables alone (11.10).
+- `--module <path>`: specifies the target module for execution. When unspecified, it is `main.lask` in the execution directory or, when that has none, in the nearest directory above it that has one, so that a task can be run from any directory of its project. The directory of the entry module is the base directory, against which paths, the mount and `lask.json` resolve (10.5), not the execution directory, so a task behaves the same from anywhere in the project; diagnostics name the module relative to the execution directory (`../main.lask`). No `main.lask` up to the root is `E-CLI-USAGE`, as is a `--module` that names no file; `--module` is not looked for above. `fmt`, `deps`, `secrets` and `repl` do not need the module: without one, `fmt` formats the execution directory, `deps` works on its `lask.json`, `secrets` on the environment variables alone (11.10), and `repl` starts from an empty module (11.9).
 - `--output <text|json|pretty-json>`: what is written to **stdout**: the evaluation result of `eval`, and the report of a command — the diagnostics of `check`, the tables of `envs`, `deps`, `secrets` and `sync`, the list of `fmt`, and help (11.6). `json` is compact JSON and `pretty-json` the same JSON indented. Its default is `json` for the evaluation result of `eval`, which is meant to be read by another program, and `text` for every report and for help. `run` and `cmd` write no result of their own (11.3), so it applies to them only for help.
 - `--log-format <text|json>`: what is written to **stderr**: logs, the command execution log, diagnostics and execution events (Chapter 12). `json` is JSON Lines, one object per line (12.2). The default is `text`.
 - The two are independent, one per stream, so that a CI job can read the logs of a run as JSON Lines while what it prints stays text, or the other way round.
@@ -4378,6 +4378,8 @@ $ lask cmd go test ./... > report.txt
 ### 11.9 Interactive Session (`repl`)
 
 `repl` reads the target module once at start and then accepts one input per line. Each input is a session command, a top-level declaration, or an expression.
+
+When `--module` is not given and no `main.lask` is found (11.1), the session starts from an empty module: its target module is `main.lask` in the execution directory, which is the base directory (10.5), and the session holds only the built-ins and what is typed at the prompt. Once that file is written, `:reload` reads it. A `--module` that names no file is still `E-CLI-USAGE`.
 
 Input rules:
 

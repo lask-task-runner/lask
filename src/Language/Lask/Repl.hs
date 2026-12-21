@@ -23,6 +23,7 @@ where
 
 import Control.Exception (catch, finally, try)
 import qualified Data.Map.Strict as Map
+import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -149,6 +150,10 @@ runRepl modulePath = do
       then TIO.readFile modulePath
       else pure ""
   putStrLn "lask repl — :help for help, :reload to reload, :quit to exit"
+  -- Without a module the session is the built-ins and what is typed
+  -- (spec 11.9); writing the file and reloading brings it in.
+  unless exists $
+    putStrLn ("No " <> takeFileName modulePath <> " here: starting from an empty module; :reload reads it once it exists.")
   -- One run for the whole session, so a secret a line registered stays
   -- masked in the lines after it (spec 12.8).
   rt <- newRuntime
