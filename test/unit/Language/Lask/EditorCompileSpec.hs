@@ -108,6 +108,23 @@ spec = describe "compileText" . before newEditorCache $ do
       -- The project reads it the same way.
       codes <$> compileFile entry `shouldReturn` []
 
+  -- The project file's confirmations name functions of the project's
+  -- main.lask (spec chapter 5); a module it imports, checked on its
+  -- own, is not checked against them.
+  it "checks a module in a subdirectory without the confirmations of its project" $ \cache ->
+    withSystemTempDirectory "lask-editor" $ \dir -> do
+      let entry = dir </> "main.lask"
+          sub = dir </> "lab" </> "k3s.lask"
+          buffer = "export up() = 1\n"
+      T.writeFile (dir </> "lask.json") "{\"confirm\": {\"deploy_prd\": {}}}\n"
+      T.writeFile entry "export * as k3s from \"./lab/k3s.lask\"\nexport deploy_prd() = 1\n"
+      createDirectoryIfMissing True (dir </> "lab")
+      T.writeFile sub buffer
+      codes <$> compileText cache sub buffer `shouldReturn` []
+      codes <$> compileText cache entry "export * as k3s from \"./lab/k3s.lask\"\nexport deploy_prd() = 1\n" `shouldReturn` []
+      -- The project's main.lask is still checked against them.
+      codes <$> compileText cache entry "export * as k3s from \"./lab/k3s.lask\"\n" `shouldReturn` [EModuleConfirmTarget]
+
   -- A directory with a main.lask of its own is a project of its own,
   -- whose project file declares no dependency.
   it "checks a module beside a main.lask of its own as that project" $ \cache ->
