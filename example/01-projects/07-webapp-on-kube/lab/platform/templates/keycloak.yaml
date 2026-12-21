@@ -1,5 +1,7 @@
 # Keycloak, in dev mode, under /auth behind Kong. The realm `webapp` has
 # the public client the GUI signs in with, and one user, demo / demo.
+# Anyone can register an account from the sign-in page; the lab has no mail
+# server, so there is no email verification and no password reset by mail.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,6 +12,14 @@ data:
       "realm": "webapp",
       "enabled": true,
       "sslRequired": "external",
+      "registrationAllowed": true,
+      "loginWithEmailAllowed": true,
+      "duplicateEmailsAllowed": false,
+      "verifyEmail": false,
+      "resetPasswordAllowed": false,
+      "rememberMe": true,
+      "bruteForceProtected": true,
+      "passwordPolicy": "length(8) and notUsername",
       "clients": [
         {
           "clientId": "webapp",

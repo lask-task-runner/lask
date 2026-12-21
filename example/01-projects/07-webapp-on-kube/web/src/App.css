@@ -92,12 +92,21 @@ button.secondary:hover:not(:disabled) {
   color: var(--accent);
 }
 
-.signin {
+.signin-page {
+  max-width: 24rem;
+  padding-top: 18vh;
+  text-align: center;
+}
+
+.signin h1 {
+  margin-bottom: 0.5rem;
+}
+
+.signin-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 1rem;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
 }
 
 .card {

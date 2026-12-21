@@ -187,19 +187,44 @@ describe('App', () => {
       expect(healthCall[1]).toBeUndefined()
     })
 
-    it('prompts for sign-in and does not call the orders API when signed out', async () => {
+    it('shows only the sign-in screen and calls no API when signed out', async () => {
       authState = signedIn({ isAuthenticated: false, user: null })
-      fetch.mockImplementation((url) => {
-        if (url === HEALTH_URL) return jsonResponse(HEALTH_OK)
-        throw new Error(`unexpected fetch: ${url}`)
-      })
 
       render(<App />)
 
-      const button = await screen.findByRole('button', { name: /sign in/i })
-      fireEvent.click(button)
-      expect(authState.signinRedirect).toHaveBeenCalled()
-      expect(fetch.mock.calls.some(([url]) => url === ORDERS_URL)).toBe(false)
+      fireEvent.click(await screen.findByRole('button', { name: /^sign in$/i }))
+      expect(authState.signinRedirect).toHaveBeenCalledWith()
+      expect(fetch).not.toHaveBeenCalled()
+      expect(screen.queryByText('Orders')).not.toBeInTheDocument()
+      expect(screen.queryByText('database')).not.toBeInTheDocument()
+    })
+
+    it('opens the Keycloak registration form from "Create account"', async () => {
+      authState = signedIn({ isAuthenticated: false, user: null })
+
+      render(<App />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /create account/i }))
+      expect(authState.signinRedirect).toHaveBeenCalledWith({ prompt: 'create' })
+    })
+
+    it('shows neither the app nor the sign-in buttons while the session loads', () => {
+      authState = signedIn({ isLoading: true, isAuthenticated: false, user: null })
+
+      render(<App />)
+
+      expect(screen.getByText(/signing in/i)).toBeInTheDocument()
+      expect(screen.queryByRole('button')).not.toBeInTheDocument()
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('surfaces a sign-in error on the sign-in screen', () => {
+      authState = signedIn({ isAuthenticated: false, user: null, error: new Error('invalid_grant') })
+
+      render(<App />)
+
+      expect(screen.getByRole('alert')).toHaveTextContent('invalid_grant')
+      expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument()
     })
 
     it('reports an expired session rather than the raw 401', async () => {

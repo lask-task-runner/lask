@@ -29,8 +29,9 @@ function useHealth() {
   const [state, setState] = useState({ status: 'loading' })
 
   useEffect(() => {
-    // The health route is deliberately left unauthenticated (api/server.py),
-    // so this runs before sign-in.
+    // The health route is unauthenticated in the API (api/server.py) so
+    // probes and the smoke test can reach it, but the GUI only asks for it
+    // once signed in, like everything else.
     fetch(API_URL)
       .then((res) => {
         if (!res.ok) {
@@ -195,20 +196,74 @@ function OrdersPanel({ accessToken }) {
   )
 }
 
-function SignInPrompt({ auth }) {
+// What a signed-out visitor sees: nothing of the app, only the way in.
+// "Create account" opens Keycloak's registration form (OIDC prompt=create);
+// the realm allows self-registration (lab/platform/templates/keycloak.yaml).
+function SignInScreen({ auth }) {
   return (
-    <section className="card signin">
-      <p className="muted">Sign in to view and manage orders.</p>
-      <button type="button" onClick={() => auth.signinRedirect()}>
-        Sign in
-      </button>
+    <main className="signin-page">
+      <section className="card signin">
+        <h1>Lask Webapp Example</h1>
+        <p className="muted">Sign in to view and manage orders.</p>
+        {auth.error && <p role="alert">Authentication error: {auth.error.message}</p>}
+        <div className="signin-actions">
+          <button type="button" onClick={() => auth.signinRedirect()}>
+            Sign in
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => auth.signinRedirect({ prompt: 'create' })}
+          >
+            Create account
+          </button>
+        </div>
+      </section>
+    </main>
+  )
+}
+
+function HealthCard() {
+  const health = useHealth()
+
+  return (
+    <section className="card">
+      {health.status === 'loading' && <p className="muted">Loading...</p>}
+      {health.status === 'error' && <p role="alert">Error: {health.error}</p>}
+      {health.status === 'ready' && (
+        <dl className="health">
+          <div>
+            <dt>message</dt>
+            <dd>{health.data.message}</dd>
+          </div>
+          <div>
+            <dt>database</dt>
+            <dd>
+              <span className="badge" data-state={health.data.database}>
+                {health.data.database}
+              </span>
+            </dd>
+          </div>
+        </dl>
+      )}
     </section>
   )
 }
 
 export default function App() {
   const auth = useAuth()
-  const health = useHealth()
+
+  if (auth.isLoading) {
+    return (
+      <main className="signin-page">
+        <p className="muted">Signing in...</p>
+      </main>
+    )
+  }
+
+  if (!auth.isAuthenticated) {
+    return <SignInScreen auth={auth} />
+  }
 
   // Standard OIDC RP-initiated logout: Keycloak ends its session and
   // redirects back to post_logout_redirect_uri.
@@ -221,41 +276,16 @@ export default function App() {
           <h1>Lask Webapp Example</h1>
           <p className="lede">React on Kubernetes, behind Kong, signed in with Keycloak.</p>
         </div>
-        {auth.isAuthenticated && (
-          <div className="user">
-            <span className="muted">{auth.user?.profile?.email}</span>
-            <button type="button" className="secondary" onClick={signOut}>
-              Sign out
-            </button>
-          </div>
-        )}
+        <div className="user">
+          <span className="muted">{auth.user?.profile?.email}</span>
+          <button type="button" className="secondary" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
       </header>
 
-      <section className="card">
-        {health.status === 'loading' && <p className="muted">Loading...</p>}
-        {health.status === 'error' && <p role="alert">Error: {health.error}</p>}
-        {health.status === 'ready' && (
-          <dl className="health">
-            <div>
-              <dt>message</dt>
-              <dd>{health.data.message}</dd>
-            </div>
-            <div>
-              <dt>database</dt>
-              <dd>
-                <span className="badge" data-state={health.data.database}>
-                  {health.data.database}
-                </span>
-              </dd>
-            </div>
-          </dl>
-        )}
-      </section>
-
-      {auth.isLoading && <p className="muted">Signing in...</p>}
-      {auth.error && <p role="alert">Authentication error: {auth.error.message}</p>}
-      {!auth.isLoading && !auth.isAuthenticated && <SignInPrompt auth={auth} />}
-      {auth.isAuthenticated && <OrdersPanel accessToken={auth.user.access_token} />}
+      <HealthCard />
+      <OrdersPanel accessToken={auth.user.access_token} />
     </main>
   )
 }
