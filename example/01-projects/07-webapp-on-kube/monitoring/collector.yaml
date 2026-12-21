@@ -22,6 +22,9 @@ connectors:
   # (enduser.id). enduser.id grows a series per user: fine for a lab,
   # sample or drop it for a large user base.
   spanmetrics:
+    # The default, 60s, leaves one sample in a 1m rate() window, and
+    # Grafana's panels would show nothing.
+    metrics_flush_interval: 15s
     histogram:
       explicit:
         buckets: [10ms, 50ms, 100ms, 250ms, 500ms, 1s, 5s, 10s, 30s, 1m, 2m, 5m]

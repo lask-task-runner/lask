@@ -129,7 +129,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_stg\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_stg\"}[$__range] anchored)) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -187,7 +187,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_prd\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_prd\"}[$__range] anchored)) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -249,7 +249,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"rollback_prd\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=\"rollback_prd\"}[$__range] anchored)) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -311,7 +311,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\", status_code=\"STATUS_CODE_ERROR\"}[$__range])) or vector(0)",
+          "expr": "sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\", status_code=\"STATUS_CODE_ERROR\"}[$__range] anchored)) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -377,7 +377,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "1 - (sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\", status_code=\"STATUS_CODE_ERROR\"}[$__range])) or vector(0)) / sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__range]))",
+          "expr": "1 - (sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\", status_code=\"STATUS_CODE_ERROR\"}[$__range] anchored)) or vector(0)) / sum(increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__range] anchored))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -434,7 +434,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_prd\"}[$__range])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=\"deploy_prd\"}[$__range] anchored)))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -502,7 +502,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (span_name, status_code) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__interval]))",
+          "expr": "sum by (span_name, status_code) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__interval] anchored))",
           "legendFormat": "{{span_name}} {{status_code}}"
         }
       ]
@@ -551,7 +551,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (user) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"lask (run|cmd) .*\"}[$__range])) > 0",
+          "expr": "sum by (user) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"lask (run|cmd) .*\"}[$__range] anchored)) > 0",
           "legendFormat": "{{user}}",
           "instant": true,
           "range": false
@@ -606,7 +606,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (user) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__interval]))",
+          "expr": "sum by (user) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__interval] anchored))",
           "legendFormat": "{{user}}"
         }
       ]
@@ -655,7 +655,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"lask (run|cmd) .*\"}[$__range])) > 0",
+          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name=~\"lask (run|cmd) .*\"}[$__range] anchored)) > 0",
           "legendFormat": "{{span_name}}",
           "instant": true,
           "range": false
@@ -677,9 +677,9 @@
     },
     {
       "id": 14,
-      "type": "timeseries",
-      "title": "Deploy duration",
-      "description": "",
+      "type": "bargauge",
+      "title": "Deploy duration (p50, p95)",
+      "description": "How long deploys and rollbacks took in the range, from start to the end of the smoke test.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -693,26 +693,23 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ms",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "none"
-            }
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlPu"
           }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "text",
+        "namePlacement": "left",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
         }
       },
       "targets": [
@@ -722,8 +719,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, span_name) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__rate_interval])))",
-          "legendFormat": "p50 {{span_name}}"
+          "expr": "histogram_quantile(0.5, sum by (le, span_name) (increase(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__range] anchored)))",
+          "legendFormat": "p50 {{span_name}}",
+          "instant": true,
+          "range": false
         },
         {
           "refId": "B",
@@ -731,8 +730,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, span_name) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__rate_interval])))",
-          "legendFormat": "p95 {{span_name}}"
+          "expr": "histogram_quantile(0.95, sum by (le, span_name) (increase(traces_span_metrics_duration_milliseconds_bucket{service_name=\"lask\", user=~\"$user\", span_name=~\"deploy_stg|deploy_prd|rollback_prd\"}[$__range] anchored)))",
+          "legendFormat": "p95 {{span_name}}",
+          "instant": true,
+          "range": false
         }
       ]
     },
@@ -780,7 +781,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "topk(12, sum by (span_name) (increase(traces_span_metrics_duration_milliseconds_sum{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\"}[$__range])))",
+          "expr": "topk(12, sum by (span_name) (increase(traces_span_metrics_duration_milliseconds_sum{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\"}[$__range] anchored)))",
           "legendFormat": "{{span_name}}",
           "instant": true,
           "range": false
@@ -831,7 +832,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\", status_code=\"STATUS_CODE_ERROR\"}[$__range])) > 0",
+          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\", status_code=\"STATUS_CODE_ERROR\"}[$__range] anchored)) > 0",
           "legendFormat": "{{span_name}}",
           "instant": true,
           "range": false
@@ -886,7 +887,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\", status_code=\"STATUS_CODE_ERROR\"}[$__interval]))",
+          "expr": "sum by (span_name) (increase(traces_span_metrics_calls_total{service_name=\"lask\", user=~\"$user\", span_name!~\"lask .*\", status_code=\"STATUS_CODE_ERROR\"}[$__interval] anchored))",
           "legendFormat": "{{span_name}}"
         }
       ]
