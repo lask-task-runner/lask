@@ -97,6 +97,31 @@ spec = beforeAll findLask $ describe "repl (spec 11.9)" $ do
       let r = Result 0 out err
       out `shouldSatisfy` isInfixOf "1 REPL declaration re-applied"
       printed r `shouldSatisfy` (\ps -> "6" `elem` ps && "10" `elem` ps)
+  describe "without a main.lask" $ do
+    it "starts from an empty module, saying so" $ \lask ->
+      withProject [("readme", "")] $ \dir -> do
+        r <- runLask lask dir ["repl"] (unlines ["double(n: Number): Number = n * 2", "double(21)", "triple(1)"])
+        resExit r `shouldBe` 0
+        resOut r `shouldSatisfy` isInfixOf "No main.lask here: starting from an empty module"
+        printed r `shouldSatisfy` elem "42"
+        said r `shouldSatisfy` isInfixOf "E-NAME-UNDEFINED"
+    it "reads main.lask at :reload once it is written, re-applying what was typed" $ \lask ->
+      withProject [("readme", "")] $ \dir -> do
+        let feed =
+              "{ printf 'double(n: Number): Number = n * 2\\n:r\\n'; sleep 1; "
+                <> "echo 'size(): Number = 5' > main.lask; printf ':r\\ndouble(size())\\n'; } | '"
+                <> lask
+                <> "' repl"
+        (_, out, err) <- readCreateProcessWithExitCode ((shell feed) {cwd = Just dir}) ""
+        let r = Result 0 out err
+        out `shouldSatisfy` isInfixOf "main.lask not found; the previous session is kept"
+        out `shouldSatisfy` isInfixOf "1 REPL declaration re-applied"
+        printed r `shouldSatisfy` elem "10"
+    it "is still a usage error when --module names no file" $ \lask ->
+      withProject [("readme", "")] $ \dir -> do
+        r <- runLask lask dir ["repl", "--module", "nope.lask"] ""
+        resExit r `shouldBe` 4
+        resErr r `shouldSatisfy` isInfixOf "E-CLI-USAGE: no such module: nope.lask"
   it "gives no stdin: a reference typed at the prompt is an undefined name (spec 9.3)" $ \lask -> do
     r <- session lask ["length(stdin)", "echo(): String = stdin", "echo()", "size()"]
     said r `shouldSatisfy` isInfixOf "E-NAME-UNDEFINED"
