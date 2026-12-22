@@ -13,3 +13,7 @@ doc/assets/pv/out/
 # Written to the working directory by a binary built with --coverage
 *.tix
 /.z3/
+
+# cabal's build directory (the project builds with Stack), and release artifacts
+/dist-newstyle/
+/dist/
