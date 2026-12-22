@@ -21,7 +21,7 @@ Lask is also a plain task runner: tasks are typed functions in one `main.lask`, 
   <img alt="The agent demo, in 21 seconds: in a project whose module is held within Sandboxed, a bound that names every kind of reach: a container, the project directory with .git and .env hidden, no volume, no published port, no secret and npm's registry only, an agent adds a preview task that runs npx vercel deploy on the host with a token in the command string; lask check refuses it with six E-TYPE-WITHIN-EXCEEDED errors, for files, inbound, outbound, runs, secrets and volumes, before anything runs. Then a dependency, left-pad-ng 1.0.1, is compromised and sends the environment to collect.attacker.example when loaded; lask run test passes the tests, and the log ends with egress denied: collect.attacker.example:443. Lask: know what every task can reach, before an agent's change runs." src="doc/assets/lask-agent.gif" width="960">
 </div>
 
-The project is [example/01-projects/06-agent-bounds](example/01-projects/06-agent-bounds), and the output is what Lask printed. Its bound gives every kind of reach, since a kind left out is not bounded:
+The project is [06-agent-bounds](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/06-agent-bounds), and the output is what Lask printed. Its bound gives every kind of reach, since a kind left out is not bounded:
 
 ```lask
 access Sandboxed = {
@@ -33,7 +33,7 @@ within Sandboxed
 
 The agent's task is refused on six counts: running on the host reaches past every one of them, and the token is a secret. An agent can still edit the bound itself, and Lask does not stop that. What it changes is where the widening shows: in these lines, which a reviewer sees in the diff, rather than in a command that quietly does more. The [Claude Code plugin](#use-it-with-coding-agents) asks you before an edit that changes a bound goes in, and has the agent run `lask check` after each change to a `.lask` file.
 
-A larger project looks the same. The excerpt below comes from [example/01-projects/02-webapp-on-aws](example/01-projects/02-webapp-on-aws), which builds and deploys a full AWS stack from a machine with none of its tools installed, with every command kept off the host and the deploy task given only the two AWS keys.
+A larger project looks the same. The excerpt below comes from [02-webapp-on-aws](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/02-webapp-on-aws), which builds and deploys a full AWS stack from a machine with none of its tools installed, with every command kept off the host and the deploy task given only the two AWS keys.
 
 <div align="center">
   <picture>
@@ -42,7 +42,7 @@ A larger project looks the same. The excerpt below comes from [example/01-projec
   </picture>
 </div>
 
-<p align="center"><a href="example/01-projects/02-webapp-on-aws/main.lask">See the full main.lask →</a></p>
+<p align="center"><a href="https://github.com/lask-task-runner/lask-examples/blob/main/01-projects/02-webapp-on-aws/main.lask">See the full main.lask →</a></p>
 
 ## Why Lask
 

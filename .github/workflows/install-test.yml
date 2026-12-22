@@ -90,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.ref }}
 
       # Installation page — "macOS / Linux · download the binary".

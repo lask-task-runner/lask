@@ -1,6 +1,0 @@
-apiVersion: v2
-name: webapp
-description: The example web app (api + web) behind Kong in namespace webapp.
-type: application
-version: 0.1.0
-# The app version is the image tag, set per release with --set image.tag.
