@@ -6,6 +6,12 @@ How to build, test and release Lask. For the language itself, see the [specifica
 
 You need [Stack](https://docs.haskellstack.org/) (through [GHCup](https://www.haskell.org/ghcup/) or `brew install haskell-stack`), Docker, and a `lask` binary to run the tasks in [main.lask](../main.lask). The first `lask run install` below gives you one from this checkout; until then, `stack --local-bin-path ~/.local/bin install`, after building Z3 as below, does the same.
 
+The examples are a repository of their own, [lask-examples](https://github.com/lask-task-runner/lask-examples), held here as the submodule `example/`; the tests, the smoke tests and the `edsl-example` suite read it. Clone with `--recurse-submodules`, or in a checkout you already have:
+
+```console
+$ git submodule update --init
+```
+
 lask links [Z3](https://github.com/Z3Prover/z3) statically: it proves refinements (spec 4.7). Build it once before the first `stack build`, and again whenever [tools/z3/build.sh](../tools/z3/build.sh) pins a new version:
 
 ```console
@@ -17,6 +23,17 @@ The version is pinned because the prover's answers are part of what `lask check`
 To see what the prover asks Z3, set `LASK_PROVER_TRACE` to a directory: each query is written there as `query-N.smt2`, with Z3's answer at its end. The scripts run as they are in any Z3 of the pinned version.
 
 Work happens on `dev`: branch from it, and open pull requests against it. `main` moves only when a release is made.
+
+### Changing an example
+
+`example/` is pinned to a commit of lask-examples, so an example changes there first: merge it into that repository's `main`, then move the pin here, where CI checks every example with the lask of the commit.
+
+```console
+$ git submodule update --remote example   # to the newest commit of lask-examples' main
+$ git add example
+```
+
+When a change to the language and a change to the examples need each other, point the pin at the commit of the lask-examples branch while you work, and at the merged commit before merging here. The documentation site builds each version's language guide and examples from the commit pinned by that version, so an example reaches the site with the pin.
 
 ## Commands
 
@@ -125,7 +142,7 @@ It checks that `main` declares `X.Y.Z` and that `vX.Y.Z` does not exist yet, the
 1. runs the **Release** workflow ([release.yml](../.github/workflows/release.yml)) on `main` and waits for it, about an hour. Each platform's job builds lask and runs the `release-package` task, which writes the archives, a `.deb` on Linux and a `.sha256` beside each;
 2. downloads the files into `dist/release`;
 3. creates the GitHub release `vX.Y.Z` on `main` with the notes and the archives and `.deb`, which creates the tag;
-4. runs the **Install test** workflow ([install-test.yml](../.github/workflows/install-test.yml)) against it and waits for it. It installs the release the way the [installation page](https://lask-task-runner.github.io/guide/installation) says to on each platform and runs [example/01-projects/01-hello-world](../example/01-projects/01-hello-world).
+4. runs the **Install test** workflow ([install-test.yml](../.github/workflows/install-test.yml)) against it and waits for it. It installs the release the way the [installation page](https://lask-task-runner.github.io/guide/installation) says to on each platform and runs [01-hello-world](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/01-hello-world).
 
 If a workflow fails, the task stops there; fix the cause and run the remaining steps by hand, as the list above gives them.
 
