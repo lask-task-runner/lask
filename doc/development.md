@@ -158,6 +158,7 @@ An error is not a pass: it means the alerts are turned off or your token may not
 
 ```bash
 $ git submodule update --init
+$ lask sync                              # builds the image exampletest runs in; not needed with --env local
 $ lask run exampletest                   # without --offline, which skips the ones with dependencies
 $ stack test lask:edsl-example           # the Haskell example, on the host
 ```
