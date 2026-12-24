@@ -24,13 +24,14 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
-import Language.Lask.Deps.File (defaultDepsFileName)
+import Language.Lask.Deps.File (DepsFile (..), defaultDepsFileName)
 import Language.Lask.Deps.Lock (defaultLockFileName)
 import Language.Lask.Confirm (validateConfirm)
 import Language.Lask.Core.Access (checkWithinIn, programUseSites, secretAdvisoriesIn, withinAdvisories, withinConstraints)
 import Language.Lask.Core.Prove (proveRefinements)
 import Language.Lask.Core.Refine (refinementDiagnostics)
 import Data.List (isPrefixOf, sortOn)
+import Data.Maybe (isJust)
 import Language.Lask.Diagnostic (Advisory (..), Diagnostic, diagSpan, settleDiagnostics)
 import Language.Lask.Elaborate (CoreProgram (..), Elaborated, elaborateModules, elaborateRecovering, elaborateRecoveringFrom)
 import Language.Lask.Module.Loader (LoadedModule (..), LoaderEnv (..), ModuleReader, Program (..), collapseDots, defaultLoaderEnvIn, fileReader, loadProgramEnvIn, loadProgramWith, projectDirOf)
@@ -560,7 +561,19 @@ remembered cache path txt compile = do
       -- The project's lock, which the loader environment reads before
       -- any module, pins every dependency.
       project baseDir
-      result <- compile (loadProgramEnvIn env baseDir path)
+      -- The project file's confirmations name the functions of the
+      -- project's entry module (spec chapter 5). A module the project's
+      -- main.lask is not is checked without them: its own functions are
+      -- not what the project file names.
+      let mainPath = baseDir </> "main.lask"
+      mainSrc <- readMaybe mainPath
+      note (FileInput mainPath mainSrc)
+      let foreignEntry = entry /= collapseDots (normalise mainPath) && isJust mainSrc
+          withoutConfirm prog = prog {progProject = (\df -> df {depsConfirm = Map.empty}) <$> progProject prog}
+          load
+            | foreignEntry = fmap withoutConfirm <$> loadProgramEnvIn env baseDir path
+            | otherwise = loadProgramEnvIn env baseDir path
+      result <- compile load
       inputs <- readIORef readsRef
       let keep others = take memosPerBuffer (Memo txt inputs result : [m | m@(Memo before _ _) <- others, before /= txt])
       atomicModifyIORef' memo (\m -> (Map.insert path (keep (Map.findWithDefault [] path m)) m, ()))

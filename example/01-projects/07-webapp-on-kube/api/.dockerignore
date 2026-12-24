@@ -1,7 +1,0 @@
-__pycache__/
-*.pyc
-test_*.py
-vendor/
-archive.zip
-Dockerfile
-.dockerignore

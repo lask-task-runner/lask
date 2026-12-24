@@ -21,7 +21,7 @@ on:
 
 jobs:
   # Resolved once so every platform installs the same version, and so a
-  # version that was never released fails here instead of three times.
+  # version that was never released fails here instead of once per platform.
   resolve:
     runs-on: ubuntu-latest
 
@@ -64,6 +64,10 @@ jobs:
           - os: ubuntu-latest
             target: linux-amd64
             docker: true
+          # The arm64 runner has Docker up too.
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            docker: true
           # Lima needs nested virtualization, which Apple silicon
           # runners do not expose — actions/runner-images#13505 was
           # closed as not planned in January 2026 — so the arm64 job
@@ -86,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.ref }}
 
       # Installation page — "macOS / Linux · download the binary".

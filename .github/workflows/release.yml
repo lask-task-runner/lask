@@ -29,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.ref }}
       - name: Check the egress proxy this release names
         run: |
@@ -47,6 +48,8 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
           - os: macos-26-intel
             target: macos-amd64
           - os: macos-26
@@ -57,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.ref }}
 
       # The macOS images from 20261013 carry Command Line Tools 27, whose

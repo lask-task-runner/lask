@@ -337,6 +337,7 @@ ci() = do {
 // The targets a release is built for, and the archive each ships in.
 release_archives: Map<String, String> = {
   "linux-amd64": "tar.gz",
+  "linux-arm64": "tar.gz",
   "macos-amd64": "tar.gz",
   "macos-arm64": "tar.gz"
 }
@@ -367,7 +368,9 @@ internal archive_tar(bin_dir: String, name: String): String = do {
   file
 }
 
-internal package_deb(version: String, bin_dir: String, name: String): String = do {
+// `arch` is the Debian architecture name, which for the targets built
+// here is the target's own: amd64 or arm64.
+internal package_deb(version: String, arch: String, bin_dir: String, name: String): String = do {
   root = "dist/deb"
   make_dir("#{root}/DEBIAN", #local)
   make_dir("#{root}/usr/bin", #local)
@@ -377,7 +380,7 @@ internal package_deb(version: String, bin_dir: String, name: String): String = d
     "Version: #{version}",
     "Section: utils",
     "Priority: optional",
-    "Architecture: amd64",
+    "Architecture: #{arch}",
     "Maintainer: Lask maintainers <maintainers@lask.dev>",
     "Description: Lask is a task runner based on functional programming.",
     ""
@@ -391,7 +394,7 @@ internal package_deb(version: String, bin_dir: String, name: String): String = d
 // Package a built binary as the release files for one target.
 //
 // Archives the binary `stack build --copy-bins` left in bin_dir as a
-// .tar.gz, adds a .deb on linux-amd64, and
+// .tar.gz, adds a .deb on Linux, and
 // writes a .sha256 beside each file, all in the current directory.
 //
 // @param version        Version being released, without the leading v.
@@ -411,8 +414,8 @@ release_package(version: String, target: String, --check_version = true, --bin_d
   }
   name = "lask-v#{version}-#{target}"
   archive = archive_tar(bin_dir, name)
-  files = if (target == "linux-amd64") {
-    [archive, package_deb(version, bin_dir, name)]
+  files = if (starts_with(target, "linux-")) {
+    [archive, package_deb(version, replace(target, "linux-", ""), bin_dir, name)]
   } else {
     [archive]
   }
