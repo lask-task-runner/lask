@@ -158,8 +158,17 @@ An error is not a pass: it means the alerts are turned off or your token may not
 
 ```bash
 $ git submodule update --init
+$ lask sync                              # builds the image exampletest runs in; not needed with --env local
 $ lask run exampletest                   # without --offline, which skips the ones with dependencies
 $ stack test lask:edsl-example           # the Haskell example, on the host
+```
+
+`exampletest` syncs without `--frozen`, so it does not notice a lock file that is out of date. Check those too; each line must end in `ok`:
+
+```bash
+$ git -C example ls-files '*lask.lock.json' | while read -r f; do
+    (cd "example/$(dirname "$f")" && lask sync --frozen >/dev/null 2>&1 </dev/null && echo "$f ok" || echo "$f FAILED")
+  done
 ```
 
 `exampletest` checks every project and runs the commands the language examples document, against a fake Docker. It does not run the tasks of `01-projects` in containers: run those by hand, as their READMEs say, for the projects that changed since the previous release.
