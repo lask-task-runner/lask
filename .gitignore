@@ -1,4 +1,7 @@
 .stack-work/
+# The build that looks for warnings (doc/development.md, Releasing)
+/.stack-work-warnings/
+/.stack-work-warnings.log
 .vscode/
 .claude/
 *~

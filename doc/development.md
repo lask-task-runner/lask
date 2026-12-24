@@ -121,7 +121,50 @@ $ dist/bin/lask eval --output text coverage-report   # per-module coverage, afte
 
 A release is version `X.Y.Z`, tagged `vX.Y.Z` on `main`. Each of the three repositories involved has a `release` task in its `main.lask`, run from a checkout on the host with git and an authenticated [gh](https://cli.github.com/). The documentation site's `release` asks you to type `release X.Y.Z` before it starts.
 
-### 1. Open the release pull request (this repository)
+### 1. Check that `dev` is ready (this repository)
+
+Before the version is bumped, on an up-to-date `dev`. Fix what a check finds through a pull request into `dev`, then go on.
+
+**Documentation.** List what changed since the previous release, and for each change a user can see, make sure every place that describes it is up to date:
+
+```bash
+$ git fetch --tags origin
+$ git log --first-parent vPREVIOUS..origin/dev   # vPREVIOUS: the latest release's tag
+```
+
+- this repository: [README.md](../README.md), and [doc/](.), above all [spec.md](spec.md), [compatibility.md](compatibility.md) and this file;
+- [lask-task-runner.github.io](https://github.com/lask-task-runner/lask-task-runner.github.io), on its `main`: the pages written by hand, which are the Guide, with a migration guide when the release breaks programs, and the quick reference. `lask run dev` there shows them with the pages generated from this checkout. This has to be done before step 5, which freezes the site for the release.
+
+**Haskell warnings.** GHC reports a warning only when it compiles the module, so an incremental build hides the ones already there. Build everything from the start, in a work directory of its own that leaves your usual build alone:
+
+```bash
+$ rm -rf .stack-work-warnings
+$ stack --work-dir .stack-work-warnings build --test --bench --no-run-tests --no-run-benchmarks 2>&1 | tee .stack-work-warnings.log
+$ grep 'warning:' .stack-work-warnings.log | grep -v '^ld: '   # must print nothing
+```
+
+The `ld: warning:` lines left out are the macOS linker's, not GHC's. Check that the build itself succeeded too. Git ignores the directory and the log.
+
+**Dependabot alerts.** Each command must print nothing:
+
+```bash
+$ gh api --paginate 'repos/lask-task-runner/lask/dependabot/alerts?state=open' --jq '.[] | [.html_url, .security_advisory.summary] | @tsv'
+$ gh api --paginate 'repos/lask-task-runner/lask-examples/dependabot/alerts?state=open' --jq '.[] | [.html_url, .security_advisory.summary] | @tsv'
+```
+
+An error is not a pass: it means the alerts are turned off or your token may not read them. An alert that does not apply is dismissed on GitHub with its reason. A fix in lask-examples reaches the release only when the pin moves ([Changing an example](#changing-an-example)).
+
+**Examples.** With `example/` at the commit to be released, both must pass, with no example left pending:
+
+```bash
+$ git submodule update --init
+$ lask run exampletest                   # without --offline, which skips the ones with dependencies
+$ stack test lask:edsl-example           # the Haskell example, on the host
+```
+
+`exampletest` checks every project and runs the commands the language examples document, against a fake Docker. It does not run the tasks of `01-projects` in containers: run those by hand, as their READMEs say, for the projects that changed since the previous release.
+
+### 2. Open the release pull request (this repository)
 
 ```bash
 $ lask run release-bump X.Y.Z
@@ -129,7 +172,7 @@ $ lask run release-bump X.Y.Z
 
 Switches to `dev` and pulls it, sets the version in [package.yaml](../package.yaml) and `lask.cabal`, commits `chore: bump version to X.Y.Z`, pushes `dev`, and opens the pull request from `dev` to `main`. Complete its description with the breaking changes since the previous release, and merge it once CI passes.
 
-### 2. Build, publish and test the release (this repository)
+### 3. Build, publish and test the release (this repository)
 
 Write the release notes to a file. They open with a paragraph on what the release is about, followed by sections of bullets, breaking changes first and fixes last; see [v0.8.0](https://github.com/lask-task-runner/lask/releases/tag/v0.8.0). Then:
 
@@ -146,7 +189,7 @@ It checks that `main` declares `X.Y.Z` and that `vX.Y.Z` does not exist yet, the
 
 If a workflow fails, the task stops there; fix the cause and run the remaining steps by hand, as the list above gives them.
 
-### 3. Update the Homebrew formula ([homebrew-tap](https://github.com/lask-task-runner/homebrew-tap))
+### 4. Update the Homebrew formula ([homebrew-tap](https://github.com/lask-task-runner/homebrew-tap))
 
 ```bash
 $ lask run release X.Y.Z
@@ -154,10 +197,10 @@ $ lask run release X.Y.Z
 
 Rewrites `Formula/lask.rb` for `vX.Y.Z` and adds `Formula/lask@X.Y.Z.rb`, keg-only, for installing that version on its own, both with the `sha256` GitHub records for each archive, then commits and pushes `main`. Check it with `brew update && brew upgrade lask && lask version`.
 
-### 4. Release the documentation ([lask-task-runner.github.io](https://github.com/lask-task-runner/lask-task-runner.github.io))
+### 5. Release the documentation ([lask-task-runner.github.io](https://github.com/lask-task-runner/lask-task-runner.github.io))
 
 ```bash
 $ lask run release X.Y.Z X.Y+1.0
 ```
 
-Names `X.Y.Z` in Getting started and Running in CI, tags that state `docs-X.Y.Z`, points `X.Y.Z` at the tag in `versions.json` and adds the next version on top, then pushes `main` and the tag. The tag `vX.Y.Z` from step 2 is what marks the version released on the site: the next deploy, at the latest the daily one, drops "(unreleased)" and sends `/` to it.
+Names `X.Y.Z` in Getting started and Running in CI, tags that state `docs-X.Y.Z`, points `X.Y.Z` at the tag in `versions.json` and adds the next version on top, then pushes `main` and the tag. The tag `vX.Y.Z` from step 3 is what marks the version released on the site: the next deploy, at the latest the daily one, drops "(unreleased)" and sends `/` to it.
