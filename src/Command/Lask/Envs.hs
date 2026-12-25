@@ -10,6 +10,7 @@ module Command.Lask.Envs
     HeadUse (..),
     CommandSite (..),
     collectHeadUses,
+    collectEgressGivers,
     collectCommandSites,
     collectEnvRefs,
     collectEnvRefsFrom,
@@ -178,54 +179,71 @@ data HeadUse = HeadUse
   }
   deriving (Show, Eq, Ord)
 
--- | A head and the span it is written at, before deduplication.
-data Found = Found Span HeadUse
-
 -- | Every head the program can evaluate (spec 10.3, 11.4), with where
 -- it is written. With a declaration, only what it reaches.
---
--- A head is counted where it is written. Dispatch (10.9) copies the
--- environment of a command word into every command string that uses
--- it, so the same head is found again in each declaration that runs
--- the word; those copies carry the span of the head in the command
--- declaration, and are attributed to it.
 collectHeadUses :: CoreProgram -> Maybe Key -> [HeadUse]
-collectHeadUses core scope = dedupe $ case scope of
-  Just key -> concatMap declUses (reachableDecls core key)
+collectHeadUses core scope = [HeadUse i by | (i, by) <- collectWritten core scope image]
+  where
+    image c = case coreF c of
+      CEnv "local" _ -> Just HeadLocal
+      CEnv "docker" args -> headImage args
+      _ -> Nothing
+
+-- | Where egress is given, other than as a literal @null@ (spec 10.3,
+-- 10.12): what requires the egress proxy. With a declaration, only
+-- what it reaches.
+collectEgressGivers :: CoreProgram -> Maybe Key -> [Requirer]
+collectEgressGivers core scope = Set.toList (Set.fromList (map snd (collectWritten core scope gives)))
+  where
+    gives c = case coreF c of
+      CRunnable _ opts | Just o <- lookup "egress" opts, coreF o /= CNull -> Just ()
+      _ -> Nothing
+
+-- | What a function finds in the expressions the program can evaluate,
+-- or that a declaration reaches, with where each is written.
+--
+-- A find is counted where it is written. Dispatch (10.9) copies the
+-- environment of a command word into every command string that uses
+-- it, so the same one is found again in each declaration that runs
+-- the word; those copies carry the span of the original in the command
+-- declaration, and are attributed to it.
+collectWritten :: (Ord a) => CoreProgram -> Maybe Key -> (Core -> Maybe a) -> [(a, Requirer)]
+collectWritten core scope find = dedupe $ case scope of
+  Just key -> concatMap inDecl (reachableDecls core key)
   Nothing ->
-    concatMap declUses (reachableFrom core roots)
+    concatMap inDecl (reachableFrom core roots)
       <> concat
-        [ usesIn (Requirer (cpEntry core) ("command " <> w) Nothing) c
+        [ writtenIn find (Requirer (cpEntry core) ("command " <> w) Nothing) c
         | (w, c) <- Map.toList commands
         ]
   where
     dedupe found =
       Set.toList . Set.fromList $
-        [ pick group
-        | group <- Map.elems (Map.fromListWith (<>) [((sp, huImage u), [u]) | Found sp u <- found, sp /= NoSpan])
+        [ (a, pick group)
+        | ((_, a), group) <- Map.toList (Map.fromListWith (<>) [((sp, a), [by]) | (sp, a, by) <- found, sp /= NoSpan])
         ]
-          <> [u | Found NoSpan u <- found]
+          <> [(a, by) | (NoSpan, a, by) <- found]
     -- The command declaration a copy came from, when it is among them.
-    pick group = case [u | u <- group, "command " `T.isPrefixOf` rqWhat (huBy u)] of
-      u : _ -> u
+    pick group = case [by | by <- group, "command " `T.isPrefixOf` rqWhat by] of
+      by : _ -> by
       [] -> minimum group
     commands = Map.findWithDefault Map.empty (cpEntry core) (cpCommands core)
     roots =
       cpRoots core
         <> [(p, n) | c <- Map.elems commands, CVar (TopRef p n) <- map coreF (c : descendants c)]
-    declUses cd = usesIn (Requirer (cdModule cd) (cdName cd) Nothing) (cdCore cd)
+    inDecl cd = writtenIn find (Requirer (cdModule cd) (cdName cd) Nothing) (cdCore cd)
 
--- | The heads within a core expression. A head in the default of a
--- keyword parameter is marked with the parameter, since it is required
--- whether or not a caller passes another (spec 10.3).
-usesIn :: Requirer -> Core -> [Found]
-usesIn by c = case coreF c of
-  CEnv "local" _ -> [Found (coreSpan c) (HeadUse HeadLocal by)]
-  CEnv "docker" args -> maybe [] (\i -> [Found (coreSpan c) (HeadUse i by)]) (headImage args) <> concatMap (usesIn by . snd) args
-  CLam lam ->
-    concat [usesIn by {rqDefault = Just k} d | (k, Just d) <- lamKeywords lam]
-      <> usesIn by (lamBody lam)
-  _ -> concatMap (usesIn by) (children c)
+-- | What a function finds within a core expression, with the span of
+-- each. One in the default of a keyword parameter is marked with the
+-- parameter, since it is required whether or not a caller passes
+-- another (spec 10.3).
+writtenIn :: (Core -> Maybe a) -> Requirer -> Core -> [(Span, a, Requirer)]
+writtenIn find by c =
+  [(coreSpan c, a, by) | Just a <- [find c]] <> case coreF c of
+    CLam lam ->
+      concat [writtenIn find by {rqDefault = Just k} d | (k, Just d) <- lamKeywords lam]
+        <> writtenIn find by (lamBody lam)
+    _ -> concatMap (writtenIn find by) (children c)
 
 -- | Every registry reference the program requires (spec 10.3): those
 -- named by the heads reachable from its entry module. Every reference

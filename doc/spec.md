@@ -1264,7 +1264,7 @@ Lock file:
 - `images` records the container images the resolved graph requires (10.3). A key is `#` followed by the image: a registry reference as written in its head (6.7) (`#alpine:3.20`), or the path of a recipe's Dockerfile relative to the base directory, written without a leading `./` (`#infra/Dockerfile` for the head `#./infra/Dockerfile`). A recipe written in a dependency is keyed by its path under `.lask/deps` (Fetching and verification, below), which holds the dependency's content hash, so the recipes of two dependencies never share a key unless they are the same content. A recipe built with no network is keyed with `(build_network = "none")` after its path (10.3).
 - A registry reference is recorded once for the whole graph, whichever module writes it: one reference names one image wherever it appears, and resolving it when a command runs (10.4) needs nothing but the reference. Its entry holds the reference as written (`ref`) and the digest it is pinned to (`digest`).
 - The egress proxy (10.12) is recorded as a registry reference written with its digest, when the program requires it.
-- An entry that no image of the program references any more is dropped when the images are next materialized.
+- An entry that no image of the program references any more is dropped when the images of the whole program are next materialized.
 - `commands` records, for each command word declared on the image that `sync` probes (11.7), whether the image provides it: `"present"` or `"missing"`. A word that was not probed has no key, and an entry with none has no `commands`. Any other value is a static error (`E-MODULE-LOCK-STALE`).
 
 Consistency:
@@ -3614,7 +3614,7 @@ lask envs files [--module <path>] [--verbose] [<function>]
 lask envs network [--module <path>] [<function>]
 lask envs access [--module <path>] [<function>]
 lask envs secrets [--module <path>] [<function>]
-lask sync [--module <path>] [--frozen] [--prune]
+lask sync [--module <path>] [--frozen] [--prune] [<function>]
 lask deps list [--module <path>]
 lask deps graph [--module <path>] [<name>] [--depth <n>]
 lask deps add <name> (--git <url> [--rev <rev>] | --url <url>) [--module <path>]
@@ -4260,7 +4260,7 @@ Output destination and exit codes:
 Syntax:
 
 ```text
-lask sync [--module <path>] [--frozen] [--prune]
+lask sync [--module <path>] [--frozen] [--prune] [<function>]
 ```
 
 Rules (modules):
@@ -4294,7 +4294,11 @@ Rules (command probes):
 General rules:
 
 - Apart from `deps add`, which fetches the source it records (11.5), `sync` is the only subcommand permitted to access the network or to start an image build. All other subcommands resolve modules and images exclusively from the cache and the lock file, except that `repl` may pull an image (10.3).
-- `sync` takes no selector: it always brings the whole program in line.
+- Without `<function>`, `sync` brings the whole program in line. With it, only the images are limited, to those used on the call graph reachable from that function, by the rules of `envs list` (11.4), the egress proxy included when a runnable on it is given `egress`; a job that runs one task then waits for no image of another. It names a function the command line can call, as `run` takes it (11.2), and is resolved once the modules are synced, since reading the program needs them.
+  - The modules are synced as without it, all of them.
+  - The lock entries of the images the function does not use are left as they are, those nothing references any more included.
+  - An image it uses is probed for every command word declared on it, whichever declaration uses the word, so its lock entry is the one `sync` without a function writes.
+  - That the lock is out of date on the images it does not use is still told, as far as it can be without the container engine: an image the program requires that has no entry, a recipe whose recipe hash is not the one recorded, or an entry the program does not require. It is a warning, and under `--frozen` it is `E-MODULE-LOCK-STALE`, before any image is materialized. What takes the engine to tell, a digest or a command word of such an image, is left to `sync` without a function.
 - `--frozen` fails instead of writing the lock file when resolution would change it — its modules or its images (`E-MODULE-LOCK-STALE`). It is the intended form for continuous integration: it asserts that the committed lock is what resolution produces. With `--prune`, a dependency it would remove is such a change, and nothing is written.
 
 Progress and the summary:

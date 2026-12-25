@@ -233,9 +233,11 @@ data ModuleRow = ModuleRow
 -- each step as it goes and listing every module and image at the end.
 -- The only subcommand allowed to access the network or to start a
 -- build. With @--prune@, a dependency no module of the project
--- imports is removed first.
-cmdSync :: CommonOpts -> Bool -> Bool -> IO ()
-cmdSync opts frozen prune = do
+-- imports is removed first. With a function, only the images it
+-- reaches are materialized, and the lock keeps what it holds of the
+-- others.
+cmdSync :: CommonOpts -> Bool -> Bool -> [Text] -> IO ()
+cmdSync opts frozen prune function = do
   began <- getCurrentTime
   paths <- projectPaths opts
   mDf <- loadDepsOrExit opts paths
@@ -318,8 +320,19 @@ cmdSync opts frozen prune = do
         TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) ds)
         exitWith (ExitFailure 1)
     let core = compiledCore compiled
+    scope <- case function of
+      [] -> pure Nothing
+      ws -> Just . fst <$> cliFunctionNamed opts compiled ws
+    -- The images a function does not reach are left alone, but that the
+    -- lock is behind the program on them can still be told.
+    behind <- maybe (pure []) (\key -> outdatedElsewhere core key (lockImages baseLock)) scope
+    let behindText = "the lock file is out of date on images '" <> T.unwords function <> "' does not use: " <> T.intercalate ", " (map (T.drop 1) behind)
+    when (frozen && not (null behind)) $ do
+      summary opts began moduleRows [] "lask.lock.json unchanged"
+      TIO.hPutStrLn stderr (codeText EModuleLockStale <> ": " <> behindText <> " (--frozen); run 'lask sync'")
+      exitWith (ExitFailure 1)
     backend <- resolveBackend
-    (materialized, mats) <- materialize backend pg core (lockImages baseLock)
+    (materialized, mats) <- materialize backend pg core scope (lockImages baseLock)
     (images, probes) <- probeCommands backend core mats (lockImages baseLock) materialized
     let updated = baseLock {lockImages = images}
         commandFailures =
@@ -357,6 +370,8 @@ cmdSync opts frozen prune = do
     let dropped = Map.keys (maybe Map.empty lockImages prior) `minus` Map.keys (lockImages recorded)
     unless (null dropped) $
       note pg ("images no longer required (kept on " <> cbDaemon backend <> "): " <> T.intercalate ", " (map (T.drop 1) dropped))
+    unless (null behind) $
+      note pg ("warning: " <> behindText <> " (lask sync updates it)")
     unless prune $
       mapM_
         (\n -> note pg ("warning: '" <> n <> "' is declared in lask.json but no module imports it (lask sync --prune removes it)"))

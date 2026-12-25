@@ -135,7 +135,7 @@ data RootCommand
   | CmdEnvsAccess EnvsOpts
   | CmdEnvsSecrets EnvsOpts
   | -- | @--frozen@, @--prune@.
-    CmdSync CommonOpts Bool Bool
+    CmdSync CommonOpts Bool Bool [Text]
   | CmdDepsList CommonOpts
   | -- | A dependency to show the paths to, and a depth.
     CmdDepsGraph CommonOpts (Maybe Text) (Maybe Int)
@@ -298,7 +298,7 @@ commonOpts f cmd = case cmd of
   CmdEnvsNetwork o -> CmdEnvsNetwork <$> envs o
   CmdEnvsAccess o -> CmdEnvsAccess <$> envs o
   CmdEnvsSecrets o -> CmdEnvsSecrets <$> envs o
-  CmdSync o frozen prune -> (\c -> CmdSync c frozen prune) <$> f o
+  CmdSync o frozen prune fn -> (\c -> CmdSync c frozen prune fn) <$> f o
   CmdDepsList o -> CmdDepsList <$> f o
   CmdDepsGraph o n d -> (\c -> CmdDepsGraph c n d) <$> f o
   CmdDepsAdd o n s -> (\c -> CmdDepsAdd c n s) <$> f o
@@ -347,8 +347,9 @@ pRootCommand =
                     <$> pCommon
                     <*> switch (long "frozen" <> help "Fail instead of updating lask.json or the lock file")
                     <*> switch (long "prune" <> help "Remove the dependencies no .lask file of the project imports")
+                    <*> pFunctionPath
                 )
-                (progDesc "Fetch dependencies, pull and build images, and write the lock file")
+                (progDesc "Fetch dependencies, pull and build images (with FUNCTION, only those it uses), and write the lock file")
             )
           <> command "deps" (withHelp pDepsCommand (progDesc "List, graph, add and remove dependencies"))
           <> command "envs" (withHelp pEnvsCommand (progDesc "List environments, their images, and whether each is present"))

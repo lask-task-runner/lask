@@ -625,14 +625,17 @@ rootCommands =
       },
     plain "repl" "Start an interactive session" commonOpts,
     -- Set up the project.
-    plain
-      "sync"
-      "Fetch dependencies, pull and build images, and write the lock file"
-      ( commonOpts
-          <> [ switchOpt "frozen" "Fail instead of updating lask.json or the lock file",
-               switchOpt "prune" "Remove the dependencies no .lask file of the project imports"
-             ]
-      ),
+    ( plain
+        "sync"
+        "Fetch dependencies, pull and build images (with FUNCTION, only those it uses), and write the lock file"
+        ( commonOpts
+            <> [ switchOpt "frozen" "Fail instead of updating lask.json or the lock file",
+                 switchOpt "prune" "Remove the dependencies no .lask file of the project imports"
+               ]
+        )
+    )
+      { cmdPos = [PosFunction]
+      },
     Cmd "deps" "List, graph, add and remove dependencies" depsSubs [helpOpt] [] NoBoundary,
     Cmd "envs" "List environments, their images, and whether each is present" envsSubs [helpOpt] [] NoBoundary,
     Cmd "secrets" "List and check secret references" secretsSubs [helpOpt] [] NoBoundary,

@@ -136,7 +136,7 @@ runResolved cmd = case cmd of
   CmdEnvsNetwork envsOpts -> cmdEnvsNetwork (envsCommon envsOpts) (envsFunction envsOpts)
   CmdEnvsAccess envsOpts -> cmdEnvsAccess (envsCommon envsOpts) (envsFunction envsOpts)
   CmdEnvsSecrets envsOpts -> cmdEnvsSecrets (envsCommon envsOpts) (envsFunction envsOpts)
-  CmdSync opts frozen prune -> cmdSync opts frozen prune
+  CmdSync opts frozen prune fn -> cmdSync opts frozen prune fn
   CmdDepsList opts -> cmdDepsList opts
   CmdDepsGraph opts name depth -> cmdDepsGraph opts name depth
   CmdDepsAdd opts name source -> cmdDepsAdd opts name source

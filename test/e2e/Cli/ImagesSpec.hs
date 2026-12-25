@@ -351,6 +351,111 @@ spec = beforeAll findLask $ do
         resErr r `shouldContain` "E-IO-ENV-RESOLVE"
         resErr r `shouldNotContain` "E-IO-IMAGE-MISSING"
 
+  -- With a function, only the images it reaches are materialized
+  -- (spec 11.7). The registry of the fake docker has no busybox, so a
+  -- sync that reached for it would fail.
+  describe "sync of one function's images (spec 11.7)" $ do
+    let lockText dir = readFile (dir </> "lask.lock.json")
+        two =
+          "a(): String = $[#alpine:3.22.2] cat x\n\
+          \via_a(): String = a()\n\
+          \b(): String = $[#busybox:1.37] cat x\n"
+        busybox state = writeFile (state </> "registry" </> "busybox_1.37") "sha256:bbb"
+
+    it "materializes only what the function reaches, and warns that the lock lacks the others" $ \lask ->
+      withFakeDocker $ \state extra -> withProject [("main.lask", two)] $ \dir -> do
+        s1 <- runLaskEnv lask dir extra ["sync", "via-a"] ""
+        resExit s1 `shouldBe` 0
+        resErr s1 `shouldContain` "out of date on images 'via-a' does not use: busybox:1.37"
+        cs <- calls state
+        cs `shouldSatisfy` all (not . isInfixOf "busybox")
+        lockText dir >>= (`shouldContain` "alpine:3.22.2")
+        r <- runLaskEnv lask dir extra ["eval", "via-a"] ""
+        resExit r `shouldBe` 0
+
+    it "leaves the entries of the other images as they are" $ \lask ->
+      withFakeDocker $ \state extra ->
+        withProject [("main.lask", "command { \"cat\" } on #busybox:1.37\n" <> two)] $ \dir -> do
+          busybox state
+          s1 <- runLaskEnv lask dir extra ["sync"] ""
+          resExit s1 `shouldBe` 0
+          lock <- lockText dir
+          lock `shouldContain` "\"cat\": \"present\""
+          s2 <- length lock `seq` runLaskEnv lask dir extra ["sync", "a"] ""
+          resExit s2 `shouldBe` 0
+          resErr s2 `shouldNotContain` "out of date"
+          lockText dir `shouldReturn` lock
+          s3 <- runLaskEnv lask dir extra ["sync", "--frozen", "a"] ""
+          resExit s3 `shouldBe` 0
+
+    it "keeps the entry of an image nothing references any more, which --frozen refuses" $ \lask ->
+      withFakeDocker $ \state extra -> withProject [("main.lask", two)] $ \dir -> do
+        busybox state
+        _ <- runLaskEnv lask dir extra ["sync"] ""
+        writeFile (dir </> "main.lask") "a(): String = $[#alpine:3.22.2] cat x\n"
+        s1 <- runLaskEnv lask dir extra ["sync", "a"] ""
+        resExit s1 `shouldBe` 0
+        lockText dir >>= (`shouldContain` "busybox")
+        s2 <- runLaskEnv lask dir extra ["sync", "--frozen", "a"] ""
+        resExit s2 `shouldBe` 1
+
+    it "--frozen refuses a lock behind on the other images, before pulling" $ \lask ->
+      withFakeDocker $ \state extra ->
+        withProject [("Dockerfile", "FROM scratch\n"), ("main.lask", "a(): String = $[#alpine:3.22.2] cat x\nb(): String = $[#./Dockerfile] true\n")] $ \dir -> do
+          _ <- runLaskEnv lask dir extra ["sync"] ""
+          ok <- runLaskEnv lask dir extra ["sync", "--frozen", "a"] ""
+          resExit ok `shouldBe` 0
+          writeFile (dir </> "Dockerfile") "FROM scratch\nENV A=1\n"
+          writeFile (state </> "calls") ""
+          f <- runLaskEnv lask dir extra ["sync", "--frozen", "a"] ""
+          resExit f `shouldBe` 1
+          resErr f `shouldContain` "E-MODULE-LOCK-STALE"
+          resErr f `shouldContain` "Dockerfile"
+          calls state >>= (`shouldSatisfy` all (not . ("pull " `isPrefixOf`)))
+
+    -- Two recipes that differ in their build arguments share a lock
+    -- entry, which records one of them.
+    it "does not take a shared lock entry from the recipe it records" $ \lask ->
+      withFakeDocker $ \_ extra ->
+        withProject
+          [ ("Dockerfile", "FROM scratch\nARG V\n"),
+            ( "main.lask",
+              "a(): String = $[#./Dockerfile(build_args = { \"V\": \"1\" })] true\n\
+              \b(): String = $[#./Dockerfile(build_args = { \"V\": \"2\" })] true\n"
+            )
+          ]
+          $ \dir -> do
+            _ <- runLaskEnv lask dir extra ["sync"] ""
+            sequence_
+              [ do
+                  r <- runLaskEnv lask dir extra ["sync", "--frozen", f] ""
+                  (f, resExit r) `shouldBe` (f, 0)
+              | f <- ["a", "b"]
+              ]
+
+    it "refuses a function the command line cannot call" $ \lask ->
+      withFakeDocker $ \_ extra -> withProject [("main.lask", two)] $ \dir -> do
+        r <- runLaskEnv lask dir extra ["sync", "nope"] ""
+        resExit r `shouldBe` 4
+
+    -- The egress proxy is required by what is reachable (spec 10.3).
+    it "requires the egress proxy where a reachable runnable is given egress" $ \lask ->
+      withFakeDocker $ \_ extra ->
+        withProject
+          [ ("lib.lask", "npm(): Runnable = #alpine:3.22.2{egress: [\"x.com:443\"]}\nplain(): Environment = #alpine:3.22.2\n"),
+            ("main.lask", "import { npm, plain } from \"./lib.lask\"\ndirect(): String = $[npm()] true\nthrough(): String = direct()\nnone(): String = $[plain()] true\n"),
+            ("unused.lask", "import { plain } from \"./lib.lask\"\nnone(): String = $[plain()] true\n"),
+            ("cmd.lask", "command { \"cat\" } on #alpine:3.22.2{egress: [\"x.com:443\"]}\n")
+          ]
+          $ \dir -> do
+            let proxied args = isInfixOf "lask-egress-proxy" . resOut <$> runLaskEnv lask dir extra (["envs", "list"] <> args) ""
+            proxied ["direct"] `shouldReturn` True
+            proxied ["through"] `shouldReturn` True
+            proxied ["none"] `shouldReturn` False
+            proxied [] `shouldReturn` True
+            proxied ["--module", "unused.lask"] `shouldReturn` False
+            proxied ["--module", "cmd.lask"] `shouldReturn` True
+
   -- A build is given what the recipe declares, and the image is told
   -- apart by it (spec 10.2, 10.3).
   describe "the inputs of a recipe (spec 10.2, 10.3)" $ do

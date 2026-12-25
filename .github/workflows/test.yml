@@ -131,8 +131,14 @@ jobs:
       # no network, which `sync` materializes.
       - name: Test the egress proxy
         run: |
-          dist/bin/lask sync --frozen
+          dist/bin/lask sync --frozen test-egress-proxy
           dist/bin/lask run test-egress-proxy
+
+      # Every image main.lask uses, the development one built from
+      # tools/dev-image included, which no other step needs.
+      - name: Sync every image
+        if: github.event_name != 'push'
+        run: dist/bin/lask sync --frozen
 
       - name: Summarize coverage
         run: dist/bin/lask eval --output text coverage-report >> "$GITHUB_STEP_SUMMARY"
