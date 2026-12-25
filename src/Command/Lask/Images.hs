@@ -270,19 +270,20 @@ materialize backend pg core prior = do
     recipe counter row r = do
       let key = irKey row
           before = Map.lookup key prior
+      hashE <- recipeHash baseDir r
       tagE <- recipeTag baseDir r
-      case tagE of
+      case (,) <$> hashE <*> tagE of
         Left e -> do
           it <- start pg "image" (Just counter) (shortPath (irHead row)) "building"
           done it row Nothing (Failed (codeText EIoImageMissing <> ": " <> e)) before
-        Right tag -> do
+        Right (declared, tag) -> do
           present <- imageExists backend tag
           it <- start pg "image" (Just counter) (shortPath (irHead row)) (if present then "checking" else "building")
           built <- if present then pure (Right ()) else buildRecipe backend (update it) baseDir r tag
           case built of
             Left e -> done it row Nothing (Failed (codeText EIoImageMissing <> ": " <> e)) before
             Right () ->
-              done it row (Just tag) (if present then AlreadyPresent else Built) (Just (LockImage "recipe" Nothing (Just tag) Nothing Map.empty))
+              done it row (Just tag) (if present then AlreadyPresent else Built) (Just (LockImage "recipe" Nothing (Just declared) Nothing Map.empty))
 
 -- | The outcome of probing the command words of one image (spec 11.7).
 data Probed
@@ -334,7 +335,9 @@ commandImage core c = do
 -- found under any of the run options it is declared with is present.
 -- An image whose probe could not run keeps no results. An image the
 -- prior lock pins to the same content, with results for the same
--- words, is not probed again: its results are those.
+-- words, is not probed again: its results are those. The lock does not
+-- hold the contents of a recipe's inputs (10.3), so a recipe with
+-- inputs is always probed.
 probeCommands :: ContainerBackend -> CoreProgram -> [Materialized] -> Map Text LockImage -> Map Text LockImage -> IO (Map Text LockImage, [Probed])
 probeCommands backend core mats prior images = do
   -- The engine mounts it by path, which must be absolute: --module
@@ -351,12 +354,15 @@ probeCommands backend core mats prior images = do
       [(k, image) | (k, image) <- Map.toList pinned, Map.member k byImage]
   pure (foldr record images outcomes, outcomes)
   where
+    withInputs = Set.fromList [irKey (matRow m) | m <- mats, FromRecipe r <- [irSource (matRow m)], not (null (rcInputs r))]
+
     notFailed (Failed _) = False
     notFailed _ = True
 
     probeImage baseDir key image ws uses = case (Map.lookup key prior, Map.lookup key images) of
       (Just before, Just now)
-        | before {liCommands = Map.empty} == now,
+        | Set.notMember key withInputs,
+          before {liCommands = Map.empty} == now,
           Map.keys (liCommands before) == ws ->
             pure (Probed key (Map.toList (liCommands before)))
       _ -> do

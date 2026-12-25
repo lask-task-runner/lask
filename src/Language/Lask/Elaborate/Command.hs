@@ -602,7 +602,7 @@ dockerRunOptions =
 -- are given only in a head's own argument list, as literals, so that
 -- the images a program uses are known by reading it.
 imageOptionNames :: [Text]
-imageOptionNames = ["platform", "context", "build_args", "build_network"]
+imageOptionNames = ["platform", "context", "inputs", "build_args", "build_network"]
 
 -- | The type of a runnable's options, for a diagnostic that points at
 -- the braces.
@@ -622,9 +622,11 @@ elabEnv ctx path locals sp h mArgs = case classifyHead h of
     pure (Core sp (CEnv "docker" (("image", Core sp (CStrLit ref)) : opts)), TyEnvironment)
   HeadRecipe written -> do
     dockerfile <- treePath "the recipe path" written
-    opts <- options [("platform", TyString), ("context", TyString), ("build_args", TyMap TyString TyString), ("build_network", TyString)]
+    opts <- options [("platform", TyString), ("context", TyString), ("inputs", TyArray TyString), ("build_args", TyMap TyString TyString), ("build_network", TyString)]
     _ <- requireLiteral opts "platform"
     mapM_ (treePath "'context'") =<< requireLiteral opts "context"
+    -- The files of the context the build is given (10.2), relative to it.
+    mapM_ (treePath "'inputs'") =<< requireLiteralList opts "inputs"
     requireLiteralTable opts "build_args"
     -- What the build reaches (10.3): "none", or the engine's default.
     network <- requireLiteral opts "build_network"
@@ -673,6 +675,18 @@ elabEnv ctx path locals sp h mArgs = case classifyHead h of
         | T.null t -> envErr ("'" <> key <> "' must not be empty")
         | otherwise -> pure (Just t)
       Just _ -> envErr ("'" <> key <> "' must be a string literal without interpolation")
+
+    requireLiteralList :: [(Text, Core)] -> Text -> TC [Text]
+    requireLiteralList named key = case lookup key named of
+      Nothing -> pure []
+      Just (Core _ (CArray es))
+        | Just ts <- mapM literalString es ->
+            if any T.null ts then envErr ("'" <> key <> "' must not hold an empty string") else pure ts
+      Just _ -> envErr ("'" <> key <> "' must be a list of string literals without interpolation")
+      where
+        literalString c = case coreF c of
+          CStrLit t -> Just t
+          _ -> Nothing
 
     requireLiteralTable :: [(Text, Core)] -> Text -> TC ()
     requireLiteralTable named key = case lookup key named of

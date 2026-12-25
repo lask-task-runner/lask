@@ -35,7 +35,7 @@ import Data.List (sort)
 import Data.Map.Strict (Map)
 import qualified Data.Vector as V
 import Language.Lask.Runtime.Glob (globPrefix, matchGlob)
-import Language.Lask.Runtime.Image (ImagePins, Recipe (..), absentImage, imageExists, recipeSource, recipeTag, resolveRegistry)
+import Language.Lask.Runtime.Image (ImagePins, Recipe (..), absentImage, imageExists, recipeInputs, recipeSource, recipeTag, resolveRegistry)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -120,11 +120,14 @@ resolveEnv (EnvValue kind params) = case kind of
           let ctx = case Map.lookup "context" params of
                 Just (VString c) | not (T.null c) -> c
                 _ -> T.pack (takeDirectory (T.unpack df))
-              recipe = Recipe df ctx (recipeBuildArgs params) (platformOf params) (networkOf params)
+              recipe = Recipe df ctx inputs (recipeBuildArgs params) (platformOf params) (networkOf params)
+              inputs = case Map.lookup "inputs" params of
+                Just (VArray es) -> recipeInputs [t | VString t <- V.toList es]
+                _ -> []
               networkOf ps = case Map.lookup "build_network" ps of
                 Just (VString t) -> Just t
                 _ -> Nothing
-           in Right (ResolvedRecipe recipe (foldr Map.delete params ["dockerfile", "context", "build_network"]))
+           in Right (ResolvedRecipe recipe (foldr Map.delete params ["dockerfile", "context", "inputs", "build_network"]))
     _ -> Left (ioFailure EIoEnvResolve "docker environment requires an image reference or a recipe")
   "session" -> case (Map.lookup "container" params, Map.lookup "origin" params) of
     (Just (VString name), Just (VEnv origin)) -> ResolvedSession name <$> resolveEnv origin

@@ -15,18 +15,19 @@ import Language.Lask.Obs.CommandLog
 import Language.Lask.Runtime.Container
 import Language.Lask.Runtime.Environment
 import Language.Lask.Runtime.Guard (noGuard)
-import Language.Lask.Runtime.Image (ImagePins, Recipe (..), recipeTag, unlockedPins)
+import Language.Lask.Runtime.Image (ImagePins, Recipe (..), recipeHash, recipeInputs, recipeTag, unlockedPins)
 import Language.Lask.Runtime.Context (Runtime (..), newRuntime)
 import Language.Lask.Runtime.Secrets (registerSecret)
 import Language.Lask.Runtime.Value
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, cancel)
 import Language.Lask.Runtime.ProcessStop (stopProcessTree)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, createDirectoryLink, doesFileExist)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, createDirectoryLink, createFileLink, doesFileExist, renameFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (createProcess, getPid, proc, readProcessWithExitCode)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (setFileMode)
 import Test.Hspec
 
 -- | These runners run on the host, where no image is involved.
@@ -94,10 +95,10 @@ spec = do
         `shouldBe` Right (ResolvedDocker "alpine:3.20" Map.empty)
     it "resolves a recipe, defaulting the context to the Dockerfile's directory" $
       resolveEnv (env "docker" [("dockerfile", VString "infra/Dockerfile")])
-        `shouldBe` Right (ResolvedRecipe (Recipe "infra/Dockerfile" "infra" [] Nothing Nothing) Map.empty)
+        `shouldBe` Right (ResolvedRecipe (Recipe "infra/Dockerfile" "infra" [] [] Nothing Nothing) Map.empty)
     it "keeps an explicit context" $
       resolveEnv (env "docker" [("dockerfile", VString "infra/Dockerfile"), ("context", VString ".")])
-        `shouldBe` Right (ResolvedRecipe (Recipe "infra/Dockerfile" "." [] Nothing Nothing) Map.empty)
+        `shouldBe` Right (ResolvedRecipe (Recipe "infra/Dockerfile" "." [] [] Nothing Nothing) Map.empty)
     it "carries the build arguments and the platform into the recipe, and runs on that platform" $
       resolveEnv
         ( env
@@ -109,7 +110,7 @@ spec = do
         )
         `shouldBe` Right
           ( ResolvedRecipe
-              (Recipe "infra/Dockerfile" "infra" [("V", "1")] (Just "linux/amd64") Nothing)
+              (Recipe "infra/Dockerfile" "infra" [] [("V", "1")] (Just "linux/amd64") Nothing)
               ( Map.fromList
                   [ ("build_args", VMap (Map.fromList [("V", VString "1")])),
                     ("platform", VString "linux/amd64")
@@ -400,7 +401,7 @@ spec = do
   describe "recipe hashing (spec 10.3)" $ do
     let tagWith buildArgs platform = withSystemTempDirectory "lask-recipe" $ \dir -> do
           writeFile (dir <> "/Dockerfile") "FROM alpine:3.20\n"
-          recipeTag dir (Recipe "Dockerfile" "." buildArgs platform Nothing)
+          recipeTag dir (Recipe "Dockerfile" "." [] buildArgs platform Nothing)
         tagFor buildArgs = tagWith buildArgs Nothing
 
     it "covers the declared build arguments" $ do
@@ -421,6 +422,58 @@ spec = do
       b `shouldSatisfy` isRight
       b `shouldNotBe` a
       c `shouldNotBe` b
+
+  describe "the inputs of a recipe (spec 10.2, 10.3)" $ do
+    let withContext act = withSystemTempDirectory "lask-recipe" $ \dir -> do
+          writeFile (dir <> "/Dockerfile") "FROM alpine:3.20\nCOPY deps /deps\n"
+          createDirectoryIfMissing True (dir <> "/deps/sub")
+          writeFile (dir <> "/deps/a") "1"
+          writeFile (dir <> "/deps/sub/b") "1"
+          writeFile (dir <> "/other") "1"
+          act dir
+        with inputs = Recipe "Dockerfile" "." (recipeInputs inputs) [] Nothing Nothing
+        tags dir inputs = (,) <$> recipeHash dir (with inputs) <*> recipeTag dir (with inputs)
+        -- Whether a change to the context moves the hash the lock
+        -- records, and the tag of the image.
+        moved inputs change = withContext $ \dir -> do
+          (h, t) <- tags dir inputs
+          t `shouldSatisfy` isRight
+          _ <- change dir
+          (h', t') <- tags dir inputs
+          pure (h' /= h, t' /= t)
+
+    it "covers their contents in the image's tag, and not in the lock's hash" $ do
+      moved ["deps"] (\d -> writeFile (d <> "/deps/a") "2") `shouldReturn` (False, True)
+      moved ["deps"] (\d -> writeFile (d <> "/deps/sub/b") "2") `shouldReturn` (False, True)
+      moved ["deps"] (\d -> writeFile (d <> "/deps/c") "") `shouldReturn` (False, True)
+      moved ["deps"] (\d -> renameFile (d <> "/deps/a") (d <> "/deps/z")) `shouldReturn` (False, True)
+    it "covers whether a file is executable, and no other part of its mode" $ do
+      moved ["deps"] (\d -> setFileMode (d <> "/deps/a") 0o755) `shouldReturn` (False, True)
+      moved ["deps"] (\d -> setFileMode (d <> "/deps/a") 0o600) `shouldReturn` (False, False)
+    it "covers no file they do not name" $ do
+      moved ["deps"] (\d -> writeFile (d <> "/other") "2") `shouldReturn` (False, False)
+      moved [] (\d -> writeFile (d <> "/deps/a") "2") `shouldReturn` (False, False)
+      moved ["."] (\d -> createDirectoryIfMissing True (d <> "/.git") >> writeFile (d <> "/.git/x") "") `shouldReturn` (False, False)
+    it "covers which paths they name, however they are written" $ withContext $ \dir -> do
+      (h, t) <- tags dir ["deps", "other"]
+      tags dir ["./other", "deps/", "deps"] `shouldReturn` (h, t)
+      (h', _) <- tags dir ["deps"]
+      h' `shouldNotBe` h
+    it "takes a link as its target's text, and none that leads out of the context on the way to a file" $ withContext $ \dir ->
+      withSystemTempDirectory "lask-outside" $ \outside -> do
+        writeFile (outside <> "/f") "1"
+        createFileLink (outside <> "/f") (dir <> "/deps/link")
+        (_, t) <- tags dir ["deps"]
+        t `shouldSatisfy` isRight
+        writeFile (outside <> "/f") "2"
+        (_, t') <- tags dir ["deps"]
+        t' `shouldBe` t
+        createDirectoryLink outside (dir <> "/out")
+        (_, o) <- tags dir ["out/f"]
+        either (T.isInfixOf "leads out of the build context") (const False) o `shouldBe` True
+    it "says which recipe names an input that is not there" $ withContext $ \dir -> do
+      (_, t) <- tags dir ["absent"]
+      either (\e -> "'Dockerfile'" `T.isInfixOf` e && "absent" `T.isInfixOf` e) (const False) t `shouldBe` True
 
   describe "local execution (spec 8.7, real process)" $ do
     it "runs a local command and captures streams and exit code" $ do
@@ -545,7 +598,7 @@ spec = do
       fst
         ( envLogInfo
             (env "docker" [("dockerfile", VString "infra/Dockerfile")])
-            (ResolvedRecipe (Recipe "infra/Dockerfile" "infra" [] Nothing Nothing) Map.empty)
+            (ResolvedRecipe (Recipe "infra/Dockerfile" "infra" [] [] Nothing Nothing) Map.empty)
         )
         `shouldBe` "#./infra/Dockerfile"
 

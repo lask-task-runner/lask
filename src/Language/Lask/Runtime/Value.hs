@@ -174,7 +174,7 @@ withRunOptions (EnvValue kind params) opts
 -- | The parameters of an environment that name its image (spec 10.2);
 -- any other is a run option.
 imageParams :: [Text]
-imageParams = ["image", "dockerfile", "context", "build_args", "platform", "build_network"]
+imageParams = ["image", "dockerfile", "context", "inputs", "build_args", "platform", "build_network"]
 
 -- | Whether a value is a runnable and not an environment (spec 4.4):
 -- one with a run option set, or the session of a @with_container@
