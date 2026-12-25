@@ -112,9 +112,9 @@ jobs:
       - name: Install dependencies
         run: stack build --only-dependencies
 
-      # lask is built first so that the rest of CI is main.lask's `ci`
-      # task, run by the binary this commit produced. The copy in
-      # dist/bin is the one that runs it: `stack test --coverage`
+      # lask is built first so that the rest of CI is the `ci all` task
+      # (tasks/ci.lask), run by the binary this commit produced. The copy
+      # in dist/bin is the one that runs it: `stack test --coverage`
       # relinks the one in the install root while the task is running.
       - name: Build project
         run: stack build --copy-bins --local-bin-path dist/bin
@@ -125,23 +125,25 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y zsh fish
 
       - name: Test
-        run: dist/bin/lask run ci
+        run: |
+          dist/bin/lask sync --frozen ci.all
+          dist/bin/lask run ci all
 
       # The egress proxy (spec 10.12) is tested in a pinned Go image with
       # no network, which `sync` materializes.
       - name: Test the egress proxy
         run: |
-          dist/bin/lask sync --frozen test-egress-proxy
-          dist/bin/lask run test-egress-proxy
+          dist/bin/lask sync --frozen test.egress-proxy
+          dist/bin/lask run test egress-proxy
 
-      # Every image main.lask uses, the development one built from
-      # tools/dev-image included, which no other step needs.
+      # Every image the tasks use, the development one built from
+      # tasks/dev-image included, which no other step needs.
       - name: Sync every image
         if: github.event_name != 'push'
         run: dist/bin/lask sync --frozen
 
       - name: Summarize coverage
-        run: dist/bin/lask eval --output text coverage-report >> "$GITHUB_STEP_SUMMARY"
+        run: dist/bin/lask eval --output text ci coverage-report >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the coverage report
         uses: actions/upload-artifact@v4
@@ -157,7 +159,7 @@ jobs:
         run: sudo apt-get install -y podman catatonit
 
       - name: Smoke test on podman
-        run: dist/bin/lask run smoke-engine podman --lask dist/bin/lask
+        run: dist/bin/lask run smoke engine podman --lask dist/bin/lask
 
       # nerdctl drives the containerd that Docker runs on, with BuildKit
       # from the same bundle for recipes. It runs as root, so the client
@@ -175,7 +177,7 @@ jobs:
           echo "$RUNNER_TEMP/nerdctl-bin" >> "$GITHUB_PATH"
 
       - name: Smoke test on nerdctl
-        run: dist/bin/lask run smoke-engine nerdctl --lask dist/bin/lask
+        run: dist/bin/lask run smoke engine nerdctl --lask dist/bin/lask
 
   # The same suites on macOS, which lask is released for: the paths,
   # the process handling and the shells there differ from Linux. The

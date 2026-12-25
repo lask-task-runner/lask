@@ -1,13 +1,23 @@
 {
     "images": {
+        "#alpine/git:2.54.0": {
+            "digest": "sha256:6a1fdb962814ca11508ca8d1bab94375b5b7ac4e4a9a40981c29fc32c02f095d",
+            "kind": "registry",
+            "ref": "alpine/git:2.54.0"
+        },
+        "#debian:13-slim": {
+            "digest": "sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
+            "kind": "registry",
+            "ref": "debian:13-slim"
+        },
         "#golang:1.26.2-alpine3.23": {
             "digest": "sha256:f85330846cde1e57ca9ec309382da3b8e6ae3ab943d2739500e08c86393a21b1",
             "kind": "registry",
             "ref": "golang:1.26.2-alpine3.23"
         },
-        "#tools/dev-image/Dockerfile": {
+        "#tasks/dev-image/Dockerfile": {
             "kind": "recipe",
-            "tag": "lask/7d3488e29ef613e7428a027b2a5647789486b090924da521e92b86900a9b5dc2"
+            "tag": "lask/8b1ede49a014877e74fa7c759d25a5d674dd6b4279ad655e6d805d7555de4656"
         }
     },
     "lock_version": 1,

@@ -1,0 +1,24 @@
+// The project `lask run smoke engine` copies and runs on each container
+// engine (tasks/smoke.lask).
+
+command { "busybox" } on #busybox:1.36.1
+
+sealed = #busybox:1.36.1{ network: "none", read_only: true, tmpfs: ["/tmp"], cap_drop: ["ALL"] }
+
+files(): String = do {
+  write_file("note.txt", "kept", #busybox:1.36.1)
+  read_file("note.txt", #busybox:1.36.1)
+}
+
+sealed_write(): String = $[sealed] sh -c 'touch /tmp/ok && touch /x 2>&1 || true'
+
+token(): String = $[#busybox:1.36.1{ env: { "TOKEN": get_env("SMOKE_TOKEN") } }] sh -c 'echo "token=$TOKEN"'
+
+slow(): String = $ busybox sleep 60
+
+quick(): String = do {
+  $ busybox sleep 3
+  "quick"
+}
+
+raced(): String = race([spawn(\() -> slow()), spawn(\() -> quick())])

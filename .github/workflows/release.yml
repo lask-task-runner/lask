@@ -115,16 +115,22 @@ jobs:
           if grep -qi z3 <<<"$deps"; then echo "lask links Z3 dynamically" >&2; exit 1; fi
           ls -l dist/bin/lask
 
-      # The packaging is main.lask's `release-package` task, run by the
-      # binary just built. It also checks package.yaml's version, which
-      # the binary is built from, before writing anything.
+      # The .deb is built in a container; the macOS runners have no engine,
+      # and build none.
+      - name: Sync the image that builds the .deb
+        if: runner.os == 'Linux'
+        run: dist/bin/lask sync --frozen release.package
+
+      # The packaging is the `release package` task (tasks/release.lask),
+      # run by the binary just built. It also checks package.yaml's
+      # version, which the binary is built from, before writing anything.
       - name: Package
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
           CHECK_VERSION: ${{ inputs.check_version }}
-        run: dist/bin/lask run release-package "$VERSION" "$TARGET" --check-version "$CHECK_VERSION"
+        run: dist/bin/lask run release package "$VERSION" "$TARGET" --check-version "$CHECK_VERSION"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
