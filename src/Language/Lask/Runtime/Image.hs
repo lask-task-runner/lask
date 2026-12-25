@@ -11,6 +11,8 @@
 module Language.Lask.Runtime.Image
   ( Recipe (..),
     recipeSource,
+    recipeInputs,
+    recipeHash,
     recipeTag,
     imageExists,
     daemonReachable,
@@ -41,12 +43,17 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Data.Text.Encoding.Error (lenientDecode)
 import Language.Lask.Deps.Cache (resolveInBase)
 import Language.Lask.Deps.Hash (hashBytes)
 import Language.Lask.Deps.Lock (LockImage (..))
 import Language.Lask.ErrorCode (ErrorCode (EIoEnvResolve, EIoImageMissing))
+import Language.Lask.Runtime.BuildContext (contextHash, stageContext)
 import Language.Lask.Runtime.Container (BuildSpec (..), ContainerBackend (..))
 import Language.Lask.Runtime.Value (LaskFailure, ioFailure)
+import System.Directory (createDirectory)
+import System.FilePath (dropTrailingPathSeparator, normalise, (</>))
+import System.IO.Temp (withSystemTempDirectory)
 
 -- | A recipe environment (spec 10.2): the Dockerfile and the image
 -- options that decide what it builds, every one of them a literal of
@@ -55,6 +62,9 @@ import Language.Lask.Runtime.Value (LaskFailure, ioFailure)
 data Recipe = Recipe
   { rcDockerfile :: Text,
     rcContext :: Text,
+    -- | The files of the context the build is given, relative to it, as
+    -- 'recipeInputs' leaves them.
+    rcInputs :: [Text],
     -- | In name order.
     rcBuildArgs :: [(Text, Text)],
     rcPlatform :: Maybe Text,
@@ -72,27 +82,60 @@ recipeSource df
   | "/" `T.isPrefixOf` df = df
   | otherwise = "./" <> df
 
--- | The content-addressed tag of a recipe: @lask\/\<recipe hash\>@.
--- The hash covers the Dockerfile's contents, the context path, the
--- declared build arguments and the platform (spec 10.3), so changing
--- any of them yields a different tag and cannot reuse a cached image.
--- A recipe with no platform hashes as it did before platforms were
--- covered, so its tag does not move. A recipe built with no network
--- (@build_network = "none"@) is an image of its own, so that what an
--- offline build makes is never one a build with the network made; one
--- built with the default network hashes as before.
+-- | The inputs of a recipe, as written, in the form every reading of
+-- them shares: normalized, in order, each once.
+recipeInputs :: [Text] -> [Text]
+recipeInputs = Set.toAscList . Set.fromList . map (T.pack . dropTrailingPathSeparator . normalise . T.unpack)
+
+-- | The hash of a recipe as it is declared, which the lock records:
+-- the Dockerfile's contents, the context path, the paths of its inputs,
+-- the build arguments, the platform and a build with no network (spec
+-- 10.3). What the inputs contain is left to the image's own tag
+-- ('recipeTag'): the lock would otherwise be stale at every change of a
+-- file that is already under version control beside it.
+--
+-- An option that is not given adds nothing, so the hash of a recipe
+-- does not move when lask learns a new one.
+recipeHash :: FilePath -> Recipe -> IO (Either Text Text)
+recipeHash baseDir r = fmap (`declaredHash` r) <$> readDockerfile baseDir r
+
+declaredHash :: BS.ByteString -> Recipe -> Text
+declaredHash bytes (Recipe _ context inputs buildArgs platform network) =
+  "lask/" <> T.replace "sha256-" "" (hashBytes (bytes <> TE.encodeUtf8 rest))
+  where
+    rest = "\0" <> context <> buildArgKey buildArgs <> platformKey <> networkKey <> inputsKey
+    platformKey = maybe "" ("\0platform=" <>) platform
+    networkKey = if network == Just "none" then "\0network=none" else ""
+    inputsKey = T.concat ["\0input=" <> i | i <- inputs]
+
+-- | The content-addressed tag of the image a recipe builds,
+-- @lask\/\<hash\>@: the recipe as declared, and the contents of its
+-- inputs (spec 10.3). A changed input is thereby another image, and a
+-- project never runs one built from other contents, by itself earlier
+-- or by another project with the same Dockerfile.
 recipeTag :: FilePath -> Recipe -> IO (Either Text Text)
-recipeTag baseDir (Recipe dockerfile context buildArgs platform network) = do
-  file <- resolveInBase baseDir (T.unpack dockerfile)
-  r <- try (BS.readFile file)
-  pure $ case r of
-    Left e ->
-      Left ("cannot read Dockerfile '" <> dockerfile <> "': " <> T.pack (show (e :: IOException)))
-    Right bytes ->
-      let platformKey = maybe "" ("\0platform=" <>) platform
-          networkKey = if network == Just "none" then "\0network=none" else ""
-          key = hashBytes (bytes <> TE.encodeUtf8 ("\0" <> context <> buildArgKey buildArgs <> platformKey <> networkKey))
-       in Right ("lask/" <> T.replace "sha256-" "" key)
+recipeTag baseDir r = do
+  file <- readDockerfile baseDir r
+  case file of
+    Left e -> pure (Left e)
+    Right bytes -> do
+      dir <- resolveInBase baseDir (T.unpack (rcContext r))
+      either (Left . inputsUnread r) (Right . imageTag bytes r) <$> contextHash dir (rcInputs r)
+
+imageTag :: BS.ByteString -> Recipe -> Text -> Text
+imageTag bytes r contents =
+  "lask/" <> T.replace "sha256-" "" (hashBytes (TE.encodeUtf8 (declaredHash bytes r <> "\0contents=" <> contents)))
+
+readDockerfile :: FilePath -> Recipe -> IO (Either Text BS.ByteString)
+readDockerfile baseDir r = do
+  file <- resolveInBase baseDir (T.unpack (rcDockerfile r))
+  got <- try (BS.readFile file)
+  pure $ case got of
+    Left e -> Left ("cannot read Dockerfile '" <> rcDockerfile r <> "': " <> T.pack (show (e :: IOException)))
+    Right bytes -> Right bytes
+
+inputsUnread :: Recipe -> Text -> Text
+inputsUnread r e = "cannot read the inputs of recipe '" <> rcDockerfile r <> "': " <> e
 
 -- | Build arguments in name order, so the hash does not depend on the
 -- order they were written in.
@@ -118,16 +161,56 @@ absentImage backend missing = do
 imageExists :: ContainerBackend -> Text -> IO Bool
 imageExists = cbImageExists
 
--- | Build a recipe into its content-addressed tag. No host mount other
--- than the declared context, no privileged mode, no host networking
--- (spec 10.3).
+-- | Build a recipe into its content-addressed tag. No host mount, no
+-- privileged mode, no host networking (spec 10.3).
+--
+-- The engine is given a directory of its own holding the Dockerfile and
+-- the recipe's inputs, and nothing else, so a @COPY@ of a file the
+-- recipe does not declare fails instead of building an image whose tag
+-- does not cover it. No @.dockerignore@ is in effect either, unless it
+-- is an input.
 --
 -- The build's steps are reported as they run: @[3/6] RUN apk add ...@.
 buildRecipe :: ContainerBackend -> (Text -> IO ()) -> FilePath -> Recipe -> Text -> IO (Either Text ())
-buildRecipe backend report baseDir (Recipe dockerfile context buildArgs platform network) tag = do
-  file <- resolveInBase baseDir (T.unpack dockerfile)
-  dir <- resolveInBase baseDir (T.unpack context)
-  cbBuild backend report (BuildSpec file dir tag (sortOn fst buildArgs) platform (network == Just "none"))
+buildRecipe backend report baseDir r tag = do
+  file <- readDockerfile baseDir r
+  case file of
+    Left e -> pure (Left e)
+    Right bytes -> do
+      from <- resolveInBase baseDir (T.unpack (rcContext r))
+      done <- try . withSystemTempDirectory "lask-build" $ \dir -> do
+        let dockerfile = dir </> "Dockerfile"
+            context = dir </> "context"
+        BS.writeFile dockerfile bytes
+        createDirectory context
+        staged <- stageContext from (rcInputs r) context
+        case staged of
+          Left e -> pure (Left (inputsUnread r e))
+          Right contents
+            | imageTag bytes r contents /= tag ->
+                pure (Left ("recipe '" <> rcDockerfile r <> "' or its inputs changed while it was being built; run 'lask sync' again"))
+            | otherwise ->
+                either (Left . explain bytes) Right
+                  <$> cbBuild backend report (BuildSpec dockerfile context tag (sortOn fst (rcBuildArgs r)) (rcPlatform r) (rcNetwork r == Just "none"))
+      pure $ case done of
+        Left e -> Left ("cannot prepare the build of recipe '" <> rcDockerfile r <> "': " <> T.pack (show (e :: IOException)))
+        Right built -> built
+  where
+    -- The engines word a missing file differently, and none can say
+    -- that it is there but undeclared.
+    explain bytes e
+      | copiesFromContext (TE.decodeUtf8With lenientDecode bytes) =
+          e <> "\nnote: a build is given only the files the recipe's 'inputs' name, as #./Dockerfile(inputs = [\"package.json\"]) (spec 10.2)"
+      | otherwise = e
+
+-- | Whether a Dockerfile copies a file of its context. Read only to
+-- word a failed build: nothing is decided by it.
+copiesFromContext :: Text -> Bool
+copiesFromContext = any copies . T.lines
+  where
+    copies l = case T.words l of
+      w : args -> T.toUpper w `elem` ["COPY", "ADD"] && not (any ("--from=" `T.isPrefixOf`) args)
+      [] -> False
 
 -- Registry references (spec 10.3) ---------------------------------------------
 

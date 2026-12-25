@@ -102,6 +102,7 @@ library
       Language.Lask.Prover.Z3
       Language.Lask.Repl
       Language.Lask.Runtime.AsyncTrack
+      Language.Lask.Runtime.BuildContext
       Language.Lask.Runtime.CancelScope
       Language.Lask.Runtime.Container
       Language.Lask.Runtime.Context

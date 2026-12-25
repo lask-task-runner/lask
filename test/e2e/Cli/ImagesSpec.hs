@@ -351,6 +351,77 @@ spec = beforeAll findLask $ do
         resErr r `shouldContain` "E-IO-ENV-RESOLVE"
         resErr r `shouldNotContain` "E-IO-IMAGE-MISSING"
 
+  -- A build is given what the recipe declares, and the image is told
+  -- apart by it (spec 10.2, 10.3).
+  describe "the inputs of a recipe (spec 10.2, 10.3)" $ do
+    let files =
+          [ ("Dockerfile", "FROM alpine:3.22.2\nCOPY deps.lock /\n"),
+            ("deps.lock", "one"),
+            ("main.lask", "command { \"cat\" } on #./Dockerfile(inputs = [\"deps.lock\"])\nhi(): String = $ cat /deps.lock\n")
+          ]
+        builds state = length . filter ("build " `isPrefixOf`) <$> calls state
+
+    it "is another image when an input changes, which run asks sync for, and the lock does not move" $ \lask ->
+      withFakeDocker $ \state extra -> withProject files $ \dir -> do
+        s1 <- runLaskEnv lask dir extra ["sync"] ""
+        resExit s1 `shouldBe` 0
+        lock <- readFile (dir </> "lask.lock.json")
+        length lock `seq` writeFile (dir </> "deps.lock") "two"
+        r <- runLaskEnv lask dir extra ["eval", "hi"] ""
+        resExit r `shouldBe` 3
+        resErr r `shouldContain` "E-IO-IMAGE-MISSING"
+        resErr r `shouldContain` "lask sync"
+        -- As in CI, where the lock may not change.
+        s2 <- runLaskEnv lask dir extra ["sync", "--frozen"] ""
+        resExit s2 `shouldBe` 0
+        builds state `shouldReturn` 2
+        readFile (dir </> "lask.lock.json") `shouldReturn` lock
+        r2 <- runLaskEnv lask dir extra ["eval", "hi"] ""
+        resExit r2 `shouldBe` 0
+        -- The contents built before are an image still there.
+        writeFile (dir </> "deps.lock") "one"
+        _ <- runLaskEnv lask dir extra ["sync"] ""
+        builds state `shouldReturn` 2
+    it "is not the image of another project with the same Dockerfile and other contents" $ \lask ->
+      withFakeDocker $ \state extra -> withProject files $ \dir -> do
+        _ <- runLaskEnv lask dir extra ["sync"] ""
+        withProject [(n, if n == "deps.lock" then "two" else t) | (n, t) <- files] $ \other -> do
+          r <- runLaskEnv lask other extra ["eval", "hi"] ""
+          resErr r `shouldContain` "E-IO-IMAGE-MISSING"
+          _ <- runLaskEnv lask other extra ["sync"] ""
+          builds state `shouldReturn` 2
+    it "probes its command words again when an input may have changed them (spec 11.7)" $ \lask ->
+      withFakeDocker $ \state extra -> withProject files $ \dir -> do
+        _ <- runLaskEnv lask dir extra ["sync"] ""
+        createDirectoryIfMissing True (state </> "missing")
+        writeFile (state </> "missing" </> "cat") ""
+        writeFile (dir </> "deps.lock") "two"
+        s2 <- runLaskEnv lask dir extra ["sync"] ""
+        resErr s2 `shouldContain` "E-IO-COMMAND-MISSING"
+    it "gives the build the declared files, and nothing else" $ \lask ->
+      withFakeDocker $ \state extra ->
+        withProject
+          [ ("img/Dockerfile", "FROM alpine:3.22.2\n"),
+            ("img/a", ""),
+            ("img/d/b", ""),
+            ("img/d/c", ""),
+            ("img/.env", ""),
+            ("main.lask", "a(): String = $[#./img/Dockerfile(inputs = [\"a\", \"d\"])] true\n")
+          ]
+          $ \dir -> do
+            r <- runLaskEnv lask dir extra ["sync"] ""
+            resExit r `shouldBe` 0
+            readFile (state </> "context") `shouldReturn` "./a\n./d/b\n./d/c\n"
+            writeFile (dir </> "main.lask") "a(): String = $[#./img/Dockerfile] true\n"
+            r2 <- runLaskEnv lask dir extra ["sync"] ""
+            resExit r2 `shouldBe` 0
+            readFile (state </> "context") `shouldReturn` ""
+    it "reports an input that is not there" $ \lask ->
+      withFakeDocker $ \_ extra -> withProject (filter ((/= "deps.lock") . fst) files) $ \dir -> do
+        r <- runLaskEnv lask dir extra ["sync"] ""
+        resExit r `shouldBe` 3
+        resErr r `shouldContain` "cannot read the inputs of recipe 'Dockerfile'"
+
   -- A recipe path is written relative to the module that declares it
   -- (spec 10.2), wherever the module is imported from.
   describe "recipes in an imported module (spec 10.2, 10.3)" $ do

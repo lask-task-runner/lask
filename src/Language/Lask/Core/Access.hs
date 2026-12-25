@@ -92,7 +92,7 @@ import Language.Lask.Module.Resolve (GlobalScope (..), TypeTarget (..), buildSco
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Context (newRuntime)
 import Language.Lask.Runtime.Eval (evalCore, mkRtCtx, withStepLimit)
-import Language.Lask.Runtime.Image (Recipe (..))
+import Language.Lask.Runtime.Image (Recipe (..), recipeInputs)
 import Language.Lask.Runtime.Value (LaskFailure, Value (..), ioFailure, stringKeyed, stringMap)
 import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
@@ -120,6 +120,9 @@ headImage args = case (lookup "image" args, lookup "dockerfile" args) of
       Recipe
         { rcDockerfile = df,
           rcContext = maybe (defaultContext df) id (literalArg "context" args),
+          rcInputs = case lookup "inputs" args of
+            Just (Core _ (CArray es)) -> recipeInputs [t | Core _ (CStrLit t) <- es]
+            _ -> [],
           rcBuildArgs = case lookup "build_args" args of
             Just (Core _ (CMapLit kvs)) -> sortOn fst [(k, v) | (k, Core _ (CStrLit v)) <- kvs]
             _ -> [],

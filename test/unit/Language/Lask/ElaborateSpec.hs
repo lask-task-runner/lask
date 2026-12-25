@@ -981,6 +981,17 @@ spec = do
     it "rejects build arguments that are not literals, since they decide the image" $ do
       rejects "v = \"1.2.3\"\ne = #./D(build_args = {\"VERSION\": v})" ETypeEnvConstruct
       rejects "v = \"1.2.3\"\ne = #./D(build_args = {\"VERSION\": \"#{v}\"})" ETypeEnvConstruct
+    it "accepts the inputs of a recipe" $ do
+      accepts "e = #./D(inputs = [\"package.json\", \"src\"])"
+      accepts "e = #./D(inputs = [])"
+    it "rejects inputs that are not literals, or that lead out of the context" $ do
+      rejects "v = \"a\"\ne = #./D(inputs = [v])" ETypeEnvConstruct
+      rejects "v = [\"a\"]\ne = #./D(inputs = v)" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"\"])" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"../a\"])" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"/a\"])" ETypeEnvConstruct
+    it "rejects inputs on a registry reference" $
+      rejects "e = #alpine:3.20(inputs = [\"a\"])" ETypeEnvConstruct
     it "rejects build arguments on a registry reference" $
       rejects "e = #alpine:3.20(build_args = {\"V\": \"1\"})" ETypeEnvConstruct
     it "rejects a container option of the wrong type" $
