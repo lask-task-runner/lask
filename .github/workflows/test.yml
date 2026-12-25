@@ -6,14 +6,70 @@ name: CI
 # runs of its head commit's push, so there is no pull_request trigger:
 # with one, each pull request ran the same jobs twice. A pull request
 # from a fork is not run; workflow_dispatch can run it by hand.
+#
+# A push whose files are exactly those of a push that already passed is
+# not tested again (the already-tested job): merging an up-to-date pull
+# request is one. The weekly run and workflow_dispatch always test, so
+# that what changes outside the repository, such as the runners' images,
+# is still noticed when nothing here does.
 on:
   push:
     branches:
       - "**"
+  schedule:
+    - cron: "17 18 * * 0"
   workflow_dispatch:
 
 jobs:
+  # Looks for a push that passed with the same git tree, which covers
+  # every file, this workflow and the submodules' commits included. The
+  # jobs below are skipped as a whole, so no runner is waited for. When
+  # in doubt, as when GitHub's API does not answer, they run.
+  already-tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Look for a run that passed with the same files
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ github.event.head_commit.tree_id }}
+          BEFORE: ${{ github.event.before }}
+          ON_DEFAULT_BRANCH: ${{ github.ref_name == github.event.repository.default_branch }}
+        run: |
+          test_anyway() { echo "$1: testing."; exit 0; }
+
+          [ -n "$TREE" ] || test_anyway "The push names no tree"
+
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=push&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .html_url][0] // \"\"") \
+            || test_anyway "The past runs could not be read"
+          [ -n "$run" ] || test_anyway "No recent push passed with these files"
+
+          # A branch starts from the default branch's caches, which only
+          # a run there saves: one that changes their keys has to run.
+          if [ "$ON_DEFAULT_BRANCH" = true ]; then
+            for file in stack.yaml package.yaml tools/z3/build.sh; do
+              old=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$BEFORE" --jq .sha) \
+                || test_anyway "$file could not be compared"
+              new=$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" --jq .sha) \
+                || test_anyway "$file could not be compared"
+              [ "$old" = "$new" ] || test_anyway "$file changed, so the caches have to be saved"
+            done
+          fi
+
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Not tested again: $run passed with the same files." | tee -a "$GITHUB_STEP_SUMMARY"
+
   test-linux:
+    needs: already-tested
+    if: ${{ !cancelled() && !needs.already-tested.outputs.run }}
     # Pinned: on ubuntu-26.04, which ubuntu-latest became in November
     # 2026, GHC cannot find the linker (collect2: cannot find 'ld').
     runs-on: ubuntu-24.04
@@ -121,6 +177,8 @@ jobs:
   # fake; the examples that would sync their dependencies, which pulls
   # images, are left pending, as they are run by test-linux above.
   test-macos:
+    needs: already-tested
+    if: ${{ !cancelled() && !needs.already-tested.outputs.run }}
     runs-on: macos-latest
 
     steps:
