@@ -14,6 +14,7 @@ module Command.Lask.Images
     Outcome (..),
     Materialized (..),
     materialize,
+    outdatedElsewhere,
     Probed (..),
     probeCommands,
     missingCommands,
@@ -22,7 +23,7 @@ module Command.Lask.Images
   )
 where
 
-import Command.Lask.Envs (HeadImage (..), HeadUse (..), Requirer (..), collectHeadUses)
+import Command.Lask.Envs (HeadImage (..), HeadUse (..), Requirer (..), collectEgressGivers, collectHeadUses)
 import Command.Lask.Progress (Progress, finish, section, start, update)
 import Command.Lask.Table (shortPath)
 import Control.Applicative ((<|>))
@@ -33,12 +34,12 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.Lask.Deps.Lock
-import Language.Lask.Elaborate (CoreDecl (..), CoreProgram (..), Key)
+import Language.Lask.Elaborate (CoreProgram (..), Key)
 import Language.Lask.ErrorCode (ErrorCode (..), codeText)
 import Control.Exception (finally, throwIO, try)
 import Language.Lask.Builtins.Impl (RtHooks (..))
 import Language.Lask.Runtime.Guard (noGuard)
-import Language.Lask.Core.AST (Core (..), CoreF (..), coreChildren)
+import Language.Lask.Core.AST (Core)
 import Language.Lask.Runtime.EgressProxy (embeddedProxyImage)
 import Language.Lask.Runtime.AsyncTrack (noAsyncTracker)
 import Language.Lask.Runtime.Container (ContainerBackend (..), MountError (..), RunSpec (..), resolveBaseMounts, resolveVolumes)
@@ -109,20 +110,7 @@ imageRows core scope = registries <> recipes <> proxy
         | not (null givers) ->
             [ImageRow ("#" <> ref) "registry" (registryKey ref) (FromRegistry ref [Nothing]) givers]
       _ -> []
-    givers =
-      [ Requirer p n Nothing
-      | ((p, n), cd) <- Map.toList (cpDecls core),
-        maybe True (== (p, n)) scope,
-        givesEgress (cdCore cd)
-      ]
-    givesEgress c =
-      or
-        [ True
-        | CRunnable _ opts <- map coreF (c : descendants c),
-          Just o <- [lookup "egress" opts],
-          coreF o /= CNull
-        ]
-    descendants e = let cs = coreChildren e in cs <> concatMap descendants cs
+    givers = collectEgressGivers core scope
     uses = collectHeadUses core scope
     registries =
       [ ImageRow ("#" <> ref) "registry" (registryKey ref) (FromRegistry ref (Set.toList ps)) (Set.toList by)
@@ -164,13 +152,46 @@ data Materialized = Materialized
     matSeconds :: Double
   }
 
--- | Materialize every image the program references (spec 10.3):
+-- | The images whose rows give the lock its entries. Two recipes that
+-- differ only in what their lock key leaves out, such as their build
+-- arguments, share an entry, which records the last.
+recordedRows :: CoreProgram -> Map Text ImageRow
+recordedRows core = Map.fromList [(irKey row, row) | row <- imageRows core Nothing]
+
+-- | Whether the lock entry of an image's key is this image's.
+isRecorded :: Map Text ImageRow -> ImageRow -> Bool
+isRecorded recorded row = case (irSource row, irSource <$> Map.lookup (irKey row) recorded) of
+  (FromRecipe r, Just (FromRecipe r')) -> r == r'
+  _ -> True
+
+-- | The lock keys at which an image section is out of date and
+-- materializing what a declaration reaches would leave it so, as far
+-- as is known without the container engine (spec 11.7): an image the
+-- program requires that has no entry, a recipe declared otherwise than
+-- its entry says, and an entry nothing requires.
+outdatedElsewhere :: CoreProgram -> Key -> Map Text LockImage -> IO [Text]
+outdatedElsewhere core key images = do
+  outdated <- concat <$> mapM check (Map.elems required)
+  pure (Set.toList (Set.fromList (outdated <> Map.keys (Map.difference images required)) `Set.difference` updated))
+  where
+    required = recordedRows core
+    updated = Set.fromList [irKey row | row <- imageRows core (Just key), isRecorded required row]
+    check row = case (irSource row, Map.lookup (irKey row) images) of
+      (_, Nothing) -> pure [irKey row]
+      (FromRegistry _ _, Just _) -> pure []
+      (FromRecipe r, Just li) -> do
+        declared <- recipeHash (cpBaseDir core) r
+        pure [irKey row | either (const True) ((/= liTag li) . Just) declared]
+
+-- | Materialize every image the program references (spec 10.3), or
+-- with a declaration, every one it reaches:
 -- registry references are pulled and pinned, recipes built, each
 -- reported on the progress as it goes (11.7). The only place besides
 -- the module fetch where lask reaches the network. Returns the image
 -- section of the lock — every image the program references, and no
 -- other, an image that failed keeping the entry it had — and one
--- result per image.
+-- result per image. With a declaration, the entries of the images it
+-- does not reach are those of the prior lock.
 --
 -- A reference the lock already pins is pulled by its digest, so a
 -- fresh machine gets the very image the lock names, whatever the tag
@@ -179,9 +200,10 @@ data Materialized = Materialized
 -- what is written, and the digest it resolved to is recorded. An image
 -- already on the daemon is not fetched again, nor a recipe rebuilt:
 -- both are content-addressed (11.7).
-materialize :: ContainerBackend -> Progress -> CoreProgram -> Map Text LockImage -> IO (Map Text LockImage, [Materialized])
-materialize backend pg core prior = do
-  let rows = imageRows core Nothing
+materialize :: ContainerBackend -> Progress -> CoreProgram -> Maybe Key -> Map Text LockImage -> IO (Map Text LockImage, [Materialized])
+materialize backend pg core scope prior = do
+  let rows = imageRows core scope
+      recorded = recordedRows core
       total = length rows
   -- A heading with nothing under it would only repeat the summary's.
   when (total > 0) $ section pg ("Images (" <> T.pack (show total) <> ")")
@@ -189,9 +211,11 @@ materialize backend pg core prior = do
   let entries =
         Map.fromList
           [ (irKey (matRow m), e)
-          | (m, Just e) <- results
+          | (m, Just e) <- results,
+            isRecorded recorded (matRow m)
           ]
-  pure (entries, map fst results)
+      others = maybe Map.empty (const prior) scope
+  pure (Map.union entries others, map fst results)
   where
     baseDir = cpBaseDir core
 
@@ -346,7 +370,8 @@ probeCommands backend core mats prior images = do
   declared <-
     fmap concat . mapM (\(w, c) -> maybe [] (\(k, o) -> [(k, o, w)]) <$> commandImage core c) $
       [(w, c) | tbl <- Map.elems (cpCommands core), (w, c) <- Map.toList tbl]
-  let pinned = Map.fromList [(irKey (matRow m), image) | m <- mats, notFailed (matOutcome m), Just image <- [matPinned m]]
+  let recorded = recordedRows core
+      pinned = Map.fromList [(irKey (matRow m), image) | m <- mats, notFailed (matOutcome m), isRecorded recorded (matRow m), Just image <- [matPinned m]]
       byImage = Map.fromListWith (<>) [(k, [w]) | (k, _, w) <- declared]
   outcomes <-
     mapM

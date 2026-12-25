@@ -154,6 +154,10 @@ spec = do
       (resDirective resp .&. dirNoSpace) `shouldBe` dirNoSpace
 
   describe "function names (spec 11.2)" $ do
+    it "offers them to the commands that take one (spec 11.4, 11.7)" $ do
+      valuesFor ["envs", "list", "b"] `shouldReturn` ["build"]
+      valuesFor ["sync", "--frozen", "b"] `shouldReturn` ["build"]
+
     it "offers the callable functions of the entry module, with their summaries" $
       describesAs ["run", ""]
         `shouldReturn` [ ("build", Just "Build the project and publish the artifact."),
