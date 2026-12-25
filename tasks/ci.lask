@@ -1,0 +1,117 @@
+// What .github/workflows/test.yml runs between checkout and upload:
+// `lask run ci <task>`. The workflow first builds lask with stack and
+// then runs these with the binary it just built, so a commit is checked
+// by itself.
+
+import { built_lask } from "./shared.lask"
+import * as smoke from "./smoke.lask"
+
+// Everything CI checks after the build: the test suites, then the
+// smoke tests that need a real Docker daemon and real shells.
+//
+// @example lask run ci all
+all() = do {
+  cabal()
+  test()
+  lask = built_lask()
+  smoke.colon_dir(lask = lask)
+  smoke.completion(lask = lask)
+}
+
+// Run the unit tests with coverage and then the doctests, on the host.
+//
+// Coverage is recorded, not enforced: there is no threshold yet, only a
+// number to watch from one push to the next. It counts the lask binary
+// the tests start as well: each run of it leaves its own tix in
+// .stack-work/cli-tix, which is emptied first so that no earlier run
+// is counted.
+test() = do {
+  $[#local] rm -rf #{cli_tix}
+  $[#local] tools/z3/build.sh
+  $[#local] LASK_TEST_TIX_DIR="$PWD/"#{cli_tix} stack test --coverage
+  $[#local] stack exec doctest app src
+}
+
+// Check that the committed lask.cabal is what stack generates from
+// package.yaml.
+//
+// lask.cabal is committed so that a project can depend on lask from
+// GitHub: cabal cannot read package.yaml, and stack is deprecating it.
+// The build that runs before this regenerates the file, so a difference
+// means package.yaml changed without the result being committed. The
+// hpack version in its header is ignored: it is whichever stack ran.
+cabal(): String within { outbound: false, files: { ".": "ro" } } =
+  $[#alpine/git:2.54.0{ network: "none", base_access: { ".": "ro" } }] git -c safe.directory='*' diff --exit-code -I "hpack version" -- lask.cabal
+
+// Where each run of the lask binary the tests start leaves its own tix
+// (findLask in test/support/Support/Harness.hs).
+internal cli_tix = ".stack-work/cli-tix"
+
+// Print per-module expression coverage of the library as a Markdown
+// table, least covered first.
+//
+// The HTML report `stack test --coverage` writes shows top-level
+// declarations per module, which says little about modules made of a few
+// large functions; this is the number to watch instead. It sums the two
+// test suites and the runs of the binary they start, without which the
+// modules reached only through the binary (Entry, Options, ArgCodec,
+// ...) record nothing.
+//
+// Reads what `ci test` left behind, so it runs after it.
+//
+// @example lask eval --output text ci coverage-report
+coverage_report(): String = do {
+  hpc_root = trim($[#local]{ stack path --local-hpc-root })
+  dist = trim($[#local]{ stack path --dist-dir })
+  suites = filter(
+    map(["lask-unit", "lask-e2e"], \(s: String) -> path_join([hpc_root, "lask", s, "#{s}.tix"])),
+    \(f: String) -> file_exists(f, #local)
+  )
+  if (is_empty(suites)) {
+    fail(error(1, "no coverage data: run `lask run ci test` first"))
+  }
+  inputs = concat_array(suites, glob("#{cli_tix}/lask-*.tix", #local))
+  // Each Main is left out: the suites' and the binary's are different
+  // modules of one name.
+  tix = path_join([hpc_root, "summed.tix"])
+  remove_file(tix, #local)
+  $[#local] stack exec -- hpc sum --union --exclude=Main --output=#{tix} #!{join(map(inputs, shell_quote), " ")}
+  report = $[#local] stack exec -- hpc report #{tix} --per-module --hpcdir=#{dist}/hpc
+  coverage_table(report)
+}
+
+internal type ModuleCoverage = Record<name: String, percent: Number, used: Number, total: Number>
+
+// The table of what `hpc report --per-module` prints. The tix also
+// covers the test modules, so the total is summed over the rows of the
+// library rather than taken from hpc.
+internal coverage_table(report: String): String = do {
+  sections = drop(split(report, "-----<module "), 1)
+  covered = flat_map(sections, module_coverage)
+  rows = sort_by(sort_by(covered, \(m: ModuleCoverage) -> m.name), \(m: ModuleCoverage) -> m.percent)
+  used = sum(map(rows, \(m: ModuleCoverage) -> m.used))
+  total = sum(map(rows, \(m: ModuleCoverage) -> m.total))
+  if (total == 0) {
+    fail(error(1, "hpc reported no module of the library"))
+  }
+  table = map(rows, \(m: ModuleCoverage) -> "| #{m.percent}% (#{m.used}/#{m.total}) | #{m.name} |")
+  head = [
+    "Library expressions: #{floor(used * 100 / total)}% (#{used}/#{total})",
+    "",
+    "| Expressions | Module |",
+    "|---:|---|"
+  ]
+  join(concat_array(head, table), "\n")
+}
+
+// One section of the report, `lask-0.1.0-Id/Some.Module>-----` and the
+// lines under it; nothing for a module that is not the library's.
+internal module_coverage(section: String): Array<ModuleCoverage> = do {
+  name = regex_replace(first(split(section, ">-----")), "^[^/]*/", "")
+  counts = regex_match(section, "([0-9]+)% expressions used \\(([0-9]+)/([0-9]+)\\)")
+  if (is_empty(counts) || regex_test(name, "Spec$|^Support\\.|^Paths_lask$|^Main$")) {
+    []
+  } else {
+    [{ name: name, percent: to_number(counts[1]), used: to_number(counts[2]), total: to_number(counts[3]) }]
+  }
+}

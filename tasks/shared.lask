@@ -1,0 +1,22 @@
+// What more than one of the task modules uses. main.lask does not
+// re-export it, so nothing here is a task.
+
+// The environments a task can be asked to build in.
+envs: Map<String, Environment> = { "local": #local, "docker": #./dev-image/Dockerfile }
+
+// Where the lask binary is installed.
+install_path = path_join([get_env("HOME"), ".local", "bin"])
+
+// The lask binary `stack build` produced from this checkout.
+built_lask(): String = do {
+  root = $[#local] stack path --local-install-root
+  path_join([trim(root), "bin", "lask"])
+}
+
+// The absolute path of a program given by name or by path, so that it can
+// be run from another directory.
+absolute(program: String): String = do {
+  found = $[#local] command -v #{program} || { echo 'not found: #{program}' >&2; exit 1; }
+  dir = $[#local] cd #{dirname(trim(found))} && pwd
+  path_join([trim(dir), basename(trim(found))])
+}
