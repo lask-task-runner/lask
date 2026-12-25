@@ -115,6 +115,12 @@ $ dist/bin/lask run smoke-completion     # the completion scripts, through bash,
 $ dist/bin/lask eval --output text coverage-report   # per-module coverage, after ci-test
 ```
 
+A push whose files are exactly those of a push that already passed is not tested again: its `already-tested` job names the run that passed, and the test jobs are skipped. Merging a pull request that is up to date with `dev` is the usual case. It is tested all the same when it changes `stack.yaml`, `package.yaml` or `tools/z3/build.sh` on `dev`, whose run saves the caches every branch starts from. The run once a week on `dev` always tests, and so does one started by hand, which is how to test the same files again:
+
+```bash
+$ gh workflow run test.yml --ref BRANCH
+```
+
 `ci-cabal` fails when `package.yaml` changed and the regenerated `lask.cabal` was not committed: commit it along with the change.
 
 ## Releasing
