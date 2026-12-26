@@ -1,0 +1,17 @@
+// A generic function is checked at each type it is called at (4.6, 10.11):
+// what it does at one says nothing of what it does at another.
+type A = Record<a: Number>
+type B = Record<b: Number>
+
+class step<T> { act(x: T): String }
+instance step<A> { act(x) = "pure" }
+instance step<B> { act(x) = ${ echo host } }
+
+command { "echo" } on #local
+
+access Contained = { runs: ["container"] }
+
+twice<T: step>(x: T): String = act(x)
+
+both(a: A, b: B): Array<String> within Contained = [twice(a), twice(b)] // expect: E-TYPE-WITHIN-EXCEEDED
+pure_only(a: A): String within Contained = twice(a)

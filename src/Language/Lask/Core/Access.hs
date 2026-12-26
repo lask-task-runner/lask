@@ -406,13 +406,13 @@ collectUseSites cons core scope = walkRoots cons core roots
 walkRoots :: Constraints -> CoreProgram -> [Key] -> [UseSite]
 walkRoots cons core roots =
   Set.toList . Set.fromList $
-    evalState (concat <$> mapM (\k -> maybe (pure []) walkOne (Map.lookup k (cpDecls core))) roots) Map.empty
+    evalState (concat <$> mapM (\k -> maybe (pure []) (walkOne k) (Map.lookup k (cpDecls core))) roots) Map.empty
   where
     -- A declaration with a class bound runs only as specialized (spec
     -- 4.6), and each specialization is a declaration walked as any.
-    walkOne cd
+    walkOne k cd
       | isTemplate cd = pure []
-      | otherwise = walkDecl cons core [] [] Nothing cd Nothing
+      | otherwise = walkDecl cons core [] [] Nothing k cd Nothing
 
 -- | A declaration, walked with what a call binds its parameters to, or
 -- on its own. Walks are remembered by what they were given, except a
@@ -421,10 +421,14 @@ walkRoots cons core roots =
 -- declarations it is reached through (@outer@, innermost first) are
 -- added to each use as it is returned. @guard@ is every declaration
 -- being walked, which a call of one does not walk again.
-walkDecl :: Constraints -> CoreProgram -> [Key] -> [Key] -> Maybe (Key, Span) -> CoreDecl -> Maybe [(Text, AVal)] -> Walk [UseSite]
-walkDecl cons core guard outer at cd given = map (liftSite cons outer at) <$> do
+--
+-- @self@ is the key the declaration is found by, which tells the
+-- specializations of one with a class bound apart (spec 4.6): they
+-- share the name the source gives it, which a use is reported by.
+walkDecl :: Constraints -> CoreProgram -> [Key] -> [Key] -> Maybe (Key, Span) -> Key -> CoreDecl -> Maybe [(Text, AVal)] -> Walk [UseSite]
+walkDecl cons core guard outer at self cd given = map (liftSite cons outer at) <$> do
   let key = (cdModule cd, cdName cd)
-      memoKey = (key, given)
+      memoKey = (self, given)
       remembered = all (null . avFuns . snd) (maybe [] id given)
   memo <- if remembered then gets (Map.lookup memoKey) else pure Nothing
   case memo of
@@ -434,10 +438,10 @@ walkDecl cons core guard outer at cd given = map (liftSite cons outer at) <$> do
       found <- case coreF (cdCore cd) of
         CLam lam -> do
           let binds = maybe (rootBinds core cd lam) Map.fromList given
-          defaults <- concat <$> mapM (walk cons core (key : guard) [key] key binds) [d | (k, Just d) <- lamKeywords lam, maybe True (notElem k . map fst) given]
-          body <- walk cons core (key : guard) [key] key binds (lamBody lam)
+          defaults <- concat <$> mapM (walk cons core (self : guard) [key] key binds) [d | (k, Just d) <- lamKeywords lam, maybe True (notElem k . map fst) given]
+          body <- walk cons core (self : guard) [key] key binds (lamBody lam)
           pure (defaults <> body)
-        _ -> walk cons core (key : guard) [key] key Map.empty (cdCore cd)
+        _ -> walk cons core (self : guard) [key] key Map.empty (cdCore cd)
       if remembered then modify' (Map.insert memoKey found) else pure ()
       pure found
 
@@ -509,7 +513,7 @@ walk cons core guard scope here binds c = case coreF c of
         inner <-
           if (p, n) `elem` guard
             then pure []
-            else walkDecl cons core guard scope (Just (here, coreSpan c)) callee (Just (Map.toAscList binds'))
+            else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList binds'))
         pure (use UseSession env Map.empty : outer <> inner)
   -- A call of a top-level function: its body, with what this call
   -- gives its parameters. A function given as an argument is bound,
@@ -534,7 +538,7 @@ walk cons core guard scope here binds c = case coreF c of
         inner <-
           if (p, n) `elem` guard
             then pure []
-            else walkDecl cons core guard scope (Just (here, coreSpan c)) callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
+            else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
         pure (args <> inner)
   -- A call of a function a parameter or a binding holds: the body of
   -- each function it may be, with what this call gives it.
@@ -552,7 +556,7 @@ walk cons core guard scope here binds c = case coreF c of
         let escape = case coreF (cdCore callee) of
               CLam _ -> [use (UseEscape (p, n)) unknownV Map.empty]
               _ -> []
-        inner <- if (p, n) `elem` guard then pure [] else walkDecl cons core guard scope (Just (here, coreSpan c)) callee Nothing
+        inner <- if (p, n) `elem` guard then pure [] else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee Nothing
         pure (escape <> inner)
   CLam lam -> walkLam noFlow lam
   CDo stmts -> walkStmts binds stmts
@@ -599,7 +603,7 @@ walk cons core guard scope here binds c = case coreF c of
         | Just callee <- Map.lookup k (cpDecls core),
           CLam lam <- coreF (cdCore callee),
           k `notElem` guard ->
-            walkDecl cons core guard scope (Just (here, coreSpan c)) callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
+            walkDecl cons core guard scope (Just (here, coreSpan c)) k callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
       FunTop _ -> pure []
       FunLam lam closure origin -> do
         let given = callBinds core here (call c) Set.empty binds lam pos kws
@@ -1407,7 +1411,7 @@ checkInvocation cons core key args = case Map.lookup key (cpDecls core) of
                 (\acc (k, d) -> if Map.member k acc then acc else Map.insert k (maybe unknownV (reach core key Set.empty acc) d) acc)
                 given
                 (lamKeywords lam)
-            found = evalState (walkDecl cons core [] [] Nothing cd (Just (Map.toAscList binds))) Map.empty
+            found = evalState (walkDecl cons core [] [] Nothing key cd (Just (Map.toAscList binds))) Map.empty
          in map (withNote "with the arguments the command line gives, and the defaults of those it does not") (settle (concatMap (siteFindings core) found))
   _ -> []
 
