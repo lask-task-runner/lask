@@ -1888,53 +1888,56 @@ elabCall ctx path locals sp fn args mExpected = do
         Just (core, _, _, ty, Nothing) -> pure (CalleeValue core ty)
         Nothing -> valueCallee
 
-    -- For recursive calls the declaration is still being elaborated;
-    -- fall back to its header type as a plain function value.
+    -- For recursive calls the declaration is still being elaborated, so
+    -- its type and its parameters are what its annotations give (spec
+    -- 6.1).
     demandOrHeader key@(p, n) = do
       active <- gets stActive
       if key `Set.member` active
         then do
           (vs, t) <- headerType ctx key
           recordVar (exprSpan fn) n t (Just key)
-          -- Still being elaborated: its parameter information is not
-          -- available yet, so the call is checked against the header
-          -- type as a value. A recursive call of a generic keeps its
-          -- variables, which the header does carry. A function with a
-          -- required keyword parameter cannot be called as a value
-          -- (7.5), so its annotations have to give the parameters.
+          params <- maybe (pure Nothing) (recursiveParams (withTypeVars vs ctx) p n t) (lookupDeclAst ctx key >>= writtenParams)
+          -- A call of the declaration's own keeps its type variables as
+          -- they are (spec 4.3). One reached again through another
+          -- declaration of a cycle is instantiated per call as any
+          -- generic is, so that a type variable of the caller is not
+          -- mistaken for one of its own, and a class-bounded one is
+          -- specialized where the caller is (4.6).
           current <- gets (listToMaybe . stCurrent)
-          params <- case lookupDeclAst ctx key >>= declaredParams of
-            -- Reached again through another declaration of a cycle,
-            -- whose parameters are all written (spec 4.3): its type is
-            -- the one its annotations give, instantiated per call as
-            -- any generic's is, so that a type variable of the caller
-            -- is not mistaken for one of its own, and a class-bounded
-            -- one is specialized where the caller is (4.6).
-            Just ps
-              | current /= Just key,
-                not (null vs),
-                annotated ps ->
-                  Just <$> headerStaticParams (withTypeVars vs ctx) p ps
-            Just ps
-              | not (null [k | Param _ (PKeyword k _ _ Nothing) <- ps]) ->
-                  if annotated ps
-                    then Just <$> headerStaticParams (withTypeVars vs ctx) p ps
-                    else
-                      abort . diag ETypeKeyword (exprSpan fn) $
-                        "a recursive call of '" <> n <> "', which has a required keyword parameter, needs every keyword parameter annotated"
-            _ -> pure Nothing
-          pure (Just (Core (exprSpan fn) (CVar (TopRef p n)), map fst vs, boundMap vs, t, params))
+          let instantiated = if current == Just key then [] else vs
+          pure (Just (Core (exprSpan fn) (CVar (TopRef p n)), map fst instantiated, boundMap instantiated, t, params))
         else do
           cd <- demandOrStandIn ctx key
           recordVar (exprSpan fn) n (cdType cd) (Just key)
           pure (Just (Core (exprSpan fn) (CVar (TopRef p n)), cdTypeVars cd, cdBounds cd, cdType cd, cdParams cd))
 
-    -- The parameters a declaration writes: a function declaration's,
-    -- or those of the lambda a binding is (spec 6.1).
-    declaredParams (Decl _ df) = case df of
-      DFunction _ _ ps _ _ _ -> Just ps
-      DValue _ _ _ (Expr _ (ELambda _ ps _ _)) -> Just ps
-      _ -> Nothing
+    -- The parameter information of a declaration still being
+    -- elaborated: the positional and variadic types are those of its
+    -- header, and a keyword parameter's is its annotation. The type of
+    -- one with a default and no annotation is that of the default, which
+    -- is not known yet: a call may leave it out, not give it.
+    recursiveParams c p n t ps = case t of
+      TyFun ts _
+        | length ts == length positional + length variadic -> do
+            mapM_
+              ( \(Arg asp af) -> case af of
+                  AKw k _
+                    | k `elem` [m | Param _ (PKeyword m _ Nothing (Just _)) <- ps] ->
+                        () <$ abort (diag ETypeKeyword asp ("a recursive call of '" <> n <> "' gives the keyword parameter '" <> k <> "', whose type is not written; annotate it"))
+                  _ -> pure ()
+              )
+              kwArgs
+            StaticParams _ _ keywords required <- headerStaticParams c p [q | q@(Param _ (PKeyword _ _ ann def)) <- ps, isJust ann || isNothing def]
+            let (posTys, restTys) = splitAt (length positional) ts
+            pure $ case (variadic, restTys) of
+              ([v], [TyArray e]) -> Just (StaticParams (zip positional posTys) (Just (v, e)) keywords required)
+              ([], []) -> Just (StaticParams (zip positional posTys) Nothing keywords required)
+              _ -> Nothing
+      _ -> pure Nothing
+      where
+        positional = [m | Param _ (PPositional m _ _) <- ps]
+        variadic = [m | Param _ (PVariadic m _) <- ps]
 
     -- Static binding per 7.5 for declarations. A declaration that
     -- binds type variables (spec 4.2) is instantiated here, through

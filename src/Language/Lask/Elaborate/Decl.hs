@@ -12,7 +12,6 @@ module Language.Lask.Elaborate.Decl
     writtenParams,
     demandOrStandIn,
     standIn,
-    annotated,
   )
 where
 

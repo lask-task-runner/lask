@@ -1384,7 +1384,12 @@ Keyword arguments:
 - The name of a keyword argument must match a keyword parameter name of the callee (the declaration parameter information of 7.5). Unknown names, naming of positional or variadic parameters, and duplicate bindings to the same parameter are static errors (`E-TYPE-KEYWORD`).
 - Keyword arguments can be used only when the callee resolves statically to a function declaration or a lambda expression. Calls that resolve only to a value of function type (7.5) cannot consult the declaration parameter information, so they accept only positional arguments, and all keyword parameters are completed with their default values.
 - A function declaration or lambda expression with a required keyword parameter therefore cannot become a function value: a call through the value could not bind it. Referring to such a declaration other than as the callee of a call (`map(xs, f)`, `g = f`, `ns.f` as an argument), and writing such a lambda anywhere but as the callee of a call, is a static error (`E-TYPE-KEYWORD`). A pipe (`x |> f`) is a call that gives no keyword arguments, so piping into such a function is a static error as well.
-- A recursive call of a function with a required keyword parameter binds it like any other call. Since the declaration is still being checked, its parameter information is taken from its annotations: every keyword parameter with a default must then have a type annotation, and a recursive call otherwise is a static error (`E-TYPE-KEYWORD`).
+- A recursive call binds its arguments like any other call of a declaration: keyword arguments, defaults and variadic collection included. Since the declaration is still being checked, the type of a keyword parameter is taken from its annotation. One with a default and no annotation takes the type of its default (4.3), which is not known yet: a recursive call that gives it is a static error (`E-TYPE-KEYWORD`), and one that leaves it to its default is not.
+
+  ```lask
+  count(n: Number, --found: Number = 0): Number = n == 0 ? found : count(n - 1, found = found + 1)
+  total(...xs: Array<Number>, --acc: Number = 0): Number = is_empty(xs) ? acc : total(acc = acc + sum(xs))
+  ```
 - Keyword arguments may be written in any order (e.g. `f(1, c = 3, b = 2)`).
 
 Variadic parameters:
