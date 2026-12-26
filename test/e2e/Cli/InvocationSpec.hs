@@ -21,6 +21,7 @@ import Support.Harness
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (CreateProcess (..), readCreateProcessWithExitCode, shell)
+import System.Timeout (timeout)
 import Test.Hspec
 
 program :: String
@@ -98,6 +99,21 @@ spec = beforeAll findLask $ do
       r <- lask' lask ["version"] ""
       resExit r `shouldBe` 0
       resOut r `shouldSatisfy` ("lask " `isPrefixOf`)
+
+  -- Checking the access of the call once never ended.
+  describe "a function with a class bound that calls itself (spec 4.6)" $
+    it "runs, directly and through another function" $ \lask -> do
+      let source =
+            unlines
+              [ "class shown<T> { show(x: T): String }",
+                "instance shown<Number> { show(x) = \"n#{x}\" }",
+                "again<T: shown>(x: T, n: Number, --seen: String = \"\"): String = n == 0 ? seen : again(x, n - 1, seen = concat(seen, show(x)))",
+                "ping<T: shown>(x: T, n: Number): String = n == 0 ? show(x) : pong(x, n - 1)",
+                "pong<U: shown>(y: U, n: Number): String = ping(y, n)",
+                "both(): Array<String> = [again(1, 2), ping(2, 3)]"
+              ]
+      r <- withProject [("main.lask", source)] $ \dir -> timeout 30000000 (runLask lask dir ["eval", "both"] "")
+      fmap (\x -> (resExit x, resOut x)) r `shouldBe` Just (0, "[\"n1n1\",\"n2\"]\n")
 
   describe "the entry module (spec 11.1)" $ do
     let nested =
