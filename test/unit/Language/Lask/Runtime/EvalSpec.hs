@@ -247,6 +247,27 @@ spec = do
       evalsTo "f(n: Number, --k: Number = 1): Number = n == 0 ? k : f(n - 1, k = k + 1)\ng() = f(5)" "g" "6"
     it "collects variadic arguments in a recursive call" $
       evalsTo "f(...xs: Array<Number>): Array<Number> = size(xs) == 2 ? xs : f(7, 8)\ng() = f(1)" "g" "[7,8]"
+    describe "a variadic function as a value, which takes its array as one argument (spec 6.1, 7.5)" $ do
+      let all' = "all_of(a: String, ...xs: Array<Number>, --k: Number = 0): String = \"#{a}#{to_json(xs)}#{k}\"\n"
+          s' = "s(...xs: Array<Number>): String = to_json(xs)\n"
+      it "given to a function" $
+        evalsTo (all' <> "h(f: Function<String, Array<Number>, String>): String = f(\"a\", [7, 8])\nf() = h(all_of)") "f" "\"a[7,8]0\""
+      it "given to a built-in" $
+        evalsTo (s' <> "f() = map([[1], [2, 3]], s)") "f" "[\"[1]\",\"[2,3]\"]"
+      it "held by a declaration, by a block and by a field" $ do
+        evalsTo (s' <> "g: Function<Array<Number>, String> = s\nf() = g([7])") "f" "\"[7]\""
+        evalsTo (s' <> "f() = do {\n  g = s\n  g([7])\n}") "f" "\"[7]\""
+        evalsTo (s' <> "r: Record<go: Function<Array<Number>, String>> = { go: s }\nf() = r.go([7])") "f" "\"[7]\""
+      it "composed, on either side" $ do
+        evalsTo (s' <> "len = s >> length\nf() = len([7, 8])") "f" "5"
+        evalsTo (s' <> "one(n: Number): Array<Number> = [n, n]\ng = one >> s\nf() = map([7], g)") "f" "[\"[7,7]\"]"
+      it "written as a lambda" $
+        evalsTo "f() = map([[1, 2]], \\(...xs: Array<Number>) -> size(xs))" "f" "[2]"
+      it "declared in a block" $
+        evalsTo "f() = do {\n  g(...xs: Array<Number>): Number = size(xs)\n  g([7, 8, 9])\n}" "f" "3"
+      it "but called by its name collects, a lambda where it is written included" $ do
+        evalsTo (s' <> "f() = s(7, 8)") "f" "\"[7,8]\""
+        evalsTo "f() = (\\(...xs: Array<Number>) -> size(xs))(7, 8)" "f" "2"
     it "pipes and composition" $
       evalsTo "inc(x: Number): Number = x + 1\ndouble(x: Number): Number = x * 2\np = inc >> double\nf() = 3 |> p" "f" "8"
 
