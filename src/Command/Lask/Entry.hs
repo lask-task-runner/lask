@@ -29,7 +29,7 @@ import qualified Data.Aeson.Key as AK
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (nub, sortOn)
-import Data.Maybe (catMaybes, isNothing, listToMaybe)
+import Data.Maybe (catMaybes, isJust, isNothing, listToMaybe)
 import qualified Data.Set as Set
 import qualified Data.Map.Strict as Map
 import Data.Scientific (FPFormat (Generic), formatScientific, toBoundedInteger)
@@ -67,7 +67,7 @@ import Language.Lask.SecretStore.Resolve (newSecretResolver, readEnvVar, readEnv
 import Language.Lask.Obs.ExecLog (jsonLogSink, textLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncSite (..), AsyncTracker (..), newAsyncTracker, renderSite)
 import Language.Lask.Runtime.CancelScope (cancelScope, withScope)
-import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
+import Language.Lask.Runtime.Eval (RtCtx (..), applyDeclared, applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Context (Runtime (..), endRuntime, newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Shutdown (Interrupted (..), signalName, withGracefulShutdown)
@@ -321,7 +321,9 @@ cmdRunEval printResult runOpts = do
         result <- (`catch` \(WithinMissed lf) -> pure (Left lf)) . try $ do
           fv <- topValue ctx key
           case fv of
-            VClosure _ -> applyValue ctx fv posVals kwVals
+            -- A declaration that holds a function made elsewhere is
+            -- called through its type alone (spec 11.2).
+            VClosure _ -> (if isJust (cdParams cd) then applyDeclared else applyValue) ctx fv posVals kwVals
             VBuiltin _ -> applyValue ctx fv posVals kwVals
             v
               | null posVals && null kwVals -> pure v

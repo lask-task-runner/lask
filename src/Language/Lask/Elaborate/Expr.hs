@@ -1226,6 +1226,20 @@ elabBin ctx path locals sp op a b mExpected = case op of
       ca <- check ctx path locals a TyBool
       cb <- check ctx path locals b TyBool
       pure (Core sp (ctor ca cb), TyBool)
+    -- A function that is composed is a value, called through its type
+    -- (spec 7.5): one with a variadic parameter is bound to a name
+    -- first, since a call of it by its own name collects its arguments.
+    throughValue fn x
+      | takesVariadic fn =
+          let f = "%f"
+           in Core sp (CDo [CSBind f fn, CSExpr (Core sp (CApp (Core sp (CVar (LocalRef f))) [x] []))])
+      | otherwise = Core sp (CApp fn [x] [])
+    takesVariadic fn = case coreF fn of
+      CLam lam -> isJust (lamVariadic lam)
+      CVar (TopRef p n) -> declaresVariadic (p, n)
+      CVar (InstRef p n _) -> declaresVariadic (p, n)
+      _ -> False
+    declaresVariadic key = or [True | Just ps <- [lookupDeclAst ctx key >>= writtenParams], Param _ (PVariadic {}) <- ps]
     compose f g = do
       (cf, tf) <- infer ctx path locals f
       (cg, tg) <- infer ctx path locals g
@@ -1238,7 +1252,7 @@ elabBin ctx path locals sp op a b mExpected = case op of
         (TyFun [ta] _, TyFun [_] tc) | fits -> do
           let x = "%x"
               bodyCore =
-                Core sp (CApp cg [Core sp (CApp cf [Core sp (CVar (LocalRef x))] [])] [])
+                throughValue cg (throughValue cf (Core sp (CVar (LocalRef x))))
               lam =
                 Lam
                   { lamName = lambdaName sp,

@@ -2518,7 +2518,7 @@ The evaluation procedure for `f(a1, ..., an)` is as follows.
 
 1. Evaluate `f` and confirm that it is a function closure.
 2. Evaluate the arguments from left to right in written order (positional arguments, followed by keyword arguments in written order).
-3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5).
+3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5). When `f` is called only as a function value, nothing is collected: the array of the variadic parameter is the one positional argument given for it (6.1).
 4. The default-value expression of a keyword parameter is evaluated only when the corresponding argument is not given.
 5. Check each parameter whose type is refined against its contract (4.7), in declaration order. A value that breaks one fails the call (`E-RUNTIME-REFINEMENT`) before the body is evaluated.
 6. Evaluate the function body in the extended environment, check the result against the contract of a refined result type, and return it.
