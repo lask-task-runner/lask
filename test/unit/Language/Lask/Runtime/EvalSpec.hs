@@ -243,6 +243,10 @@ spec = do
         "6"
     it "binds empty variadic to an empty array" $
       evalsTo "s(...xs: Array<Number>): Number = reduce(xs, 100, \\(a: Number, x: Number) -> a + x)\nf() = s()" "f" "100"
+    it "binds a keyword argument with a default in a recursive call" $
+      evalsTo "f(n: Number, --k: Number = 1): Number = n == 0 ? k : f(n - 1, k = k + 1)\ng() = f(5)" "g" "6"
+    it "collects variadic arguments in a recursive call" $
+      evalsTo "f(...xs: Array<Number>): Array<Number> = size(xs) == 2 ? xs : f(7, 8)\ng() = f(1)" "g" "[7,8]"
     it "pipes and composition" $
       evalsTo "inc(x: Number): Number = x + 1\ndouble(x: Number): Number = x * 2\np = inc >> double\nf() = 3 |> p" "f" "8"
 

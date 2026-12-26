@@ -1,0 +1,14 @@
+// A recursive call binds its arguments as any other call does (6.1, 7.5).
+count(n: Number, --k: Number = 1): Number = n == 0 ? k : count(n - 1, k = k + 1)
+inferred(n, --k: Number = 1): Number = n < 1 ? k : inferred(n - 1, k = k + 1)
+inferred_keyword(n: Number, --k): Number = n == 0 ? k : inferred_keyword(n - 1, k = k + 1)
+generic<T>(n: Number, x: T, --k: Number = 1): T = n == k ? x : generic(n - 1, x, k = k)
+
+mistyped(n: Number, --k: Number = 1): Number = n == 0 ? k : mistyped(n - 1, k = "a") // expect: E-TYPE-MISMATCH
+unknown(n: Number, --k: Number = 1): Number = n == 0 ? k : unknown(n - 1, j = 2) // expect: E-TYPE-KEYWORD
+twice(n: Number, --k: Number = 1): Number = n == 0 ? k : twice(n - 1, k = 1, k = 2) // expect: E-TYPE-KEYWORD
+refined(n: Number, --k: Number where it > 0 = 1): Number = n == 0 ? k : refined(n - 1, k = 0) // expect: E-TYPE-REFINEMENT
+
+// The type of a default is not known while its function is checked.
+unwritten(n: Number, --k = 1): Number = n == 0 ? k : unwritten(n - 1, k = k + 1) // expect: E-TYPE-KEYWORD
+left_out(n: Number, --k = 1): Number = n == 0 ? k : left_out(n - 1)

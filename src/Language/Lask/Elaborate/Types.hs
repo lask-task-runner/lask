@@ -330,7 +330,7 @@ paramHeaderTypes ctx path ps =
     positionalOf (PKeyword {}) = Nothing
 
 -- | The declaration parameter information the annotations give, for a
--- parameter list that is 'annotated'.
+-- parameter list whose types are written: one that is not is Any.
 headerStaticParams :: Ctx -> FilePath -> [Param] -> TC StaticParams
 headerStaticParams c path ps = do
   pos <- sequence [(,) n <$> maybe (pure TyAny) (typeFromS c path) ann | Param _ (PPositional n _ ann) <- ps]
