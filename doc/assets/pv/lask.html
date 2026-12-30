@@ -70,7 +70,7 @@ const T = {
   bound: 20.6, reach: 24.4, refuse: 25.2,        // the bound; the host, refused
   fix: 28.8, box: 30.4, valid: 32.3,             // the fix; the container
   all: 35.6, decide: 37.6,                       // every task
-  logo: 41.8, end: 48.4,
+  logo: 41.8, end: 50.2,
 };
 
 // ---------- helpers ----------
@@ -521,15 +521,22 @@ R.push(t => labels.forEach(l => {
 // ---------- the close ----------
 const name = add("Lask", "", "font:700 112px/1 var(--sans);letter-spacing:-.04em");
 const tag = add([gW("Functions."), gG("Types."), gA("Bounds."), gB("Containers.")].map(w => `<span style="display:inline-block;margin:0 9px">${w}</span>`).join(""), "", "width:1280px;text-align:center;font:600 44px var(--sans);letter-spacing:-.03em");
-const claim = add("Know what every task can reach, before it runs.", "", "width:1280px;text-align:center;font:500 28px var(--sans);letter-spacing:-.015em;color:#c7c7cc");
+// a prompt that types `lask run task`, then retypes it as `lask make it simple`
+const prompt = add(`<span class="d">❯</span> <span></span><span style="display:inline-block;width:13px;height:30px;margin-left:3px;vertical-align:-5px;background:#f5f5f7"></span>`, "",
+  "width:460px;padding:14px 28px;border-radius:18px;background:#161618;border:1px solid #38383b;font:500 28px/40px var(--mono);white-space:pre");
+const [, promptTx, promptCur] = prompt.children;
 const url = add("lask-task-runner.github.io", "", "width:1280px;text-align:center;font:500 20px var(--sans);color:#86868b");
 R.push(t => {
   const c = T.logo;   // it stays to the last frame
   S(name, { o: eo(P(t, c + 1.9, c + 2.6)), x: 618 + (1 - eo5(P(t, c + 1.9, c + 2.8))) * -24, y: 180, b: (1 - eo(P(t, c + 1.9, c + 2.6))) * 8 });
   [...tag.children].forEach((w, i) => { const a = c + 2.7 + i * .22; S(w, { o: eo(P(t, a, a + .5)), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
   S(tag, { y: 392 });
-  S(claim, { o: eo(P(t, c + 4, c + 4.6)), y: 478 });
-  S(url, { o: eo(P(t, c + 4.4, c + 5)), y: 560 });
+const p = c + 3.7;
+  S(prompt, { o: eo(P(t, p, p + .5)), x: 410, y: 480 + (1 - eo5(P(t, p, p + .7))) * 16 });
+  const txt = t < p + 1.9 ? edit("", "lask run task", P(t, p + .5, p + 1.2))[0] : edit("lask run task", "lask make it simple", P(t, p + 1.9, p + 3))[0];
+  if (promptTx.textContent !== txt) promptTx.textContent = txt;
+  promptCur.style.opacity = t < p + 3.2 || Math.floor((t - p) * 2) % 2 === 0 ? 1 : 0;
+  S(url, { o: eo(P(t, c + 4, c + 4.6)), y: 584 });
 });
 
 const PACE = T.end / LENGTH;
