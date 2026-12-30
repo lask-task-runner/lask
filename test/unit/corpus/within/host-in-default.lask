@@ -1,0 +1,4 @@
+// A default a call leaves is evaluated by the call.
+name(--of: String = $[#local]{ uname }): String = of
+t(): String within { runs: ["container"] } = name()  // expect: E-TYPE-WITHIN-EXCEEDED
+ok(): String within { runs: ["container"] } = name(of = "given")
