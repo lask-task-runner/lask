@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 
 -- | Trace export over OTLP\/HTTP with JSON encoding (spec 12.10).
 --
@@ -50,7 +51,7 @@ import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as AK
 import qualified Data.Aeson.KeyMap as KM
-import qualified Data.ByteString.Base16 as B16
+import qualified "base16-bytestring" Data.ByteString.Base16 as B16
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit, isHexDigit, isLower)

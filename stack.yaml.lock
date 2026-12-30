@@ -3,10 +3,66 @@
 # For more information, please see the documentation at:
 #   https://docs.haskellstack.org/en/stable/topics/lock_files
 
-packages: []
+packages:
+- completed:
+    hackage: aeson-2.2.5.0@sha256:adeba3289a7d47a09c45c094c6b28dd0ebd35ffaf1f3cbde12541dadd49974bc,6335
+    pantry-tree:
+      sha256: 2c2f686114cb20a3068386db21c5ceef3e3076141bb30d19bcb35ffe47627b5c
+      size: 83440
+  original:
+    hackage: aeson-2.2.5.0@sha256:adeba3289a7d47a09c45c094c6b28dd0ebd35ffaf1f3cbde12541dadd49974bc,6335
+- completed:
+    hackage: lsp-2.8.0.0@sha256:cee3b1ed7984ab21f77a7ef59d55602ace016cf188bd7c530d54f62b2e9dfb1d,3909
+    pantry-tree:
+      sha256: a3ccf598d55afadd3e244fa0b25a6e5dd36348243ffc414a8bb96734efc3a06f
+      size: 1121
+  original:
+    hackage: lsp-2.8.0.0@sha256:cee3b1ed7984ab21f77a7ef59d55602ace016cf188bd7c530d54f62b2e9dfb1d,3909
+- completed:
+    hackage: lsp-types-2.4.0.0@sha256:3cd0c0885e786c68150190b0dbf691d52bcb61af45f4a0b0e94b5d3465044e5e,34247
+    pantry-tree:
+      sha256: b9375911991af6faebebf549cfc93e3879e4d67c337a2427b33c013dafa34f4b
+      size: 51996
+  original:
+    hackage: lsp-types-2.4.0.0@sha256:3cd0c0885e786c68150190b0dbf691d52bcb61af45f4a0b0e94b5d3465044e5e,34247
+- completed:
+    hackage: Diff-1.0.2@sha256:39d55f9d86e54939b7cf443fb3a3970d98341073dfda7d52cfa9bc6562f139d9,1581
+    pantry-tree:
+      sha256: 59a7abbb619ce355c2353ce542eb2165af7342e340f31939d88b2bae3609cf46
+      size: 470
+  original:
+    hackage: Diff-1.0.2@sha256:39d55f9d86e54939b7cf443fb3a3970d98341073dfda7d52cfa9bc6562f139d9,1581
+- completed:
+    hackage: QuickCheck-2.18.0.0@sha256:8da924b1009c9f1352ff367ab03345e36795958c7bb6c156aa460e3100753dfd,8678
+    pantry-tree:
+      sha256: 721985f15de505c333b6368ac30ecd5b9caebd5d080eefcf813a91648943c099
+      size: 2882
+  original:
+    hackage: QuickCheck-2.18.0.0@sha256:8da924b1009c9f1352ff367ab03345e36795958c7bb6c156aa460e3100753dfd,8678
+- completed:
+    hackage: quickcheck-instances-0.4@sha256:7ad296a8cb4a20d08af8dd0c6e0e667de1cd8b53657fbbe94ceba188f29f22a9,4321
+    pantry-tree:
+      sha256: 01c4cae54d909d02079dffe7431b9c6051b5e381f40aef2f3f567ba59625cfc9
+      size: 2431
+  original:
+    hackage: quickcheck-instances-0.4@sha256:7ad296a8cb4a20d08af8dd0c6e0e667de1cd8b53657fbbe94ceba188f29f22a9,4321
+- completed:
+    hackage: some-1.0.6@sha256:39cc7fddbcb0619157742ff79a87945d3a0c87f29905e1185e68dae1eeba2dd3,2187
+    pantry-tree:
+      sha256: 0735e93d561ab426f2c753a62ec52a582b6d70b3b1248644af537c2271005bc5
+      size: 823
+  original:
+    hackage: some-1.0.6@sha256:39cc7fddbcb0619157742ff79a87945d3a0c87f29905e1185e68dae1eeba2dd3,2187
+- completed:
+    hackage: text-iso8601-0.1.1.1@sha256:962ea0c5d84580df13bfa50ea940046b9a5f0e4c53afc65267906fa2bc096b96,2390
+    pantry-tree:
+      sha256: 18396bc0d32ce923863928a8bb101ae0d4ae0b15ac5cf94bc6285383e598d242
+      size: 427
+  original:
+    hackage: text-iso8601-0.1.1.1@sha256:962ea0c5d84580df13bfa50ea940046b9a5f0e4c53afc65267906fa2bc096b96,2390
 snapshots:
 - completed:
-    sha256: d4d51e01349a3e51b7aa6c500a9da8b0b578043badaec1d5f210cfe27672f18d
-    size: 732465
-    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/lts/24/58.yaml
-  original: lts-24.58
+    sha256: 24dd8350281dadb37a93e5a487933d0315b5f0d539882e444d1125e19d7c8cf8
+    size: 657356
+    url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/nightly/2026/12/30.yaml
+  original: nightly-2026-12-30

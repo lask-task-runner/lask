@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 
 -- | Where a container given @egress@ is placed (spec 10.12): on a
 -- network with no route out, beside a proxy that is on that network and
@@ -31,7 +32,7 @@ import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.Aeson as A
-import qualified Data.ByteString.Base16 as B16
+import qualified "base16-bytestring" Data.ByteString.Base16 as B16
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.List (nub, sort)
