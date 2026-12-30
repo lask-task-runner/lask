@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Implementations of the builtin library (spec chapter 15).
@@ -24,8 +25,8 @@ import Control.Monad (foldM)
 import Control.Exception (SomeAsyncException, SomeException, catch, fromException, throwIO, try)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Base64 as B64
-import qualified Data.ByteString.Base16 as B16
+import qualified "base64-bytestring" Data.ByteString.Base64 as B64
+import qualified "base16-bytestring" Data.ByteString.Base16 as B16
 import qualified Data.ByteString.Lazy as BL
 import qualified Crypto.Hash.MD5 as MD5
 import qualified Crypto.Hash.SHA256 as SHA256

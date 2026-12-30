@@ -17,7 +17,7 @@
 #
 # snapshot: ./custom-snapshot.yaml
 # snapshot: https://example.com/snapshots/2024-01-01.yaml
-snapshot: lts-24.58
+snapshot: nightly-2026-12-30
 
 # User packages to be built.
 # Various formats can be used as shown in the example below.
@@ -39,7 +39,20 @@ packages:
 # - git: https://github.com/commercialhaskell/stack.git
 #   commit: e7b331f14bcffb8367cd58fbfc8b40ec7642100a
 #
-# extra-deps: []
+#
+# lsp and lsp-types are not in the nightly snapshot. The others are the
+# newest versions the two accept, directly or through aeson; all of this
+# can go once a snapshot has lsp again.
+extra-deps:
+  - aeson-2.2.5.0@sha256:adeba3289a7d47a09c45c094c6b28dd0ebd35ffaf1f3cbde12541dadd49974bc,6335
+  - lsp-2.8.0.0@sha256:cee3b1ed7984ab21f77a7ef59d55602ace016cf188bd7c530d54f62b2e9dfb1d,3909
+  - lsp-types-2.4.0.0@sha256:3cd0c0885e786c68150190b0dbf691d52bcb61af45f4a0b0e94b5d3465044e5e,34247
+  - Diff-1.0.2@sha256:39d55f9d86e54939b7cf443fb3a3970d98341073dfda7d52cfa9bc6562f139d9,1581
+  - QuickCheck-2.18.0.0@sha256:8da924b1009c9f1352ff367ab03345e36795958c7bb6c156aa460e3100753dfd,8678
+  - quickcheck-instances-0.4@sha256:7ad296a8cb4a20d08af8dd0c6e0e667de1cd8b53657fbbe94ceba188f29f22a9,4321
+  - some-1.0.6@sha256:39cc7fddbcb0619157742ff79a87945d3a0c87f29905e1185e68dae1eeba2dd3,2187
+  - text-iso8601-0.1.1.1@sha256:962ea0c5d84580df13bfa50ea940046b9a5f0e4c53afc65267906fa2bc096b96,2390
+
 # Override default flag values for project packages and extra-deps
 # flags: {}
 

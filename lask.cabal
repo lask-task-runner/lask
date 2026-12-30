@@ -1,6 +1,6 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.37.0.
+-- This file has been generated from package.yaml by hpack version 0.39.6.
 --
 -- see: https://github.com/sol/hpack
 
@@ -158,24 +158,24 @@ library
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lens >=5.0 && <6
     , lsp >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*
@@ -221,25 +221,25 @@ executable lask
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lask
     , lens >=5.0 && <6
     , lsp >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*
@@ -277,25 +277,25 @@ test-suite edsl-example
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lask
     , lens >=5.0 && <6
     , lsp >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*
@@ -380,14 +380,14 @@ test-suite lask-e2e
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
-    , doctest >=0.22 && <0.25
+    , doctest >=0.22 && <0.26
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
@@ -395,7 +395,7 @@ test-suite lask-e2e
     , hspec-core >=2.11 && <3
     , hspec-megaparsec >=2.2 && <3
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lask
     , lens >=5.0 && <6
@@ -403,7 +403,7 @@ test-suite lask-e2e
     , lsp-types >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*
@@ -518,14 +518,14 @@ test-suite lask-unit
     , bytestring >=0.11 && <0.13
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
-    , doctest >=0.22 && <0.25
+    , doctest >=0.22 && <0.26
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
@@ -533,7 +533,7 @@ test-suite lask-unit
     , hspec-core >=2.11 && <3
     , hspec-megaparsec >=2.2 && <3
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lask
     , lens >=5.0 && <6
@@ -541,7 +541,7 @@ test-suite lask-unit
     , lsp-types >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*
@@ -580,18 +580,18 @@ benchmark completion-accuracy
     , bytestring
     , case-insensitive >=1.2 && <2
     , co-log-core >=0.3.0 && <0.4
-    , containers >=0.6 && <0.8
+    , containers >=0.6 && <0.9
     , cryptohash-md5 >=0.11 && <1
     , cryptohash-sha256 >=0.11 && <1
     , crypton-connection ==0.4.*
-    , crypton-x509-store ==1.6.*
-    , crypton-x509-system ==1.6.*
+    , crypton-x509-store >=1.6 && <1.11
+    , crypton-x509-system >=1.6 && <1.11
     , directory >=1.0 && <2
     , entropy >=0.4 && <1
     , filepath >=1.4 && <2
     , haskeline >=0.8 && <1
     , http-client ==0.7.*
-    , http-client-tls ==0.3.*
+    , http-client-tls >=0.3 && <0.5
     , http-types ==0.12.*
     , lask
     , lens >=5.0 && <6
@@ -599,7 +599,7 @@ benchmark completion-accuracy
     , lsp-types >=2.0 && <3
     , megaparsec >=9.6 && <10
     , mtl >=2.0 && <3
-    , optparse-applicative ==0.18.*
+    , optparse-applicative >=0.18 && <0.20
     , parser-combinators >=1.0 && <2
     , process >=1.6 && <2
     , process-extras ==0.7.*

@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 
 -- | Stopping a command whose evaluation is abandoned (spec 8.7).
 --
@@ -33,7 +34,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar)
 import Control.Exception (IOException, finally, mask, onException, try)
 import Control.Monad (forever, unless, void)
-import qualified Data.ByteString.Base16 as B16
+import qualified "base16-bytestring" Data.ByteString.Base16 as B16
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
