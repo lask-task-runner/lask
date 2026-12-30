@@ -130,18 +130,35 @@ const fade = (o, v) => { o.visible = v > .003; if (o.material) o.material.opacit
 // ===================================================================
 // shapes
 // ===================================================================
-// the task: the logo's square, as a cube
-const gradTex = (() => {
-  const c = document.createElement("canvas"); c.width = c.height = 256;
-  const x = c.getContext("2d"), g = x.createLinearGradient(0, 0, 256, 256);
-  g.addColorStop(0, "#4f46e5"); g.addColorStop(1, "#0ea5e9");
-  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
-  const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; return tx;
-})();
-const cubeGeo = new RoundedBoxGeometry(1, 1, 1, 8, .2);
-function makeCube(parent = scene, matte = false) {
-  return mesh(cubeGeo, new THREE.MeshPhysicalMaterial({ map: gradTex, emissive: "#fff", emissiveMap: gradTex, emissiveIntensity: .55,
-    roughness: matte ? .7 : .42, metalness: .05, clearcoat: matte ? 0 : .6, clearcoatRoughness: .3 }), parent);
+// the task: the logo's square, as a cube.
+// It is dark glass: its edges are lit in the logo's colours, and a light burns inside, at its middle.
+// fill (0 to 1) floods it with those colours, which makes it the logo; core is how bright the light is.
+const cubeGeo = new RoundedBoxGeometry(1, 1, 1, 10, .15);
+function makeCube(parent = scene, small = false) {
+  const u = { fill: { value: 0 }, core: { value: 1 }, edge: { value: small ? 1.7 : 1.25 } };
+  const m = new THREE.MeshPhysicalMaterial({ color: "#04050c", roughness: .3, metalness: 0, clearcoat: small ? 0 : .5, clearcoatRoughness: .12, envMapIntensity: small ? .08 : .22, specularIntensity: small ? .25 : .6 });
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vP, vN, vC; varying float vS;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvP = position; vN = normal; vC = modelViewMatrix[3].xyz; vS = length(modelViewMatrix[0].xyz);");
+    sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vP, vN, vC; varying float vS; uniform float fill, core, edge;")
+      .replace("#include <emissivemap_fragment>", `
+        vec3 an = abs(normalize(vN));
+        float bevel = smoothstep(.03, .24, 1. - max(an.x, max(an.y, an.z)));   // the rounded edges
+        vec3 q = abs(vP) * 2.;
+        float mid = max(min(q.x, q.y), max(min(q.y, q.z), min(q.x, q.z)));      // 1 at an edge, 0 mid-face
+        float g = clamp((vP.x - vP.y) * .5 + .5, 0., 1.);
+        vec3 col = mix(vec3(.078, .062, .78), vec3(.004, .377, .815), g);       // #4f46e5 to #0ea5e9
+        // how near the line of sight passes to the middle: a light with depth, not a print on the face
+        float d = length(cross(normalize(-vViewPosition), vC)) / vS;
+        float light = exp(-d * d * 13.) * core;
+        vec3 inside = mix(vec3(.05, .12, .9), vec3(.25, .75, 1.), light) * light * .85;
+        vec3 glass = col * (bevel * edge + (.05 + pow(mid, 6.) * .3) * (1. - bevel)) + inside * (1. - bevel);
+        totalEmissiveRadiance += mix(glass, col * (1. + bevel * .5), fill);`);
+  };
+  const c = mesh(cubeGeo, m, parent);
+  c.userData.u = u;
+  return c;
 }
 // a line drawn as a tube through points, revealed along its length by show(p)
 function tube(points, r, mat, parent, closed = false) {
@@ -382,6 +399,14 @@ R.push(t => {
   main.position.set(logo ? -1.22 * eio(P(t, T.logo + 1.7, T.logo + 2.5)) : -.09 * beat(T.wrong + .75, .25), 0, 0);
   if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .14 * beat(T.refuse + .1, .45);
 
+  // its light flares as it takes in what the agent asks and writes, and at last fills it
+  main.userData.u.fill.value = logo ? eio(P(t, T.logo + .8, T.logo + 1.6)) : 0;
+  main.userData.u.core.value = 1 + .5 * beat(T.gather + .9, .8) + .6 * beat(T.right + .8, .9) + .25 * beat(T.valid, .9) - .45 * eo(P(t, T.port - 1.1, T.port - .4)) + 1.2 * P(t, T.logo + .3, T.logo + .9);
+
+  // among the others it is as matt as they are, so that it does not glint as it turns
+  const gloss = t < T.all ? 1 : 1 - .96 * P(t, T.all, T.all + .4) * (1 - P(t, T.logo + 1, T.logo + 1.5));
+  main.material.clearcoat = .5 * gloss; main.material.specularIntensity = .6 * gloss;
+
   // the λ, drawn on its face
   lam.visible = logo; lam.position.copy(main.position); lam.position.z = .5 * main.scale.z + .004; lam.scale.set(main.scale.x, main.scale.y, .2);
   LAM[0](P(t, T.logo + 1.0, T.logo + 1.15)); LAM[1](P(t, T.logo + 1.15, T.logo + 1.5)); LAM[2](P(t, T.logo + 1.4, T.logo + 1.7));
@@ -534,7 +559,7 @@ R.push(t => {
 });
 
 // what the two pieces are, under them
-const labels = [[wrong, `"prod"`, RED, T.wrong, T.wrong + 1.95, .7], [right, `"production"`, GREEN, T.right, T.right + 1.1, .65]].map(([m, s, c, a, b, hit]) => ({ m, c, a, b, hit, e: add(s, "label") }));
+const labels = [[wrong, `"prod"`, RED, T.wrong, T.wrong + 1.95, .7], [right, `"production"`, GREEN, T.right, T.right + .92, .6]].map(([m, s, c, a, b, hit]) => ({ m, c, a, b, hit, e: add(s, "label") }));
 R.push(t => labels.forEach(l => {
   const p = l.m.position.clone(); p.y -= .46; p.project(camera);
   S(l.e, { o: env(t, l.a, l.b, .25, .25), x: (p.x + 1) * 640 - l.e.offsetWidth / 2, y: (1 - p.y) * 360 });
