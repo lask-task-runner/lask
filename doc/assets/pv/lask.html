@@ -132,7 +132,7 @@ const fade = (o, v) => { o.visible = v > .003; if (o.material) o.material.opacit
 // ===================================================================
 // the task: the logo's square, as a cube.
 // It is dark glass: its edges are lit in the logo's colours, and a light burns inside, at its middle.
-// fill (0 to 1) floods it with those colours, which makes it the logo; core is how bright the light is.
+// fill (0 to 1) floods it with those colours, as it turns into the logo; core is how bright the light is.
 const cubeGeo = new RoundedBoxGeometry(1, 1, 1, 10, .15);
 function makeCube(parent = scene, small = false) {
   const u = { fill: { value: 0 }, core: { value: 1 }, edge: { value: small ? 1.7 : 1.25 } };
@@ -170,18 +170,6 @@ function tube(points, r, mat, parent, closed = false) {
   const joints = points.map(p => { const j = mesh(new THREE.SphereGeometry(r, 16, 12), mat, g); j.position.copy(p); return j; });
   return { g, geos, joints };
 }
-// the logo's λ, on the cube's face
-const lam = group();
-const lamMat = basic("#fff", { depthWrite: true });
-const LAM = [[[-6.5, 8.5], [-3.3, 8.5]], [[-3.3, 8.5], [6, -8.5]], [[.1, .8], [-6.5, -8.5]]].map(([a, b]) => {
-  const A = V(a[0] / 32, a[1] / 32), B = V(b[0] / 32, b[1] / 32);
-  const len = A.distanceTo(B), g = group(lam);
-  g.position.copy(A); g.quaternion.setFromUnitVectors(V(0, 1), B.clone().sub(A).normalize());
-  const r = 1.5 / 32, bar = mesh(new THREE.CylinderGeometry(r, r, 1, 24), lamMat, g);
-  const c0 = mesh(new THREE.SphereGeometry(r, 24, 16), lamMat, g), c1 = mesh(new THREE.SphereGeometry(r, 24, 16), lamMat, g);
-  return p => { g.visible = p > 0; const l = Math.max(.001, len * p); bar.scale.y = l; bar.position.y = l / 2; c1.position.y = l; };
-});
-lam.scale.z = .25;
 
 // icons, in lines, as textures that a colour tints
 const svgIcon = (body, w = 3.4) => `<svg xmlns="http://www.w3.org/2000/svg" width="384" height="384" viewBox="-66 -66 132 132"><g fill="none" stroke="#fff" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round">${body}</g></svg>`;
@@ -326,6 +314,7 @@ R.push(t => {
     const born = opening ? 1 : s.i ? eo(P(t, T.all + .5 + s.i * .08, T.all + 1 + s.i * .08)) : 0;
     s.cube.visible = opening && t < T.gather + 1 || closing && born > 0 && t < T.logo + .9;
     const p = swarmAt(s.i, t).multiplyScalar(opening ? 1 - g0 : 1 - g1);
+    s.cube.userData.u.core.value = 1 + 1.2 * P(t, T.logo + .3, T.logo + .9);   // as the one task's, which they become
     s.cube.position.copy(p);
     s.cube.rotation.set(Math.sin(t * .7 + s.i) * .3 * (opening ? 1 - g0 : 1 - g1), Math.sin(t * .6 + s.i * 2) * .5 * (opening ? 1 - g0 : 1 - g1), 0);
     s.cube.scale.setScalar(opening ? lerp(.46, 1, g0) : born * lerp(.36, 1, g1) + .001);
@@ -363,6 +352,7 @@ R.push(t => {
 // the one task: a function, a type, a bound, a container, and the logo
 // ===================================================================
 const main = makeCube();
+const logoScale = t => lerp(1, 1.3, eio(P(t, T.logo + 1.1, T.logo + 1.9)));
 const parens = [-1, 1].map(s => {
   const pts = [...Array(33).keys()].map(i => { const a = lerp(-.62, .62, i / 32); return V(s * (Math.cos(a) * 1.35 - 1.35), Math.sin(a) * 1.35); });
   return { s, m: mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, .045, 14), new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .08, roughness: .35, transparent: true }), main) };
@@ -387,7 +377,8 @@ const HOST = V(4.1, 0, 0), HIT = V(SHELL, 0, 0);
 const colorTo = (m, a, b, k) => { m.color.set(a).lerp(new THREE.Color(b), k); m.emissive.copy(m.color); };
 R.push(t => {
   const solo = t >= T.gather + 1 && t < T.logo + .9, logo = t >= T.logo + .9;
-  main.visible = solo || logo;
+  main.visible = solo || logo && t < T.logo + 1.55;   // from there on it is the flat logo (below)
+  main.material.transparent = logo; main.material.opacity = logo ? 1 - P(t, T.logo + 1.3, T.logo + 1.55) : 1;
   // it turns a little while it is alone, and faces front for the logo
   const beat = (a, d = .5) => t > a && t < a + d ? Math.sin((t - a) / d * Math.PI) : 0;
   const inBox = eio(P(t, T.box, T.box + .7));
@@ -395,21 +386,17 @@ R.push(t => {
   // everything holds still for a moment when it is refused
   const idle = t < T.refuse ? t : Math.max(T.refuse, t - .15);
   main.rotation.set(logo ? 0 : Math.sin(idle * .9) * .07 * face, logo ? 0 : Math.sin(idle * .6) * .22 * face * (1 - inBox), 0);
-  main.scale.setScalar(logo ? lerp(1, 1.3, eio(P(t, T.logo + .9, T.logo + 1.7))) : lerp(1, .8, inBox) + .08 * beat(T.gather + .95) + .06 * beat(T.right + .75));
-  main.position.set(logo ? -1.22 * eio(P(t, T.logo + 1.7, T.logo + 2.5)) : -.09 * beat(T.wrong + .75, .25), 0, 0);
+  main.scale.setScalar(logo ? logoScale(t) : lerp(1, .8, inBox) + .08 * beat(T.gather + .95) + .06 * beat(T.right + .75));
+  main.position.set(logo ? 0 : -.09 * beat(T.wrong + .75, .25), 0, 0);
   if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .14 * beat(T.refuse + .1, .45);
 
   // its light flares as it takes in what the agent asks and writes, and at last fills it
-  main.userData.u.fill.value = logo ? eio(P(t, T.logo + .8, T.logo + 1.6)) : 0;
-  main.userData.u.core.value = 1 + .5 * beat(T.gather + .9, .8) + .6 * beat(T.right + .8, .9) + .25 * beat(T.valid, .9) - .45 * eo(P(t, T.port - 1.1, T.port - .4)) + 1.2 * P(t, T.logo + .3, T.logo + .9);
+  main.userData.u.fill.value = logo ? eio(P(t, T.logo + .9, T.logo + 1.3)) : 0;
+  main.userData.u.core.value = 1 + .5 * beat(T.gather + .9, .8) + .6 * beat(T.right + .8, .9) + .25 * beat(T.valid, .9) - .45 * eo(P(t, T.port - 1.1, T.port - .4)) * (1 - P(t, T.all, T.logo)) + 1.2 * P(t, T.logo + .3, T.logo + .9);
 
   // among the others it is as matt as they are, so that it does not glint as it turns
   const gloss = t < T.all ? 1 : 1 - .96 * P(t, T.all, T.all + .4) * (1 - P(t, T.logo + 1, T.logo + 1.5));
   main.material.clearcoat = .5 * gloss; main.material.specularIntensity = .6 * gloss;
-
-  // the λ, drawn on its face
-  lam.visible = logo; lam.position.copy(main.position); lam.position.z = .5 * main.scale.z + .004; lam.scale.set(main.scale.x, main.scale.y, .2);
-  LAM[0](P(t, T.logo + 1.0, T.logo + 1.15)); LAM[1](P(t, T.logo + 1.15, T.logo + 1.5)); LAM[2](P(t, T.logo + 1.4, T.logo + 1.7));
 
   // in the close it goes to its place among the others, and back to the middle
   const kept = 1 - P(t, T.logo - .1, T.logo + .4);
@@ -567,6 +554,10 @@ R.push(t => labels.forEach(l => {
 }));
 
 // ---------- the close ----------
+// the logo, flat, as it is everywhere else (docs/public/logo.svg on the site): it takes the cube's place, and its λ is drawn
+const flat = add(`<svg width="320" height="320" viewBox="0 0 32 32" style="display:block"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient></defs>
+  <rect width="32" height="32" rx="7" fill="url(#lg)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 7.5h3.2l9.3 17" pathLength="1"/><path d="M16.1 15.2l-6.6 9.3" pathLength="1"/></g></svg>`, "", "width:320px;height:320px;transform-origin:0 0");
+const strokes = [...flat.querySelectorAll("path")];
 const name = add("Lask", "", "font:700 112px/1 var(--sans);letter-spacing:-.04em");
 const tag = add([gW("Functions."), gG("Types."), gA("Bounds."), gB("Containers.")].map(w => `<span style="display:inline-block;margin:0 9px">${w}</span>`).join(""), "", "width:1280px;text-align:center;font:600 44px var(--sans);letter-spacing:-.03em");
 // a prompt that types `lask run task`, then retypes it as `lask make it simple`
@@ -576,8 +567,14 @@ const [, promptTx, promptCur] = prompt.children;
 const url = add("lask-task-runner.github.io", "", "width:1280px;text-align:center;font:500 20px var(--sans);color:#86868b");
 R.push(t => {
   const c = T.logo;   // it stays to the last frame
-  S(name, { o: eo(P(t, c + 1.9, c + 2.6)), x: 618 + (1 - eo5(P(t, c + 1.9, c + 2.8))) * -24, y: 180, b: (1 - eo(P(t, c + 1.9, c + 2.6))) * 8 });
-  [...tag.children].forEach((w, i) => { const a = c + 2.7 + i * .22; S(w, { o: eo(P(t, a, a + .5)), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
+  // as large as the cube's front face is on the screen
+  const k = logoScale(t), size = 720 / (2 * Math.tan(Math.PI / 12) * (11 - k / 2)) * k;
+  S(flat, { o: P(t, c + 1.1, c + 1.35), s: size / 320, x: 640 - 156 * eio(P(t, c + 1.9, c + 2.6)) - size / 2, y: 240 - size / 2 });
+  [[c + 1.45, c + 1.95], [c + 1.8, c + 2.1]].forEach(([a, b], i) => {
+    const p = eio(P(t, a, b)); strokes[i].style.opacity = p > 0 ? 1 : 0; strokes[i].setAttribute("stroke-dasharray", `${p} 2`);
+  });
+  S(name, { o: eo(P(t, c + 2.35, c + 2.95)), x: 618 + (1 - eo5(P(t, c + 2.35, c + 3.1))) * -24, y: 180, b: (1 - eo(P(t, c + 2.35, c + 2.95))) * 8 });
+  [...tag.children].forEach((w, i) => { const a = c + 2.95 + i * .2; S(w, { o: eo(P(t, a, a + .5)), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
   S(tag, { y: 392 });
 const p = c + 3.7;
   S(prompt, { o: eo(P(t, p, p + .5)), x: 410, y: 480 + (1 - eo5(P(t, p, p + .7))) * 16 });
