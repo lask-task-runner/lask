@@ -8,7 +8,7 @@ module Cli.FmtSpec (spec) where
 
 import Data.List (isInfixOf)
 import Support.Harness
-import System.Directory (createDirectoryLink, getPermissions, readable, setOwnerReadable, setPermissions)
+import System.Directory (createDirectoryLink, createFileLink, getPermissions, readable, setOwnerReadable, setPermissions)
 import System.FilePath ((</>))
 import Test.Hspec
 
@@ -29,6 +29,18 @@ spec = beforeAll findLask $ describe "fmt (spec 11.11)" $ do
       r <- runLask lask dir ["fmt"] ""
       (resExit r, lines (resOut r)) `shouldBe` (0, ["main.lask", "real/r.lask", "sub/s.lask"])
       readFile (dir </> ".hidden/h.lask") `shouldReturn` "z=3\n"
+  it "formats what a link to a file leads to only when the link is named" $ \lask ->
+    withProject (("out/o.lask", "v=5\n") : [("p/" <> f, t) | (f, t) <- project]) $ \dir -> do
+      createFileLink "../out/o.lask" (dir </> "p/o.lask")
+      r <- runLask lask (dir </> "p") ["fmt"] ""
+      (resExit r, lines (resOut r)) `shouldBe` (0, ["main.lask", "real/r.lask", "sub/s.lask"])
+      readFile (dir </> "out/o.lask") `shouldReturn` "v=5\n"
+      _ <- runLask lask (dir </> "p") ["fmt", "o.lask"] ""
+      readFile (dir </> "out/o.lask") `shouldReturn` "v = 5\n"
+  it "does not read a file without an end" $ \lask ->
+    withProject project $ \dir -> do
+      r <- runLask lask dir ["fmt", "/dev/zero"] ""
+      (resExit r, resErr r) `shouldBe` (3, "E-IO-FS: /dev/zero: too long to be a source file\n")
   it "lists the files as a JSON array of paths with --output json" $ \lask ->
     withProject project $ \dir -> do
       r <- runLask lask dir ["fmt", "--check", "--output", "json"] ""

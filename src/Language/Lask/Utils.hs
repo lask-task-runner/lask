@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Language.Lask.Utils
@@ -8,6 +9,9 @@ module Language.Lask.Utils
     functionPath,
     namespacesOf,
     safeReadFile,
+    readSourceFile,
+    maxSourceLength,
+    terminalText,
     showWithBrackets,
   )
 where
@@ -21,7 +25,11 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
+import Data.Char (GeneralCategory (Control), generalCategory, ord)
+import Numeric (showHex)
 import System.Directory (doesFileExist)
+import System.IO (IOMode (ReadMode), withFile)
+import System.IO.Error (fullErrorType, ioeSetErrorString, mkIOError)
 
 
 class Pretty a where
@@ -102,6 +110,53 @@ safeReadFile filePath = do
   if existsFile
     then liftIO $ TIO.readFile filePath
     else throwError ("does not exist: " <> filePath)
+
+-- | The most characters a source file may have. No module comes near
+-- it; a file without an end, such as @/dev/zero@, passes it at once.
+maxSourceLength :: Int
+maxSourceLength = 16 * 1024 * 1024
+
+-- | Read a source file, failing with an 'IOError' once it is longer
+-- than 'maxSourceLength'. Its size is not asked for first: a device or
+-- a pipe has none.
+readSourceFile :: FilePath -> IO Text
+readSourceFile path = withFile path ReadMode (go 0 [])
+  where
+    go n acc h = do
+      chunk <- TIO.hGetChunk h
+      let n' = n + T.length chunk
+      if
+        | T.null chunk -> pure (T.concat (reverse acc))
+        | n' > maxSourceLength -> ioError (ioeSetErrorString (mkIOError fullErrorType "read" Nothing (Just path)) "longer than the 16 Mi characters a source file may have")
+        | otherwise -> go n' (chunk : acc) h
+
+-- | A diagnostic as a terminal may be shown it (spec 14.3): what it
+-- quotes, an argument or the output of a program, cannot move the
+-- cursor, retitle the window or write over the line. Color sequences
+-- are dropped, and any other control character but a newline and a tab
+-- is written as its escape.
+--
+-- >>> :set -XOverloadedStrings
+-- >>> terminalText "\ESC[31mred\ESC[0m\tok\nnext"
+-- "red\tok\nnext"
+-- >>> terminalText "real\rfake \ESC[2J \ESC]0;title\a"
+-- "real\\rfake \\x1b[2J \\x1b]0;title\\x07"
+-- >>> terminalText "dos\r\nlines"
+-- "dos\nlines"
+terminalText :: Text -> Text
+terminalText t = case T.break control t of
+  (shown, rest) -> case T.uncons rest of
+    Nothing -> shown
+    Just (c, more)
+      | c == '\ESC', Just after <- color more -> shown <> terminalText after
+      | c == '\r', "\n" `T.isPrefixOf` more -> shown <> terminalText more
+      | c == '\r' -> shown <> "\\r" <> terminalText more
+      | otherwise -> shown <> "\\x" <> T.justifyRight 2 '0' (T.pack (showHex (ord c) "")) <> terminalText more
+  where
+    control c = generalCategory c == Control && c /= '\n' && c /= '\t'
+    color s = do
+      body <- T.stripPrefix "[" s
+      T.stripPrefix "m" (T.dropWhile (\c -> c `elem` (";:" :: String) || (c >= '0' && c <= '9')) body)
 
 -- | Show with brackets if the value contains a space.
 --
