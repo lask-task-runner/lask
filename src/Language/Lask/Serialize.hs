@@ -9,6 +9,8 @@
 module Language.Lask.Serialize
   ( valueToJson,
     valueFromJson,
+    JsonProblem (..),
+    decodeJsonText,
     encodeValue,
     encodeValuePretty,
     functionRefJson,
@@ -21,9 +23,13 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.Encode.Pretty as AP
 import qualified Data.Aeson.Key as AK
 import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Decoding.ByteString.Lazy (lbsToTokens)
+import Data.Aeson.Decoding.Tokens (TkArray (..), TkRecord (..), Tokens (..))
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as Map
 import Data.Scientific (Scientific, normalize)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -98,6 +104,53 @@ valueFromJson v = case v of
   A.Array xs -> VArray <$> traverse valueFromJson xs
   A.Object o ->
     VRecord . Map.fromList <$> traverse (\(k, x) -> (,) (AK.toText k) <$> valueFromJson x) (KM.toList o)
+
+-- | Why a text is not the JSON of a value.
+data JsonProblem
+  = NotJson Text
+  | -- | An object gives a key twice (spec 13.1), and nothing says which
+    -- value it means.
+    DuplicateKey Text
+  | -- | A number beyond the range of Number (spec 4.1).
+    BeyondNumber Scientific
+  deriving (Show, Eq)
+
+decodeJsonText :: Text -> Either JsonProblem Value
+decodeJsonText t = do
+  j <- first (NotJson . T.pack) (A.eitherDecode bytes)
+  maybe (Right ()) (Left . DuplicateKey) (duplicateKey (lbsToTokens bytes))
+  first BeyondNumber (valueFromJson j)
+  where
+    bytes = BL.fromStrict (TE.encodeUtf8 t)
+
+-- | The first key an object of a document gives twice. Reading the
+-- document into a value drops one of the two, so this reads its tokens.
+duplicateKey :: Tokens k e -> Maybe Text
+duplicateKey = either Just (const Nothing) . value
+  where
+    -- What follows a value, unless it has such a key.
+    value :: Tokens k e -> Either Text (Maybe k)
+    value tk = case tk of
+      TkLit _ k -> Right (Just k)
+      TkText _ k -> Right (Just k)
+      TkNumber _ k -> Right (Just k)
+      TkArrayOpen a -> array a
+      TkRecordOpen r -> object Set.empty r
+      TkErr _ -> Right Nothing
+
+    array :: TkArray k e -> Either Text (Maybe k)
+    array a = case a of
+      TkItem tk -> maybe (Right Nothing) array =<< value tk
+      TkArrayEnd k -> Right (Just k)
+      TkArrayErr _ -> Right Nothing
+
+    object :: Set.Set A.Key -> TkRecord k e -> Either Text (Maybe k)
+    object seen r = case r of
+      TkPair key tk
+        | key `Set.member` seen -> Left (AK.toText key)
+        | otherwise -> maybe (Right Nothing) (object (Set.insert key seen)) =<< value tk
+      TkRecordEnd k -> Right (Just k)
+      TkRecordErr _ -> Right Nothing
 
 encodeValue :: Value -> Text
 encodeValue = TE.decodeUtf8 . BL.toStrict . A.encode . valueToJson

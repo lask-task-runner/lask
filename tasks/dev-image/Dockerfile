@@ -30,4 +30,4 @@ ENV LANG=C.UTF-8
 # The GHC of stack.yaml's snapshot, installed into the image rather than
 # downloaded by every run.
 ENV STACK_ROOT=/opt/stack
-RUN stack --resolver ghc-9.10.3 setup && chmod -R a+rwX /opt/stack
+RUN stack --resolver ghc-9.14.2 setup && chmod -R a+rwX /opt/stack

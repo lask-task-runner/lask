@@ -77,7 +77,7 @@ import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Type (..), renderType)
 import Language.Lask.Suggest (suggest)
-import Language.Lask.Utils (Pretty (pretty), cliPath, namespacesOf)
+import Language.Lask.Utils (Pretty (pretty), cliPath, namespacesOf, readSourceFile, terminalText)
 import Paths_lask (version)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
@@ -478,7 +478,7 @@ cmdHelp subcommand runOpts = do
   -- compile is exactly when its usage is wanted (spec 11.6).
   unless (null diags) $
     TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) diags)
-  src <- either (const "") id <$> try' (TIO.readFile (optModule opts))
+  src <- either (const "") id <$> try' (readSourceFile (optModule opts))
   let core = partialCore partial
       path = optModule opts
       entry = maybe path cpEntry core
@@ -501,7 +501,7 @@ cmdHelp subcommand runOpts = do
         if defPath == progEntry prog
           then pure ((\d -> (n, HelpSource path src comments d key)) <$> lookup defName ownDecls)
           else do
-            defSrc <- either (const "") id <$> try' (TIO.readFile defPath)
+            defSrc <- either (const "") id <$> try' (readSourceFile defPath)
             let defComments = either (const []) snd (lexTokensWithComments defPath defSrc)
                 defDecl = do
                   lm <- Map.lookup defPath (progModules prog)
@@ -646,10 +646,10 @@ failureExitReporting report rt opts traceId uncaught = do
             ("frames", A.toJSON (lfFrames lf))
           ]
     else do
-      hPutStrLn stderr (T.unpack (codeLabel <> ": " <> msg))
+      TIO.hPutStrLn stderr (terminalText (codeLabel <> ": " <> msg))
       unless (null (lfFrames lf)) $ do
         hPutStrLn stderr "stack trace (innermost first):"
-        mapM_ (hPutStrLn stderr . T.unpack . ("  at " <>)) (lfFrames lf)
+        mapM_ (TIO.hPutStrLn stderr . terminalText . ("  at " <>)) (lfFrames lf)
   exitWith (ExitFailure (exitCodeOf (lfError lf)))
 
 exitCodeOf :: Value -> Int
@@ -716,7 +716,7 @@ confirmOrExit opts approved compiled fnName key cd posVals kwVals = do
       unless terminal . notConfirmed p $
         "there is no terminal to confirm at; pass --confirm to approve"
           <> (if ttyOnly then " (not accepted while LASK_CONFIRM=tty)" else "")
-      TIO.hPutStr stderr $
+      TIO.hPutStr stderr . terminalText $
         promptFunction p
           <> " will run"
           <> (if null (promptMatched p) then "" else " with " <> T.intercalate ", " (promptMatched p))
@@ -760,7 +760,7 @@ readStdinOrExit opts = do
         then
           TIO.hPutStrLn stderr . TE.decodeUtf8 . BL.toStrict . A.encode $
             A.object [("code", A.String (codeText code)), ("message", A.String msg)]
-        else TIO.hPutStrLn stderr (codeText code <> ": " <> msg)
+        else TIO.hPutStrLn stderr (terminalText (codeText code <> ": " <> msg))
       exitWith (ExitFailure 3)
 
 -- | An advisory in the JSON form of 14.3, marked by @severity@ (14.2).

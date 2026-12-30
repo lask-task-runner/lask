@@ -1126,6 +1126,7 @@ Module loading unit:
 
 Import path resolution:
 
+- A module is at most 16,777,216 characters long. Reading stops there, so that a file with no end (`/dev/zero`) is an error rather than a check that does not finish.
 - An `ImportPath` starting with `./` or `../` is a local import. It is resolved relative to the directory of the importing module.
 - Any other `ImportPath` (a bare path) is an external import. It must consist of exactly one path segment, which must be a dependency name declared in the project file (see "External dependencies" below); otherwise it is a static error (`E-MODULE-UNRESOLVED`).
 - If the dependency is a single `.lask` file, the dependency name is the module path (e.g. `import { send } from "notify"`).
@@ -3718,7 +3719,7 @@ Argument decoding modes:
 - `--arg-decode auto`: JSON if interpretable as JSON, otherwise `String`.
 - The default when unspecified is `auto`.
 - Decoding applies to the values of both positional and keyword arguments.
-- JSON with a number beyond the range of `Number` (4.1), such as `1e400`, is `E-CLI-USAGE` under `json` and under `auto` alike: it is JSON, and `auto` does not take it as the `String` it is spelled as.
+- JSON with a number beyond the range of `Number` (4.1), such as `1e400`, or with an object that has a key more than once (13.1), is `E-CLI-USAGE` under `json` and under `auto` alike: it is JSON, and `auto` does not take it as the `String` it is spelled as.
 
 Type conformance rules:
 
@@ -4524,7 +4525,7 @@ lask fmt --stdin [--check]
 Targets:
 
 - Each `<path>` is a file, or a directory whose `.lask` files are formatted, recursively. Without one, the target is the directory of the entry module (`--module`, default the `main.lask` found as 11.1 describes): the whole project.
-- A directory whose name begins with `.` is not entered — among them `.lask`, where external dependencies are cached (11.5) — and neither is a symbolic link to a directory.
+- A directory whose name begins with `.` is not entered — among them `.lask`, where external dependencies are cached (11.5). A symbolic link found in a directory is not followed, to a file or to a directory: what it leads to is formatted where it is, and may be outside the project. A `<path>` that is itself a link is taken as what it leads to.
 - With `--stdin`, standard input is formatted to standard output instead, and no `<path>` may be given.
 
 What changes, and what does not:
@@ -5193,6 +5194,8 @@ An implementation must include at least the following when reporting an error.
 - `traceId`: the identifier of 12.5, when available
 - `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `lsp serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
 
+- In text output, a diagnostic writes no control character but a newline and a tab, since what it quotes may come from outside the program and would act on the terminal: a color sequence (`ESC [ ... m`) is left out, a carriage return is written `\r`, or left out before a newline, and any other as `\xNN`. JSON output escapes them as JSON does.
+
 Additional requirements related to types and names:
 
 - For type mismatches, include `expected` and `actual`.
@@ -5781,7 +5784,7 @@ JSON conversion rules of `from_json` / `decode`:
 - JSON boolean -> `Bool`
 - JSON null -> `Null`
 - JSON array -> array value (elements have these rules applied recursively)
-- JSON object -> a record, whose fields are the object's keys. `cast` (and a type head of `case`, 6.4) accepts it as a `Map<String, T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two, and as a `Map<Number, T>` when every key is the text of a number.
+- JSON object -> a record, whose fields are the object's keys. An object that has a key more than once, at any depth, is `E-IO-DATA-DECODE` (13.1). `cast` (and a type head of `case`, 6.4) accepts it as a `Map<String, T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two, and as a `Map<Number, T>` when every key is the text of a number.
 - Tagged metadata representations (objects with a `$type` field) are also not treated specially, and are converted as ordinary objects under the above rules. Restoration of `Void`, `Environment`, and `FunctionRef` is not performed (round-trip rules of 13.1).
 
 Type migration via `cast`:

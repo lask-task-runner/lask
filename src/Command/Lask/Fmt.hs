@@ -22,11 +22,12 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import Language.Lask.ErrorCode (ErrorCode (EIoFs), codeText)
+import Language.Lask.Utils (maxSourceLength, terminalText)
 import Language.Lask.Syntax.Printer (FormatError (..), formatSource)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
-import System.IO (stderr)
+import System.IO (IOMode (ReadMode), stderr, withBinaryFile)
 
 -- | What became of one file.
 data Outcome
@@ -66,8 +67,9 @@ cmdFmt o
 
 -- | The .lask files under a directory, in order. Directories whose name
 -- starts with a dot are skipped — among them @.lask@, where the
--- dependencies are cached, and @.git@ — and so are symbolic links to
--- directories.
+-- dependencies are cached, and @.git@ — and so are symbolic links, to
+-- files as to directories: what one leads to is formatted where it is,
+-- if it is part of the project at all.
 laskFilesUnder :: FilePath -> IO [FilePath]
 laskFilesUnder dir = do
   names <- sort <$> listDirectory dir
@@ -76,16 +78,17 @@ laskFilesUnder dir = do
     isDir <- doesDirectoryExist p
     link <- pathIsSymbolicLink p
     if
-      | isDir && (link || take 1 n == ".") -> pure []
+      | link || (isDir && take 1 n == ".") -> pure []
       | isDir -> laskFilesUnder p
       | takeExtension n == ".lask" -> pure [p]
       | otherwise -> pure []
 
 fmtFile :: FmtOpts -> FilePath -> IO Outcome
 fmtFile o path = do
-  r <- try (BS.readFile path) :: IO (Either IOException BS.ByteString)
+  r <- try (withBinaryFile path ReadMode (`BS.hGet` (maxBytes + 1))) :: IO (Either IOException BS.ByteString)
   case r of
     Left e -> ioFailure (T.pack (show e))
+    Right bytes | BS.length bytes > maxBytes -> ioFailure "too long to be a source file"
     Right bytes -> case TE.decodeUtf8' bytes of
       Left _ -> ioFailure "not UTF-8 text"
       Right src -> case formatSource path src of
@@ -97,8 +100,10 @@ fmtFile o path = do
               w <- try (BS.writeFile path (TE.encodeUtf8 out)) :: IO (Either IOException ())
               either (ioFailure . T.pack . show) (const (pure Changed)) w
   where
+    -- As 'maxSourceLength' bounds what a module is read from.
+    maxBytes = maxSourceLength
     ioFailure msg = do
-      TIO.hPutStrLn stderr $
+      TIO.hPutStrLn stderr . (if optLogJson (fmtCommon o) then id else terminalText) $
         if optLogJson (fmtCommon o)
           then jsonLine [("code", A.String (codeText EIoFs)), ("file", A.String (T.pack path)), ("message", A.String msg)]
           else codeText EIoFs <> ": " <> T.pack path <> ": " <> msg
