@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lask</title>
+<link rel="icon" href="data:,">
+<!--
+  The Lask video, drawn frame by frame with Three.js: the one the README and
+  the documentation site's home page show.
+
+  An agent writes a task, and each line it writes changes the shape: a task
+  becomes a function, gets a type that turns the wrong input away, meets the
+  bound the project set and is refused, and is fixed by going into a pinned
+  container. Then every task is inside the bounds, and that is Lask. A scene
+  shows one shape, one line of words, and one or two lines of code.
+
+  The code and what lask says of it are real: main.lask is, in the end,
+
+    access Sandboxed = { runs: ["container"] }
+    within Sandboxed
+
+    type Env = String where it == "staging" || it == "production"
+    deploy(env: Env) = $[#node:24-alpine] node deploy.js #{env}
+
+  `lask check` refuses it with that one error while it says #local (its
+  position, the rest of its message and its notes are left out), and says
+  "the module is valid" of it as above; `lask run deploy prod` is refused.
+
+  window.render(t) draws the frame at t seconds from t alone, so frames can
+  be drawn in any order. render.mjs captures them; `node render.mjs serve`
+  plays it in a browser.
+-->
+<style>
+  :root {
+    --mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 720px; overflow: hidden; background: #000; color: #f5f5f7; font-family: var(--sans); }
+  #stage, canvas { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; overflow: hidden; }
+  .a { position: absolute; left: 0; top: 0; }
+  .w { width: 1280px; text-align: center; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; }
+  .label { font: 600 22px var(--mono); }
+  #code { left: 80px; width: 1120px; padding: 15px 30px; border-radius: 18px; overflow: hidden;
+    background: #161618; border: 1px solid #38383b; font: 500 28px/42px var(--mono); white-space: pre; }
+  #code > div { height: 42px; }
+  #caret { display: inline-block; width: 3px; height: 32px; margin: 0 -1.5px; vertical-align: -6px; background: #5ac8fa; }
+  #status { width: 1280px; text-align: center; font: 500 22px var(--mono); }
+  .k { color: #5ac8fa; } .s { color: #a6f4c5; } .e { color: #2997ff; } .b { color: #ffb340; } .r { color: #ff453a; } .d { color: #86868b; }
+</style>
+<script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js", "three/addons/": "./node_modules/three/examples/jsm/" } }</script>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+// ---------- when things happen, in seconds ----------
+const T = {
+  gather: 5.3,                                   // the tasks become one
+  ask: 6.5, fn: 9.0,                             // the request; the function
+  type: 13.0, port: 15.6, wrong: 16.2, right: 18.0,  // the type, and two inputs
+  bound: 20.6, reach: 24.4, refuse: 25.2,        // the bound; the host, refused
+  fix: 28.8, box: 30.4, valid: 32.3,             // the fix; the container
+  all: 35.6, decide: 37.6,                       // every task
+  logo: 41.8, end: 48.4,
+};
+
+// ---------- helpers ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, x) => a + (b - a) * x;
+const eo = x => 1 - (1 - x) ** 3;
+const eo5 = x => 1 - (1 - x) ** 5;
+const eio = x => x < .5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+const back = x => 1 + 2.6 * (x - 1) ** 3 + 1.6 * (x - 1) ** 2;
+const env = (t, a, b, din = .6, dout = .4) => Math.min(eo(P(t, a, a + din)), 1 - eio(P(t, b - dout, b)));
+const pop = (t, a, d = .45) => t < a ? 0 : Math.max(.001, back(P(t, a, a + d)));
+const V = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+// a value that moves between keys [[time, value], ...], easing over each gap
+function keys(t, ks) {
+  let i = 0;
+  while (i < ks.length - 1 && t >= ks[i + 1][0]) i++;
+  if (i === ks.length - 1) return ks[i][1];
+  const u = eio(P(t, ks[i][0], ks[i + 1][0])), a = ks[i][1], b = ks[i + 1][1];
+  return Array.isArray(a) ? a.map((x, j) => lerp(x, b[j], u)) : lerp(a, b, u);
+}
+const R = [];  // per-frame drawers, (t) => void
+const BLUE = "#2997ff", GREEN = "#30d158", RED = "#ff453a", AMBER = "#ffb340", GREY = "#86868b", WHITE = "#f5f5f7";
+
+// ===================================================================
+// the renderer
+// ===================================================================
+const stage = document.getElementById("stage");
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(1280, 720);
+renderer.toneMapping = THREE.NeutralToneMapping;
+stage.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#000");
+const pm = new THREE.PMREMGenerator(renderer);
+scene.environment = pm.fromScene(new RoomEnvironment(), .04).texture;
+scene.environmentIntensity = .45;
+const keyLight = new THREE.DirectionalLight("#fff", 1.0); keyLight.position.set(3, 6, 7); scene.add(keyLight);
+const rim = new THREE.DirectionalLight("#5ac8fa", 1.4); rim.position.set(-6, 2, -4); scene.add(rim);
+const camera = new THREE.PerspectiveCamera(30, 1280 / 720, .1, 100);
+const target = new THREE.WebGLRenderTarget(1280, 720, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, target);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(1280, 720), .36, .55, .5);
+composer.addPass(bloom);
+R.push(t => { bloom.strength = lerp(.36, .16, P(t, T.logo + .4, T.logo + 1.4)); });
+composer.addPass(new OutputPass());
+
+const basic = (color, o = {}) => new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false, toneMapped: false, ...o });
+function mesh(geo, mat, parent = scene) { const m = new THREE.Mesh(geo, mat); parent.add(m); return m; }
+const group = (parent = scene) => { const g = new THREE.Group(); parent.add(g); return g; };
+// opacity of one material; hidden when it is nothing
+const fade = (o, v) => { o.visible = v > .003; if (o.material) o.material.opacity = v; };
+
+// ===================================================================
+// shapes
+// ===================================================================
+// the task: the logo's square, as a cube
+const gradTex = (() => {
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const x = c.getContext("2d"), g = x.createLinearGradient(0, 0, 256, 256);
+  g.addColorStop(0, "#4f46e5"); g.addColorStop(1, "#0ea5e9");
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; return tx;
+})();
+const cubeGeo = new RoundedBoxGeometry(1, 1, 1, 8, .2);
+function makeCube(parent = scene) {
+  return mesh(cubeGeo, new THREE.MeshPhysicalMaterial({ map: gradTex, emissive: "#fff", emissiveMap: gradTex, emissiveIntensity: .55,
+    roughness: .42, metalness: .05, clearcoat: .6, clearcoatRoughness: .3 }), parent);
+}
+// a line drawn as a tube through points, revealed along its length by show(p)
+function tube(points, r, mat, parent, closed = false) {
+  const path = new THREE.CurvePath();
+  points.forEach((p, i) => { if (i) path.add(new THREE.LineCurve3(points[i - 1], p)); });
+  if (closed) path.add(new THREE.LineCurve3(points.at(-1), points[0]));
+  const g = group(parent);
+  const geos = path.curves.map(c => mesh(new THREE.TubeGeometry(c, 1, r, 12), mat, g));
+  const joints = points.map(p => { const j = mesh(new THREE.SphereGeometry(r, 16, 12), mat, g); j.position.copy(p); return j; });
+  return { g, geos, joints };
+}
+// the logo's λ, on the cube's face
+const lam = group();
+const lamMat = basic("#fff", { depthWrite: true });
+const LAM = [[[-6.5, 8.5], [-3.3, 8.5]], [[-3.3, 8.5], [6, -8.5]], [[.1, .8], [-6.5, -8.5]]].map(([a, b]) => {
+  const A = V(a[0] / 32, a[1] / 32), B = V(b[0] / 32, b[1] / 32);
+  const len = A.distanceTo(B), g = group(lam);
+  g.position.copy(A); g.quaternion.setFromUnitVectors(V(0, 1), B.clone().sub(A).normalize());
+  const r = 1.5 / 32, bar = mesh(new THREE.CylinderGeometry(r, r, 1, 24), lamMat, g);
+  const c0 = mesh(new THREE.SphereGeometry(r, 24, 16), lamMat, g), c1 = mesh(new THREE.SphereGeometry(r, 24, 16), lamMat, g);
+  return p => { g.visible = p > 0; const l = Math.max(.001, len * p); bar.scale.y = l; bar.position.y = l / 2; c1.position.y = l; };
+});
+lam.scale.z = .25;
+
+// icons, in lines, as textures that a colour tints
+const svgIcon = (body, w = 3.4) => `<svg xmlns="http://www.w3.org/2000/svg" width="384" height="384" viewBox="-66 -66 132 132"><g fill="none" stroke="#fff" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round">${body}</g></svg>`;
+const ICON = {
+  folder: `<path d="M-38 -24a6 6 0 0 1 6-6h20l8 9h36a6 6 0 0 1 6 6v39a6 6 0 0 1-6 6h-64a6 6 0 0 1-6-6z"/>`,
+  pkg: `<path d="M0 -36 32 -19v38L0 36-32 19v-38zM-32 -19 0 -2 32 -19M0 -2v38"/>`,
+  key: `<circle cx="-16" r="14"/><path d="M-2 0h38M26 0v12M34 0v8"/>`,
+  globe: `<circle r="32"/><ellipse rx="13" ry="32"/><path d="M-32 0h64"/>`,
+  db: `<ellipse cy="-24" rx="30" ry="10"/><path d="M-30 -24v48a30 10 0 0 0 60 0v-48M-30 0a30 10 0 0 0 60 0"/>`,
+  server: `<rect x="-38" y="-30" width="76" height="26" rx="4"/><rect x="-38" y="4" width="76" height="26" rx="4"/><path d="M-24 -17h.1M-24 17h.1" stroke-width="7"/>`,
+  laptop: `<path d="M-40 -30h80v52h-80zM-56 34h112"/>`,
+  hacker: `<path d="M-50 52c5-17 22-25 50-25s45 8 50 25z"/><path d="M-33 30v-26a33 37 0 0 1 66 0v26z" fill="#000"/><ellipse cy="4" rx="19" ry="22"/><path d="M-10 0h5M5 0h5" stroke-width="5"/><path d="M-30 38h60l8 14h-76z" fill="#000"/>`,
+};
+const ICONTEX = {};
+await Promise.all(Object.entries(ICON).map(async ([k, b]) => {
+  const img = new Image(); img.src = "data:image/svg+xml," + encodeURIComponent(svgIcon(b)); await img.decode();
+  const tx = new THREE.Texture(img); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8; tx.needsUpdate = true; ICONTEX[k] = tx;
+}));
+function icon(k, size) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: ICONTEX[k], transparent: true, depthWrite: false, toneMapped: false })); s.scale.setScalar(size); scene.add(s); return s; }
+
+// a beam: a thin line and dots that travel along it
+const UP = V(0, 1), dotGeo = new THREE.SphereGeometry(.042, 12, 10), beamGeo = new THREE.CylinderGeometry(.009, .009, 1, 8);
+function makeBeam(n = 4) {
+  const line = mesh(beamGeo, basic(WHITE)), dots = [...Array(n)].map(() => mesh(dotGeo, basic(WHITE)));
+  return { set(a, b, len, color, o, t, stop = 1, dotO = 1) {
+    const d = b.clone().sub(a), full = d.length(), l = Math.max(.001, full * Math.min(len, stop));
+    line.position.copy(a).addScaledVector(d, l / full / 2); line.scale.y = l; line.quaternion.setFromUnitVectors(UP, d.normalize());
+    line.material.color.set(color); fade(line, o * .5);
+    dots.forEach((e, k) => {
+      const u = (t * .55 + k / n) % 1;
+      e.position.copy(a).lerp(b, u); e.material.color.set(color);
+      fade(e, u < Math.min(len, stop) ? o * dotO * clamp(u * 8) * clamp((1 - u) * 8) : 0);
+    });
+  } };
+}
+// a red badge with a cross, that faces the camera
+const crossTex = await (async () => {
+  const img = new Image();
+  img.src = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="-20 -20 40 40"><circle r="17" fill="#ff453a"/><path d="M-6 -6l12 12M6 -6l-12 12" stroke="#fff" stroke-width="3.8" stroke-linecap="round"/></svg>`);
+  await img.decode(); const tx = new THREE.Texture(img); tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; return tx;
+})();
+function makeCross() { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: crossTex, transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 9; scene.add(s); return s; }
+
+// the bound: a shell of light, brightest at its edge, that ripples where it is hit
+function makeShell() {
+  const u = { color: { value: new THREE.Color(AMBER) }, o: { value: 0 }, hit: { value: V(1, 0, 0) }, wave: { value: 0 }, hitColor: { value: new THREE.Color(RED) }, sweep: { value: 1 } };
+  const m = mesh(new THREE.SphereGeometry(1, 96, 64), new THREE.ShaderMaterial({ uniforms: u, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `varying vec3 n, v, p; void main(){ p = normalize(position); vec4 w = modelViewMatrix * vec4(position, 1.); n = normalize(normalMatrix * normal); v = normalize(-w.xyz); gl_Position = projectionMatrix * w; }`,
+    fragmentShader: `varying vec3 n, v, p; uniform vec3 color, hitColor, hit; uniform float o, wave, sweep;
+      void main(){
+        float f = 1. - abs(dot(normalize(n), normalize(v)));
+        float edge = pow(f, 5.) * 1.5 + pow(f, 1.6) * .10;
+        float d = acos(clamp(dot(p, normalize(hit)), -1., 1.));
+        float r = wave > 0. && wave < 1. ? exp(-pow((d - wave * .75) * 11., 2.)) * (1. - wave) : 0.;
+        float grow = smoothstep(sweep + .02, sweep - .02, p.y * .5 + .5);          // it closes from below
+        float lip = exp(-pow((p.y * .5 + .5 - sweep) * 40., 2.)) * step(sweep, .995) * .8;
+        gl_FragColor = vec4((color * (edge * grow + lip) + hitColor * r * .7) * o, 1.);
+        #include <colorspace_fragment>
+      }` }));
+  return { m, u };
+}
+
+// a shipping container around the task: a frame, corrugated sides, and corner castings
+const CW = 1.02, CH = .66, CD = .66;   // half sizes
+function makeContainer(parent = scene) {
+  const g = group(parent);
+  const steel = new THREE.MeshStandardMaterial({ color: BLUE, emissive: BLUE, emissiveIntensity: .55, roughness: .35, metalness: .5, transparent: true });
+  const wall = new THREE.MeshStandardMaterial({ color: BLUE, emissive: "#0a4a90", emissiveIntensity: .5, roughness: .4, metalness: .4, transparent: true, opacity: .3, depthWrite: false });
+  const bars = [], ribs = [], w = .045;
+  for (const a of [-1, 1]) for (const b of [-1, 1]) {
+    for (const [s, p, axis] of [[[2 * CW, w, w], [0, a * CH, b * CD], "x"], [[w, 2 * CH, w], [a * CW, 0, b * CD], "y"], [[w, w, 2 * CD], [a * CW, b * CH, 0], "z"]]) {
+      const m = mesh(new THREE.BoxGeometry(...s), steel, g); m.position.set(...p); bars.push({ m, axis });
+    }
+  }
+  const corners = [-1, 1].flatMap(x => [-1, 1].flatMap(y => [-1, 1].map(z => { const m = mesh(new THREE.BoxGeometry(.13, .11, .11), steel, g); m.position.set(x * CW, y * CH, z * CD); return m; })));
+  const n = 15;
+  for (let i = 0; i < n; i++) for (const z of [-1, 1]) {
+    const m = mesh(new THREE.BoxGeometry(.05, 2 * CH - .06, .03), wall, g);
+    m.position.set(lerp(-CW + .1, CW - .1, i / (n - 1)), 0, z * CD); ribs.push({ m, i });
+  }
+  // p: built, from nothing to whole
+  return { g, set(p, o = 1) {
+    g.visible = p > 0 && o > .003; steel.opacity = o; wall.opacity = .3 * o;
+    bars.forEach(({ m, axis }) => { m.scale[axis] = Math.max(.001, eio(P(p, 0, .5))); });
+    corners.forEach((m, i) => m.scale.setScalar(Math.max(.001, back(P(p, .4 + i * .02, .6 + i * .02)))));
+    ribs.forEach(({ m, i }) => { const k = eo(P(p, .45 + i * .022, .65 + i * .022)); m.scale.y = Math.max(.001, k); m.position.y = (1 - k) * CH; });
+  } };
+}
+// a push pin
+const pin = group();
+{
+  const white = new THREE.MeshPhysicalMaterial({ color: "#ffffff", emissive: "#fff", emissiveIntensity: .25, roughness: .3, clearcoat: 1 });
+  const at = (geo, y) => { const m = mesh(geo, white, pin); m.position.y = y; };
+  at(new THREE.CylinderGeometry(.018, .004, .3, 12), .15);
+  at(new THREE.CylinderGeometry(.15, .17, .05, 32), .32);
+  at(new THREE.CylinderGeometry(.1, .075, .2, 32), .44);
+  at(new THREE.CylinderGeometry(.14, .14, .05, 32), .56);
+}
+
+// ===================================================================
+// the camera: [x, y, z] it stands at, and where on the screen (px) the middle of the scene is
+// ===================================================================
+const CODE_Y = 222, OPEN_Y = 285;
+R.push(t => {
+  const [x, y, z, cy] = keys(t, [
+    [0, [-1.4, .5, 14, OPEN_Y]], [T.gather, [1.0, .5, 13.6, OPEN_Y]], [T.ask + .2, [0, .5, 8.6, CODE_Y]],
+    [T.fn, [.4, .6, 8.2, CODE_Y]], [T.type - .1, [-.6, .6, 8.2, CODE_Y]],
+    [T.port, [-4.6, 1.7, 8.4, CODE_Y]], [T.right + 1.7, [-4.0, 1.6, 8.6, CODE_Y]],
+    [T.bound + .9, [0, 1.0, 11.4, CODE_Y]], [T.refuse, [.5, 1.0, 11.4, CODE_Y]], [T.fix, [-.3, 1.0, 11.2, CODE_Y]],
+    [T.box + 1.2, [-2.1, 1.9, 11.2, CODE_Y]], [T.all - .1, [-2.8, 1.9, 11.2, CODE_Y]],
+    [T.all + 1.5, [-1.0, 1.0, 14, OPEN_Y]], [T.logo - .2, [.9, 1.0, 14, OPEN_Y]], [T.logo + 1.3, [0, 0, 11, 240]], [T.end, [0, 0, 11, 240]],
+  ]);
+  camera.position.set(x, y, z);
+  camera.lookAt(0, 0, 0);
+  camera.setViewOffset(1280, 720, 0, 360 - cy, 1280, 720);
+  camera.updateMatrixWorld();
+});
+
+// ===================================================================
+// the opening and the close: many tasks, and the places they reach for
+// ===================================================================
+const PLACES = [
+  ["folder", 165, 120], ["key", 130, 300], ["globe", 250, 450], ["pkg", 395, 75],
+  ["server", 885, 75], ["laptop", 1115, 120], ["db", 1150, 300], ["hacker", 1030, 450],
+].map(([k, x, y], i) => ({ k, i, ok: !["key", "laptop", "hacker"].includes(k), p: V((x - 640) * .0104, (285 - y) * .0104, Math.sin(i * 2.4) * .7), s: icon(k, k === "hacker" ? 1.45 : 1.25), cross: makeCross() }));
+const SWARM = [...Array(6).keys()].map(i => ({ i, cube: makeCube(), box: makeContainer() }));
+const swarmAt = (i, t) => { const a = i * Math.PI / 3 + t * .32; return V(Math.cos(a) * 1.45 + Math.sin(t * 1.3 + i * 2) * .12, Math.sin(a) * .85 + Math.cos(t * 1.1 + i * 3) * .1, Math.sin(a + 1) * .9); };
+const OPEN = SWARM.flatMap(s => [0, 1].map(j => ({ s, d: PLACES[(s.i * 2 + j) * 3 % 8], beam: makeBeam(3) })));
+const CLOSE = PLACES.map(d => ({ d, beam: makeBeam(4) }));
+const bigShell = makeShell();
+const BIG = 2.42;
+R.push(t => {
+  const opening = t < T.gather + 1.2, closing = t >= T.all && t < T.logo + 1.2;
+  const g0 = eio(P(t, T.gather, T.gather + 1)), out0 = 1 - P(t, T.gather, T.gather + .5);
+  const in1 = eio(P(t, T.all + .1, T.all + 1.3)), g1 = eio(P(t, T.logo, T.logo + .9)), out1 = 1 - P(t, T.logo - .1, T.logo + .4);
+  SWARM.forEach(s => {
+    s.cube.visible = opening && t < T.gather + 1 || closing && t < T.logo + .9;
+    const p = swarmAt(s.i, t).multiplyScalar(opening ? 1 - g0 : in1 * (1 - g1));
+    s.cube.position.copy(p);
+    s.cube.rotation.set(Math.sin(t * .7 + s.i) * .3 * (opening ? 1 - g0 : 1 - g1), Math.sin(t * .6 + s.i * 2) * .5 * (opening ? 1 - g0 : 1 - g1), 0);
+    s.cube.scale.setScalar(opening ? lerp(.46, 1, g0) : lerp(lerp(.8, .36, in1), 1, g1));
+    s.box.g.position.copy(p); s.box.g.rotation.copy(s.cube.rotation); s.box.g.scale.setScalar(lerp(1, .44, in1));
+    s.box.set(closing ? 1 : 0, out1 * eo(P(in1, .35, .9)));
+  });
+  // the places: grey, and red while something reaches them; in the close, green where it is allowed
+  const dec = eo(P(t, T.decide, T.decide + .4));
+  PLACES.forEach(d => {
+    const o = opening ? lerp(.4, 1, eo(P(t, .2 + d.i * .08, .9 + d.i * .08))) * out0 : eo(P(t, T.all + .9 + d.i * .05, T.all + 1.4 + d.i * .05)) * out1;
+    d.s.position.copy(d.p); fade(d.s, o * (closing ? lerp(.8, d.ok ? 1 : .4, dec) : .95));
+    const hit = (.5 + .5 * Math.sin(t * 4 + d.i * 2.3)) * eo(P(t, .8, 1.6));
+    d.s.material.color.set(GREY).lerp(new THREE.Color(closing && d.ok ? GREEN : RED), closing ? dec : hit);
+  });
+  OPEN.forEach((l, n) => {
+    const a = l.s.cube.position, b = a.clone().lerp(l.d.p, 1 - .55 / a.distanceTo(l.d.p));
+    l.beam.set(a, b, eo(P(t, .5 + n * .1, 1.2 + n * .1)), RED, opening ? out0 : 0, t + n * .37);
+  });
+  // the close: one beam a place, from the middle of the bound's edge outward
+  CLOSE.forEach(({ d, beam }, n) => {
+    const s = SWARM.reduce((a, b) => b.cube.position.distanceTo(d.p) < a.cube.position.distanceTo(d.p) ? b : a);
+    // from the shell's middle, so that a line does not jump from one task to the next
+    const dir = d.p.clone().normalize(), a = dir.clone().multiplyScalar(1.75), b = d.p.clone().addScaledVector(dir, -.6);
+    const stop = (BIG - 1.75) / a.distanceTo(b);
+    beam.set(a, b, eio(P(t, T.all + 1.2 + n * .05, T.all + 1.8 + n * .05)), t < T.decide ? GREY : d.ok ? GREEN : RED, closing ? out1 * (d.ok || t < T.decide ? 1 : .9) : 0, t + n * .2,
+      !d.ok && t >= T.decide ? stop : 1);
+    const k = d.ok ? 0 : pop(t, T.decide + .05 + n * .04);
+    d.cross.position.copy(dir).multiplyScalar(BIG); d.cross.scale.setScalar(.34 * k); fade(d.cross, closing && k ? out1 : 0);
+  });
+  bigShell.m.visible = closing;
+  bigShell.m.scale.setScalar(BIG * lerp(.72, 1, in1) * lerp(1, .4, g1));
+  bigShell.u.o.value = out1 * eo(P(t, T.all, T.all + .4)) * (1 + .8 * (1 - dec) * P(t, T.decide - .3, T.decide));
+});
+
+// ===================================================================
+// the one task: a function, a type, a bound, a container, and the logo
+// ===================================================================
+const main = makeCube();
+const parens = [-1, 1].map(s => {
+  const pts = [...Array(33).keys()].map(i => { const a = lerp(-.62, .62, i / 32); return V(s * (Math.cos(a) * 1.35 - 1.35), Math.sin(a) * 1.35); });
+  return { s, m: mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, .045, 14), new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .08, roughness: .35, transparent: true })) };
+});
+// the type: a square opening on the task's side, which only a square piece fits
+const port = group();
+const portMat = new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .1, roughness: .35, transparent: true });
+const H = .27;
+[[0, H], [0, -H]].forEach(([y, z]) => { const m = mesh(new THREE.BoxGeometry(.12, 2 * H + .07, .07), portMat, port); m.position.set(0, y, z); });
+[H, -H].forEach(y => { const m = mesh(new THREE.BoxGeometry(.12, .07, 2 * H + .07), portMat, port); m.position.set(0, y, 0); });
+const hole = mesh(new THREE.PlaneGeometry(2 * H, 2 * H), basic("#05070f", { depthWrite: true }), port); hole.rotation.y = -Math.PI / 2; hole.position.x = -.012;
+const PIECE = "#a8a8ae";
+const pieceMat = c => new THREE.MeshPhysicalMaterial({ color: c, emissive: c, emissiveIntensity: .12, roughness: .35, clearcoat: .6, transparent: true });
+const wrong = mesh(new THREE.SphereGeometry(.3, 48, 32), pieceMat(PIECE));
+const right = mesh(new RoundedBoxGeometry(.4, .4, .4, 6, .06), pieceMat(PIECE));
+
+const shell = makeShell(), SHELL = 1.62;
+const box = makeContainer();
+const host = icon("laptop", 1.7), beam = makeBeam(5), cross = makeCross();
+const HOST = V(4.1, 0, 0), HIT = V(SHELL, 0, 0);
+
+const colorTo = (m, a, b, k) => { m.color.set(a).lerp(new THREE.Color(b), k); m.emissive.copy(m.color); };
+R.push(t => {
+  const solo = t >= T.gather + 1 && t < T.all + .1, logo = t >= T.logo + .9;
+  main.visible = solo || logo;
+  // it turns a little while it is alone, and faces front for the logo
+  const beat = (a, d = .5) => t > a && t < a + d ? Math.sin((t - a) / d * Math.PI) : 0;
+  const inBox = eio(P(t, T.box, T.box + .7));
+  const face = logo ? 0 : 1 - eio(P(t, T.port - 1.4, T.port - .4)) * (1 - eio(P(t, T.bound, T.bound + .8)));
+  main.rotation.set(logo ? 0 : Math.sin(t * .9) * .07 * face, logo ? 0 : Math.sin(t * .6) * .22 * face * (1 - inBox), 0);
+  main.scale.setScalar(logo ? lerp(1, 1.3, eio(P(t, T.logo + .9, T.logo + 1.7))) : lerp(1, .8, inBox) + .08 * beat(T.gather + .95) + .06 * beat(T.right + .75));
+  main.position.set(logo ? -1.22 * eio(P(t, T.logo + 1.7, T.logo + 2.5)) : -.09 * beat(T.wrong + .75, .25), 0, 0);
+  if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .07 * beat(T.refuse, .35);
+  const end = 1 - P(t, T.end - .5, T.end);
+  main.material.transparent = logo; main.material.opacity = logo ? end : 1;
+
+  // the λ, drawn on its face
+  lam.visible = logo; lam.position.copy(main.position); lam.position.z = .5 * main.scale.z + .004; lam.scale.set(main.scale.x, main.scale.y, .2);
+  lamMat.opacity = end;
+  LAM[0](P(t, T.logo + 1.0, T.logo + 1.15)); LAM[1](P(t, T.logo + 1.15, T.logo + 1.5)); LAM[2](P(t, T.logo + 1.4, T.logo + 1.7));
+
+  // the function: brackets close around it
+  const po = env(t, T.fn + 1.1, T.port - .9, .5, .6), px = lerp(2.4, 1.02, eo5(P(t, T.fn + 1.1, T.fn + 2)));
+  parens.forEach(({ s, m }) => { m.position.set(s * px, 0, 0); fade(m, po); });
+
+  // the type, and the two inputs
+  const to = env(t, T.port, T.bound + .3, .4, .5), fit = eo(P(t, T.right + .75, T.right + 1));
+  port.visible = to > .003; portMat.opacity = to; hole.material.opacity = to;
+  port.position.set(-.5 - .05 + main.position.x, 0, 0); port.scale.setScalar(pop(t, T.port, .5) || .001);
+  const bad = t >= T.wrong + .72 && t < T.wrong + 1.5 ? 1 - P(t, T.wrong + 1.1, T.wrong + 1.5) : 0;
+  portMat.color.set(WHITE).lerp(new THREE.Color(RED), bad).lerp(new THREE.Color(GREEN), fit); portMat.emissive.copy(portMat.color);
+  const wi = P(t, T.wrong, T.wrong + .72) ** 1.6, wf = P(t, T.wrong + .72, T.wrong + 1.7);
+  wrong.position.set(lerp(-3.6, -.9, wi) - wf * 1.7, wf * 1.0 - wf * wf * 3.4, 0);
+  fade(wrong, Math.min(eo(P(t, T.wrong, T.wrong + .2)), 1 - P(t, T.wrong + 1.0, T.wrong + 1.3)));
+  colorTo(wrong.material, PIECE, RED, P(t, T.wrong + .7, T.wrong + .78));
+  const ri = eio(P(t, T.right, T.right + 1.15));
+  right.position.set(lerp(-3.6, -.28, ri), 0, 0); right.rotation.x = (1 - P(t, T.right, T.right + .6)) * 1.2;
+  fade(right, t < T.right + 1.4 ? eo(P(t, T.right, T.right + .2)) : 0);
+  colorTo(right.material, PIECE, GREEN, P(t, T.right + .5, T.right + .8));
+
+  // the bound closes around it; the task reaches for the host, and is stopped there
+  const so = Math.min(eo(P(t, T.bound + .5, T.bound + .8)), t < T.all ? 1 : 0);
+  shell.m.visible = so > .003;
+  shell.m.scale.setScalar(SHELL * (1 + .03 * beat(T.valid, .7)));
+  shell.u.sweep.value = lerp(-.05, 1.05, eio(P(t, T.bound + .5, T.bound + 1.7)));
+  shell.u.o.value = so * (1 + .9 * beat(T.refuse, .6) + .7 * beat(T.valid, .9));
+  shell.u.color.value.set(AMBER).lerp(new THREE.Color(GREEN), .9 * eo(P(t, T.valid, T.valid + .3)) * (1 - P(t, T.valid + 1.2, T.valid + 2.2)));
+  shell.u.wave.value = P(t, T.refuse, T.refuse + 1.4);
+  const ho = env(t, T.reach - .3, T.fix + 1.6, .5, .6), refused = t >= T.refuse;
+  host.position.copy(HOST); host.material.color.set(GREY).lerp(new THREE.Color(WHITE), refused ? 0 : P(t, T.reach, T.refuse)); fade(host, ho * (refused ? lerp(1, .45, P(t, T.refuse + .3, T.refuse + 1)) : 1));
+  const back0 = 1 - eio(P(t, T.fix + .2, T.fix + .9));
+  beam.set(V(.55, 0), V(3.2, 0), P(t, T.reach + .1, T.refuse + .02) * (SHELL - .55) / 2.65 * back0, refused ? RED : WHITE, t >= T.reach && back0 > 0 ? 1 : 0, t);
+  const ck = pop(t, T.refuse + .02) * back0;
+  cross.position.copy(HIT); cross.scale.setScalar(.46 * ck); fade(cross, ck > .01 ? 1 : 0);
+
+  // the container, built around it, and pinned
+  box.set(P(t, T.box, T.box + 1.3) * (t < T.all + .1 ? 1 : 0), 1 - P(t, T.all - .2, T.all + .1));
+  box.g.rotation.set(0, 0, 0);
+  const pk = P(t, T.box + 1.25, T.box + 1.55);
+  pin.visible = pk > 0 && t < T.all + .1; pin.scale.setScalar(1.05);
+  pin.position.set(CW - .12, CH + (1 - pk * pk) * 1.1, CD - .1); pin.rotation.z = -.32;
+});
+
+// ===================================================================
+// the words, the code, and what lask says
+// ===================================================================
+function add(html, cls = "", css = "") { const d = document.createElement("div"); d.className = "a " + cls; d.style.cssText = css; d.innerHTML = html; stage.appendChild(d); return d; }
+function S(e, { o = 1, x = 0, y = 0, s = 1, b = 0 }) {
+  e.style.opacity = o; e.style.visibility = o <= .002 ? "hidden" : "visible";
+  e.style.transform = `translate(${x}px,${y}px) scale(${s})`; e.style.filter = b > .05 ? `blur(${b}px)` : "none";
+}
+// a gradient-filled word; the padding keeps descenders (y, g) inside the painted area
+const grad = (s, a, b) => `<span style="display:inline-block;padding:0 .04em .18em;margin:0 -.04em -.18em;background:linear-gradient(90deg,${a},${b});-webkit-background-clip:text;background-clip:text;color:transparent">${s}</span>`;
+const gB = s => grad(s, "#2997ff", "#5ac8fa"), gG = s => grad(s, "#30d158", "#a6f4c5"), gA = s => grad(s, "#ffb340", "#ffd60a"), gR = s => grad(s, "#ff453a", "#ff9f0a"), gW = s => grad(s, "#f5f5f7", "#c7c7cc");
+function words(html, a, b, y = 420, size = 54) {
+  const e = add(html, "w", `font-size:${size}px`);
+  R.push(t => { const o = env(t, a, b, .6, .4); S(e, { o, y: y + (1 - eo5(P(t, a, a + .8))) * 20, b: (1 - o) * 10 }); });
+}
+words(`Your ${gB("agents")} write tasks now.`, -1, 2.5, 574, 62);
+words(`They can touch ${gR("anything")}.`, 2.6, 5.4, 574, 62);
+words(`Ask for one.`, T.ask + .1, T.fn - .1);
+words(`It writes a ${gW("function")}.`, T.fn + .7, T.type - .1);
+words(`Gives it a ${gG("type")}.`, T.type + .3, T.wrong + .5);
+words(`Wrong input never gets in.`, T.wrong + 1.35, T.bound - .1);
+words(`You set the ${gA("bounds")}.`, T.bound + .5, T.reach - .2);
+words(`Out of bounds? ${gR("Refused")}.`, T.refuse + .2, T.fix - .1);
+words(`So the agent fixes it.`, T.fix + .2, T.box + .7);
+words(`In a pinned ${gB("container")}.`, T.box + 1.0, T.all - .1);
+words(`Every task, inside your ${gA("bounds")}.`, T.all + .5, T.logo - .1, 574, 62);
+
+// ---------- the code ----------
+const codeBox = add(`<div></div><div></div>`, "", ""); codeBox.id = "code";
+const [row1, row2] = codeBox.children;
+const status = add("", "", ""); status.id = "status";
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const TOKEN = /("[^"]*"?)|(#\{env\})|(#(?!\{)[\w:.-]*)|\b(type|where|String)\b|(access Sandboxed|within Sandboxed)|(✦|❯)/g;
+function paint(s, localRed) {
+  let out = "", i = 0;
+  for (const m of s.matchAll(TOKEN)) {
+    const cls = m[1] ? "s" : m[2] ? "" : m[3] ? (localRed && m[3] === "#local" ? "r" : "e") : m[4] ? "k" : m[5] ? "b" : "k";
+    out += esc(s.slice(i, m.index)) + `<span class="${cls}">${esc(m[0])}</span>`; i = m.index + m[0].length;
+  }
+  return out + esc(s.slice(i));
+}
+// the text while a becomes b: what differs is deleted, then typed; and where the caret is
+function edit(a, b, p) {
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a.at(-1 - j) === b.at(-1 - j)) j++;
+  const del = a.length - i - j, ins = b.length - i - j, k = Math.round(p * (del + ins));
+  const mid = k <= del ? a.slice(i, a.length - j - k) : b.slice(i, i + k - del);
+  return [a.slice(0, i) + mid + a.slice(a.length - j), i + mid.length];
+}
+const ASK = "✦ Add a deploy task.";
+const D0 = "deploy() = $[#local] node deploy.js", D1 = "deploy(env: Env) = $[#local] node deploy.js", D2 = D1 + " #{env}", D3 = D2.replace("#local", "#node:24-alpine");
+const TYPE = `type Env = String where it == "staging" || it == "production"`;
+const ACC = `access Sandboxed = { runs: ["container"] }`, WITHIN = "within Sandboxed";
+const EDITS = [  // [from, to, before, after, row]
+  [T.ask + .5, T.ask + 1.5, "", ASK, 2], [T.fn + .1, T.fn + 1.3, "", D0, 2],
+  [T.type + .3, T.type + 1.6, "", TYPE, 1], [T.type + 1.7, T.type + 2.1, D0, D1, 2], [T.type + 2.1, T.type + 2.5, D1, D2, 2],
+  [T.fix + .5, T.box, D2, D3, 2],
+];
+function row(e, n, t, text) {
+  let caret = -1;
+  for (const [a, b, x, y, r] of EDITS) {
+    if (r !== n || t < a - .6 || t >= b + .1) continue;
+    [text, caret] = t < a ? [x, -1] : edit(x, y, P(t, a, b));   // until the typing starts, the text before it
+    break;
+  }
+  const red = t >= T.refuse && t < T.box;
+  // the caret is put between two painted halves only at a token's edge, so paint first and mark it with a character
+  const html = caret < 0 ? paint(text, red) : paint(text.slice(0, caret) + "\u2063" + text.slice(caret), red).replace("\u2063", `<span id="caret"></span>`);
+  if (e.innerHTML !== html) e.innerHTML = html || " ";
+}
+R.push(t => {
+  const own = t >= T.bound + .2 && t < T.reach - .2;     // the project's own lines, while the bound is set
+  const two = t < T.bound + .2 ? eio(P(t, T.type - .1, T.type + .4)) : own ? 1 : 0;
+  const swap = 1 - Math.max(env(t, T.fn - .25, T.fn + .1, .2, .2), env(t, T.bound, T.bound + .4, .2, .2), env(t, T.reach - .4, T.reach, .2, .2));
+  row(row1, 1, t, own ? ACC : t < T.type ? "" : TYPE);
+  row(row2, 2, t, own ? WITHIN : t < T.fn ? ASK : t < T.type + 1.6 ? D0 : t < T.fix ? D2 : D3);
+  row1.style.opacity = swap * two; row2.style.opacity = swap;
+  row1.style.marginTop = `${(two - 1) * 42}px`;
+  const h = 32 + 42 * (1 + two), o = env(t, T.ask, T.all, .5, .4);
+  codeBox.style.height = `${h}px`;
+  codeBox.style.borderColor = t >= T.refuse && t < T.fix ? "#7a2a26" : t >= T.valid ? "#1f6b37" : own ? "#7a5a24" : "#38383b";
+  S(codeBox, { o, x: 80, y: 640 - h + (1 - eo5(P(t, T.ask, T.ask + .8))) * 20 });
+  codeBox.style.left = 0;
+  const bad = env(t, T.refuse + .1, T.fix + .5, .3, .3), good = env(t, T.valid, T.all - .1, .3, .3);
+  const html = good > 0 ? `<span class="d" style="margin-right:16px">❯ lask check</span><span style="color:${GREEN}">the module is valid</span>`
+    : `<span class="d" style="margin-right:16px">❯ lask check</span><span class="r">E-TYPE-WITHIN-EXCEEDED: #local reaches the whole host</span>`;
+  if (status.innerHTML !== html) status.innerHTML = html;
+  S(status, { o: Math.max(bad, good), y: 662 });
+});
+
+// what the two pieces are, under them
+const labels = [[wrong, `"prod"`, RED, T.wrong, T.wrong + 1.2, .7], [right, `"production"`, GREEN, T.right, T.right + 1.1, .65]].map(([m, s, c, a, b, hit]) => ({ m, c, a, b, hit, e: add(s, "label") }));
+R.push(t => labels.forEach(l => {
+  const p = l.m.position.clone(); p.y -= .48; p.project(camera);
+  S(l.e, { o: env(t, l.a, l.b, .25, .25), x: (p.x + 1) * 640 - l.e.offsetWidth / 2, y: (1 - p.y) * 360 });
+  l.e.style.color = t >= l.a + l.hit ? l.c : WHITE;
+}));
+
+// ---------- the close ----------
+const name = add("Lask", "", "font:700 112px/1 var(--sans);letter-spacing:-.04em");
+const tag = add([gW("Functions."), gG("Types."), gA("Bounds."), gB("Containers.")].map(w => `<span style="display:inline-block;margin:0 9px">${w}</span>`).join(""), "", "width:1280px;text-align:center;font:600 44px var(--sans);letter-spacing:-.03em");
+const claim = add("Know what every task can reach, before it runs.", "", "width:1280px;text-align:center;font:500 28px var(--sans);letter-spacing:-.015em;color:#c7c7cc");
+const url = add("lask-task-runner.github.io", "", "width:1280px;text-align:center;font:500 20px var(--sans);color:#86868b");
+R.push(t => {
+  const c = T.logo, end = 1 - P(t, T.end - .5, T.end);
+  S(name, { o: Math.min(eo(P(t, c + 1.9, c + 2.6)), end), x: 618 + (1 - eo5(P(t, c + 1.9, c + 2.8))) * -24, y: 180, b: (1 - eo(P(t, c + 1.9, c + 2.6))) * 8 });
+  [...tag.children].forEach((w, i) => { const a = c + 2.7 + i * .22; S(w, { o: Math.min(eo(P(t, a, a + .5)), end), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
+  S(tag, { y: 392 });
+  S(claim, { o: Math.min(eo(P(t, c + 4, c + 4.6)), end), y: 478 });
+  S(url, { o: Math.min(eo(P(t, c + 4.4, c + 5)), end), y: 560 });
+});
+
+window.DURATION = T.end;
+window.POSTER = T.decide + 2;
+window.render = t => { R.forEach(f => f(t)); composer.render(); };
+window.render(0);
+await document.fonts.ready;
+window.READY = true;
+if (!navigator.webdriver) {
+  const from = Number(new URLSearchParams(location.search).get("t") || 0), t0 = performance.now();
+  const loop = () => { window.render((from + (performance.now() - t0) / 1000) % window.DURATION); requestAnimationFrame(loop); };
+  loop();
+}
+</script>
+</body>
+</html>

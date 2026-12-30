@@ -1,8 +1,9 @@
 {
   "private": true,
-  "description": "Renders the Lask video from lask-agent.html",
+  "description": "Renders the Lask video from lask.html",
   "type": "module",
   "devDependencies": {
-    "puppeteer-core": "25.18.1"
+    "puppeteer-core": "25.18.1",
+    "three": "0.188.0"
   }
 }

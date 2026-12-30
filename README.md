@@ -6,7 +6,7 @@
 [![docs](https://img.shields.io/badge/docs-lask--task--runner.github.io-4f46e5)](https://lask-task-runner.github.io/)
 
 <div align="center">
-  <img alt="Lask in 34 seconds: tasks that agents write reach for files, keys, servers, databases and an attacker, until a bound closes around them that lets only the project's files and a package registry through. Then the same in a real main.lask: an agent adds a preview task that runs npx vercel deploy on the host with a token, and lask check refuses it with six errors before anything runs. Then a dependency goes bad and sends the environment to an attacker: lask run test passes the tests, and the log ends with egress denied: collect.attacker.example:443. Lask: know what every task can reach, before it runs." src="doc/assets/lask-agent.gif" width="960">
+  <img alt="Lask in 48 seconds: tasks that agents write reach for files, keys, servers, the host and an attacker. Asked for a deploy task, an agent writes one line at a time, and each line changes the shape: the task becomes a function, and gets a type that lets production in and turns prod away. The project's bound closes around it, and when the task reaches for the host, lask check refuses it. The agent puts it in a pinned container instead, and the module is valid. Then every task is inside the bounds, where the places allowed are reached and the host, a key and the attacker are not. Lask: functions, types, bounds, containers." src="doc/assets/lask.webp" width="960">
 </div>
 
 Lask is a task runner for projects where coding agents write and change the tasks. A project states what its tasks may reach: which files, which network destinations, which secrets, and whether a command may run on the host at all. `lask check` verifies from the file, without running anything, that every command stays inside those bounds, a library's included, and commands run in container images pinned by digest unless the file says otherwise. So a task an agent adds is refused at `lask check` if it reaches further than you allowed, and a dependency that turns hostile while a task runs reaches no further than its container is given.
@@ -15,7 +15,7 @@ Lask is also a plain task runner: tasks are typed functions in one `main.lask`, 
 
 ## What happens when an agent changes a task
 
-The project in the video is [06-agent-bounds](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/06-agent-bounds), and the output is what Lask printed, shortened at the "…". Its bound gives every kind of reach, since a kind left out is not bounded:
+The project [06-agent-bounds](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/06-agent-bounds) holds every task within this bound, which gives every kind of reach, since a kind left out is not bounded:
 
 ```lask
 access Sandboxed = {
@@ -25,7 +25,9 @@ access Sandboxed = {
 within Sandboxed
 ```
 
-The agent's task is refused on six counts: running on the host reaches past every one of them, and the token is a secret. An agent can still edit the bound itself, and Lask does not stop that. What it changes is where the widening shows: in these lines, which a reviewer sees in the diff, rather than in a command that quietly does more. The [Claude Code plugin](#use-it-with-coding-agents) asks you before an edit that changes a bound goes in, and has the agent run `lask check` after each change to a `.lask` file.
+Say an agent adds a task that deploys a preview from the host with a token, `$[#local] npx vercel deploy --token #{token}`. `lask check` refuses it on six counts, before anything runs: running on the host reaches past every other kind of bound, and the token is a secret. And when a dependency of the project turns hostile and sends the environment away, the tests still pass, and the log ends with `egress denied: collect.attacker.example:443`.
+
+An agent can still edit the bound itself, and Lask does not stop that. What it changes is where the widening shows: in these lines, which a reviewer sees in the diff, rather than in a command that quietly does more. The [Claude Code plugin](#use-it-with-coding-agents) asks you before an edit that changes a bound goes in, and has the agent run `lask check` after each change to a `.lask` file.
 
 A larger project looks the same. The excerpt below comes from [02-webapp-on-aws](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/02-webapp-on-aws), which builds and deploys a full AWS stack from a machine with none of its tools installed, with every command kept off the host and the deploy task given only the two AWS keys.
 
