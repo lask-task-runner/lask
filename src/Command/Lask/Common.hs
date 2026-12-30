@@ -51,7 +51,7 @@ import Language.Lask.Diagnostic (Diagnostic (..), didYouMean)
 import Language.Lask.ErrorCode
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Suggest (suggest)
-import Language.Lask.Utils (Pretty (pretty), cliPath, functionPath, kebabToSnake, namespacesOf)
+import Language.Lask.Utils (Pretty (pretty), cliPath, functionPath, kebabToSnake, namespacesOf, terminalText)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (stderr)
@@ -79,7 +79,7 @@ usageErrorSuggesting opts msg suggestions = do
         [("code", A.String (codeText ECliUsage)), ("message", A.String msg)]
           <> [("suggestions", A.toJSON suggestions) | not (null suggestions)]
     else
-      TIO.hPutStrLn stderr . T.intercalate "\n  note: " $
+      TIO.hPutStrLn stderr . terminalText . T.intercalate "\n  note: " $
         (codeText ECliUsage <> ": " <> msg) : didYouMean suggestions
   exitWith (ExitFailure 4)
 
@@ -212,7 +212,7 @@ renderDiagsLines jsonFormat ds
 -- and carries every one.
 renderDiagsText :: [Diagnostic] -> Text
 renderDiagsText ds =
-  T.intercalate "\n" $
+  terminalText . T.intercalate "\n" $
     map (T.pack . pretty) shown
       <> ["... and " <> T.pack (show (length hidden)) <> " more " <> plural hidden | not (null hidden)]
   where

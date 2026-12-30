@@ -14,11 +14,11 @@ import Control.Monad (filterM)
 import Data.List (sort)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import Language.Lask.Deps.File (defaultDepsFileName)
 import Language.Lask.Span (Position (..), Span (..))
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.Parser (parseModule)
+import Language.Lask.Utils (readSourceFile)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (makeRelative, takeExtension, (</>))
 
@@ -47,7 +47,7 @@ projectImports base = do
   concat <$> mapM sitesIn files
   where
     sitesIn file = do
-      r <- try (TIO.readFile file)
+      r <- try (readSourceFile file)
       case r of
         Left e -> const (pure []) (e :: IOException)
         Right src -> pure $ case parseModule file src of

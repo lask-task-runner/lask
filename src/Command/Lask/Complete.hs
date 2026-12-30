@@ -77,7 +77,7 @@ import Language.Lask.Lexer.Token (Spanned (..))
 import Language.Lask.Span (Position (..), Span (..), spanText)
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Syntax.Parser (parseModule)
-import Language.Lask.Utils (kebabToSnake, namespacesOf, snakeToKebab)
+import Language.Lask.Utils (kebabToSnake, namespacesOf, readSourceFile, snakeToKebab)
 import System.Directory (doesDirectoryExist, getFileSize, listDirectory)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.IO (hSetEncoding, stdout, utf8)
@@ -167,7 +167,7 @@ fileResolver =
         case sz of
           Right n
             | n <= maxModuleBytes ->
-                either (const Nothing) Just <$> try' (TIO.readFile path)
+                either (const Nothing) Just <$> try' (readSourceFile path)
           _ -> pure Nothing,
       resolveList = \dir -> do
         entries <- try' (listDirectory dir)

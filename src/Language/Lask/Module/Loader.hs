@@ -36,13 +36,13 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import Language.Lask.Deps.Cache (cacheDirFor, cachePathFor, holdsPinned)
 import Language.Lask.Deps.File
 import Language.Lask.Deps.Lock (LockFile (..), childPath, defaultLockFileName, loadLockFile, lockDisagreement, lookupHash)
 import Language.Lask.Diagnostic (Diagnostic (..), mkDiagnostic, withNote)
 import Language.Lask.ErrorCode (ErrorCode (EModuleCycle, EModuleDeepImport, EModuleLockStale, EModuleUnresolved, ENameUndefined), Stage (StageStatic))
 import Language.Lask.Span (Span (NoSpan))
+import Language.Lask.Utils (readSourceFile)
 import Language.Lask.Syntax.AST
 import Language.Lask.Syntax.Parser (parseModuleWithComments)
 import System.Directory (doesDirectoryExist, doesFileExist)
@@ -125,7 +125,7 @@ data LoadedModule = LoadedModule
 
 fileReader :: ModuleReader
 fileReader path = do
-  r <- try (TIO.readFile path)
+  r <- try (readSourceFile path)
   pure $ case r of
     Left e -> Left (T.pack (show (e :: IOException)))
     Right src -> Right src
