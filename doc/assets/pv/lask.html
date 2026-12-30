@@ -61,7 +61,8 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
-// ---------- when things happen, in seconds ----------
+// ---------- when things happen, in seconds of the story, which is played slower to last LENGTH ----------
+const LENGTH = 60;
 const T = {
   gather: 5.3,                                   // the tasks become one
   ask: 6.5, fn: 9.0,                             // the request; the function
@@ -372,12 +373,9 @@ R.push(t => {
   main.scale.setScalar(logo ? lerp(1, 1.3, eio(P(t, T.logo + .9, T.logo + 1.7))) : lerp(1, .8, inBox) + .08 * beat(T.gather + .95) + .06 * beat(T.right + .75));
   main.position.set(logo ? -1.22 * eio(P(t, T.logo + 1.7, T.logo + 2.5)) : -.09 * beat(T.wrong + .75, .25), 0, 0);
   if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .07 * beat(T.refuse, .35);
-  const end = 1 - P(t, T.end - .5, T.end);
-  main.material.transparent = logo; main.material.opacity = logo ? end : 1;
 
   // the λ, drawn on its face
   lam.visible = logo; lam.position.copy(main.position); lam.position.z = .5 * main.scale.z + .004; lam.scale.set(main.scale.x, main.scale.y, .2);
-  lamMat.opacity = end;
   LAM[0](P(t, T.logo + 1.0, T.logo + 1.15)); LAM[1](P(t, T.logo + 1.15, T.logo + 1.5)); LAM[2](P(t, T.logo + 1.4, T.logo + 1.7));
 
   // the function: brackets close around it
@@ -526,17 +524,18 @@ const tag = add([gW("Functions."), gG("Types."), gA("Bounds."), gB("Containers."
 const claim = add("Know what every task can reach, before it runs.", "", "width:1280px;text-align:center;font:500 28px var(--sans);letter-spacing:-.015em;color:#c7c7cc");
 const url = add("lask-task-runner.github.io", "", "width:1280px;text-align:center;font:500 20px var(--sans);color:#86868b");
 R.push(t => {
-  const c = T.logo, end = 1 - P(t, T.end - .5, T.end);
-  S(name, { o: Math.min(eo(P(t, c + 1.9, c + 2.6)), end), x: 618 + (1 - eo5(P(t, c + 1.9, c + 2.8))) * -24, y: 180, b: (1 - eo(P(t, c + 1.9, c + 2.6))) * 8 });
-  [...tag.children].forEach((w, i) => { const a = c + 2.7 + i * .22; S(w, { o: Math.min(eo(P(t, a, a + .5)), end), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
+  const c = T.logo;   // it stays to the last frame
+  S(name, { o: eo(P(t, c + 1.9, c + 2.6)), x: 618 + (1 - eo5(P(t, c + 1.9, c + 2.8))) * -24, y: 180, b: (1 - eo(P(t, c + 1.9, c + 2.6))) * 8 });
+  [...tag.children].forEach((w, i) => { const a = c + 2.7 + i * .22; S(w, { o: eo(P(t, a, a + .5)), y: (1 - eo5(P(t, a, a + .7))) * 18, b: (1 - eo(P(t, a, a + .5))) * 8 }); });
   S(tag, { y: 392 });
-  S(claim, { o: Math.min(eo(P(t, c + 4, c + 4.6)), end), y: 478 });
-  S(url, { o: Math.min(eo(P(t, c + 4.4, c + 5)), end), y: 560 });
+  S(claim, { o: eo(P(t, c + 4, c + 4.6)), y: 478 });
+  S(url, { o: eo(P(t, c + 4.4, c + 5)), y: 560 });
 });
 
-window.DURATION = T.end;
-window.POSTER = T.decide + 2;
-window.render = t => { R.forEach(f => f(t)); composer.render(); };
+const PACE = T.end / LENGTH;
+window.DURATION = LENGTH;
+window.POSTER = (T.decide + 2) / PACE;
+window.render = t => { R.forEach(f => f(t * PACE)); composer.render(); };
 window.render(0);
 await document.fonts.ready;
 window.READY = true;
