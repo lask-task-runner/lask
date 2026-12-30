@@ -6,9 +6,7 @@
 [![docs](https://img.shields.io/badge/docs-lask--task--runner.github.io-4f46e5)](https://lask-task-runner.github.io/)
 
 <div align="center">
-  <img alt="Lask in 26 seconds: agents write tasks now, and they run anywhere and touch anything, from files and keys to an attacker; one of them becomes a function, gets a square input and a triangle output that turn a round piece away, goes into a shipping container with a push-pin badge on its corner, and is equal on a laptop, in the cloud and on a server, and gets a ring that lets the project's files and a package registry through and stops the attacker; then many such functions combine, are grouped into modules, and take in a pinned module from elsewhere; the graph reaches the same places the tasks first touched, and files, packages, the internet, a server and a database pass, while the attacker, the key and the Docker socket are refused at the modules' edges: your agents' tasks, run safely; then they gather into the Lask logo: Functions. Types. Containers. Bounds. A prompt types lask run task, then retypes it as lask make it safe." src="doc/assets/lask-tour.gif" width="960">
-  <br>
-  <a href="https://lask-task-runner.github.io/">▶ Watch the full tour on the documentation site</a>
+  <img alt="Lask in 34 seconds: tasks that agents write reach for files, keys, servers, databases and an attacker, until a bound closes around them that lets only the project's files and a package registry through. Then the same in a real main.lask: an agent adds a preview task that runs npx vercel deploy on the host with a token, and lask check refuses it with six errors before anything runs. Then a dependency goes bad and sends the environment to an attacker: lask run test passes the tests, and the log ends with egress denied: collect.attacker.example:443. Lask: know what every task can reach, before it runs." src="doc/assets/lask-agent.gif" width="960">
 </div>
 
 Lask is a task runner for projects where coding agents write and change the tasks. A project states what its tasks may reach: which files, which network destinations, which secrets, and whether a command may run on the host at all. `lask check` verifies from the file, without running anything, that every command stays inside those bounds, a library's included, and commands run in container images pinned by digest unless the file says otherwise. So a task an agent adds is refused at `lask check` if it reaches further than you allowed, and a dependency that turns hostile while a task runs reaches no further than its container is given.
@@ -17,11 +15,7 @@ Lask is also a plain task runner: tasks are typed functions in one `main.lask`, 
 
 ## What happens when an agent changes a task
 
-<div align="center">
-  <img alt="The agent demo, in 21 seconds: in a project whose module is held within Sandboxed, a bound that names every kind of reach: a container, the project directory with .git and .env hidden, no volume, no published port, no secret and npm's registry only, an agent adds a preview task that runs npx vercel deploy on the host with a token in the command string; lask check refuses it with six E-TYPE-WITHIN-EXCEEDED errors, for files, inbound, outbound, runs, secrets and volumes, before anything runs. Then a dependency, left-pad-ng 1.0.1, is compromised and sends the environment to collect.attacker.example when loaded; lask run test passes the tests, and the log ends with egress denied: collect.attacker.example:443. Lask: know what every task can reach, before an agent's change runs." src="doc/assets/lask-agent.gif" width="960">
-</div>
-
-The project is [06-agent-bounds](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/06-agent-bounds), and the output is what Lask printed. Its bound gives every kind of reach, since a kind left out is not bounded:
+The project in the video is [06-agent-bounds](https://github.com/lask-task-runner/lask-examples/tree/main/01-projects/06-agent-bounds), and the output is what Lask printed, shortened at the "…". Its bound gives every kind of reach, since a kind left out is not bounded:
 
 ```lask
 access Sandboxed = {
