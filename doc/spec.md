@@ -1975,11 +1975,24 @@ Here `run` is a core function (15.5), which the command sugar refers to whatever
 
 Escaping:
 
-- A hole substitutes its value as text: the shell expands what is substituted to exactly the stringified value (6.2), and never parses it as shell source. Which escaping that takes depends on the shell quoting the hole is written in, determined from the literal text of the command string before it with the POSIX rules for backslash, `'...'` and `"..."` (a `\` outside single quotes escapes the next character):
+- A hole substitutes its value as text: the shell expands what is substituted to exactly the stringified value (6.2), and never parses it as shell source. Which escaping that takes depends on the shell quoting the hole is written in, read from the literal text of the command string with the POSIX rules, comments, here-documents, expansions and command substitutions included:
   - Outside quotes, the value is substituted as one shell word, as `shell_quote` writes it (15.5): `$ cp #{src} dist/` copies the file `src` names, whatever characters it holds.
   - Inside `"..."`, each `\`, `"`, `$` and `` ` `` of the value is preceded by `\`: `$ echo "hello, #{name}"` prints the name.
-  - Inside `'...'`, each `'` of the value is written `'\''`: `$ sh -c 'grep -q "^#{name}:" /etc/passwd'`.
-- A hole in `$(...)` or backquotes is escaped for the quoting in force where the substitution is written; the shell's own reparsing of the substitution is not followed.
+  - Inside `'...'`, each `'` of the value is written `'\''`: `$ grep -q '^#{name}:' /etc/passwd`.
+  - Inside `"..."`, where the value would continue what is before it, a `$` or a variable's name (`"$HOME#{suffix}"`), and inside `"..."` in a command substitution, the quotes are closed for the value and reopened: `"$HOME"'<value>'""`.
+- `$(...)` is read as a script of its own, so a hole in it is escaped for the quoting it has there, whatever quotes the substitution is in: in `"$(basename #{path})"` the hole is outside quotes. So is a substitution in backquotes, where each `\`, `$` and `` ` `` of the escaped value is preceded by a further `\`, which the shell removes.
+- Where no escaping keeps a value from being read as something else, or the shells differ on where the construct before it ends, a hole is a static error (`E-TYPE-COMMAND-SYNTAX`) that says why. These are a hole:
+  - in a comment, which a newline of the value would end;
+  - in a here-document, which a line of the value could end;
+  - in an arithmetic expression, `$((...))`, `((...))` or `$[...]`, which the shell evaluates;
+  - in a parameter expansion `${...}`;
+  - in `$'...'`, and after one that holds a backslash;
+  - right after an unquoted `$`, or after a `\` that would escape the value's first character;
+  - in backquotes inside backquotes;
+  - in a command substitution, or after it, once it holds a comment, a here-document or a `case` before the hole; and after an arithmetic or parameter expansion, or a here-document, whose end cannot be told.
+
+  A shell variable carries the value to most of them: `$ v=#{text}; cat <<EOF` with `$v` in the document.
+- What a program does with an argument is not followed. One that parses its argument as a program of its own reads the value in it as such: in `$ sh -c 'echo #{x}'`, the inner shell runs what `x` holds. Give the value as an argument of its own, `$ sh -c 'echo "$1"' sh #{x}`, or in `env`.
 - A raw hole `#!{e}` is substituted without escaping, so the shell parses the value: `$ go build #!{flags}` passes each flag in `flags` as a word of its own. It is written with its own delimiter, not with a function, so that what the shell parses is visible where the hole is written: no expression inside an ordinary hole, whatever function it calls, is substituted unescaped. Because the shell parses the value, a value from outside the program (an argument, a file, a command's output) must not reach a raw hole: it would run what it contains.
 - The escaping is POSIX shell escaping, which the shell of every environment reads (10.2).
 - Only holes of a command execution expression are escaped. A string passed to `run` (15.5) is a command line as it is, so a value interpolated into it is quoted with `shell_quote` where it needs to be.
