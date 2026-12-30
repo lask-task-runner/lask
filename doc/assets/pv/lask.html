@@ -40,7 +40,7 @@
   #stage, canvas { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; overflow: hidden; }
   .a { position: absolute; left: 0; top: 0; }
   .w { width: 1280px; text-align: center; font-weight: 700; letter-spacing: -.035em; line-height: 1.05; }
-  .label { font: 600 22px var(--mono); }
+  .label { font: 600 28px var(--mono); }
   #code { left: 80px; width: 1120px; padding: 15px 30px; border-radius: 18px; overflow: hidden;
     background: #161618; border: 1px solid #38383b; font: 500 28px/42px var(--mono); white-space: pre; }
   #code > div { height: 42px; }
@@ -64,13 +64,14 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 // ---------- when things happen, in seconds of the story, which is played slower to last LENGTH ----------
 const LENGTH = 60;
 const T = {
+  touch: 2.3,                                    // "anything": every line turns red
   gather: 5.3,                                   // the tasks become one
   ask: 6.5, fn: 9.0,                             // the request; the function
-  type: 13.0, port: 15.6, wrong: 16.2, right: 18.0,  // the type, and two inputs
-  bound: 20.6, reach: 24.4, refuse: 25.2,        // the bound; the host, refused
-  fix: 28.8, box: 30.4, valid: 32.3,             // the fix; the container
+  type: 13.0, port: 15.6, wrong: 16.2, right: 18.7,  // the type, and two inputs
+  bound: 21.3, reach: 25.1, refuse: 25.9,        // the bound; the host, refused
+  fix: 29.5, box: 31.1, valid: 33.0,             // the fix; the container
   all: 35.6, decide: 37.6,                       // every task
-  logo: 41.8, end: 50.2,
+  logo: 41.1, end: 49.5,
 };
 
 // ---------- helpers ----------
@@ -90,7 +91,7 @@ function keys(t, ks) {
   while (i < ks.length - 1 && t >= ks[i + 1][0]) i++;
   if (i === ks.length - 1) return ks[i][1];
   const u = eio(P(t, ks[i][0], ks[i + 1][0])), a = ks[i][1], b = ks[i + 1][1];
-  return Array.isArray(a) ? a.map((x, j) => lerp(x, b[j], u)) : lerp(a, b, u);
+  return Array.isArray(a) ? a.map((x, j) => lerp(x, b[j] ?? 0, u)) : lerp(a, b, u);
 }
 const R = [];  // per-frame drawers, (t) => void
 const BLUE = "#2997ff", GREEN = "#30d158", RED = "#ff453a", AMBER = "#ffb340", GREY = "#86868b", WHITE = "#f5f5f7";
@@ -138,9 +139,9 @@ const gradTex = (() => {
   const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; return tx;
 })();
 const cubeGeo = new RoundedBoxGeometry(1, 1, 1, 8, .2);
-function makeCube(parent = scene) {
+function makeCube(parent = scene, matte = false) {
   return mesh(cubeGeo, new THREE.MeshPhysicalMaterial({ map: gradTex, emissive: "#fff", emissiveMap: gradTex, emissiveIntensity: .55,
-    roughness: .42, metalness: .05, clearcoat: .6, clearcoatRoughness: .3 }), parent);
+    roughness: matte ? .7 : .42, metalness: .05, clearcoat: matte ? 0 : .6, clearcoatRoughness: .3 }), parent);
 }
 // a line drawn as a tube through points, revealed along its length by show(p)
 function tube(points, r, mat, parent, closed = false) {
@@ -186,8 +187,9 @@ function icon(k, size) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ m
 
 // a beam: a thin line and dots that travel along it
 const UP = V(0, 1), dotGeo = new THREE.SphereGeometry(.042, 12, 10), beamGeo = new THREE.CylinderGeometry(.009, .009, 1, 8);
-function makeBeam(n = 4) {
+function makeBeam(n = 4, thick = 1) {
   const line = mesh(beamGeo, basic(WHITE)), dots = [...Array(n)].map(() => mesh(dotGeo, basic(WHITE)));
+  line.scale.set(thick, 1, thick); dots.forEach(e => e.scale.setScalar(lerp(1, thick, .3)));
   return { set(a, b, len, color, o, t, stop = 1, dotO = 1) {
     const d = b.clone().sub(a), full = d.length(), l = Math.max(.001, full * Math.min(len, stop));
     line.position.copy(a).addScaledVector(d, l / full / 2); line.scale.y = l; line.quaternion.setFromUnitVectors(UP, d.normalize());
@@ -220,7 +222,7 @@ function makeShell() {
         float r = wave > 0. && wave < 1. ? exp(-pow((d - wave * .75) * 11., 2.)) * (1. - wave) : 0.;
         float grow = smoothstep(sweep + .02, sweep - .02, p.y * .5 + .5);          // it closes from below
         float lip = exp(-pow((p.y * .5 + .5 - sweep) * 40., 2.)) * step(sweep, .995) * .8;
-        gl_FragColor = vec4((color * (edge * grow + lip) + hitColor * r * .7) * o, 1.);
+        gl_FragColor = vec4((color * (edge * grow + lip) + hitColor * r * 2.5) * o, 1.);
         #include <colorspace_fragment>
       }` }));
   return { m, u };
@@ -230,8 +232,8 @@ function makeShell() {
 const CW = 1.02, CH = .66, CD = .66;   // half sizes
 function makeContainer(parent = scene) {
   const g = group(parent);
-  const steel = new THREE.MeshStandardMaterial({ color: BLUE, emissive: BLUE, emissiveIntensity: .55, roughness: .35, metalness: .5, transparent: true });
-  const wall = new THREE.MeshStandardMaterial({ color: BLUE, emissive: "#0a4a90", emissiveIntensity: .5, roughness: .4, metalness: .4, transparent: true, opacity: .3, depthWrite: false });
+  const steel = new THREE.MeshStandardMaterial({ color: BLUE, emissive: BLUE, emissiveIntensity: .55, roughness: .75, metalness: .1, transparent: true });
+  const wall = new THREE.MeshStandardMaterial({ color: BLUE, emissive: "#0a4a90", emissiveIntensity: .5, roughness: .75, metalness: .1, transparent: true, opacity: .3, depthWrite: false });
   const bars = [], ribs = [], w = .045;
   for (const a of [-1, 1]) for (const b of [-1, 1]) {
     for (const [s, p, axis] of [[[2 * CW, w, w], [0, a * CH, b * CD], "x"], [[w, 2 * CH, w], [a * CW, 0, b * CD], "y"], [[w, w, 2 * CD], [a * CW, b * CH, 0], "z"]]) {
@@ -266,18 +268,21 @@ const pin = group();
 // ===================================================================
 // the camera: [x, y, z] it stands at, and where on the screen (px) the middle of the scene is
 // ===================================================================
-const CODE_Y = 222, OPEN_Y = 285;
+const CODE_Y = 212, OPEN_Y = 285;
 R.push(t => {
-  const [x, y, z, cy] = keys(t, [
-    [0, [-1.4, .5, 14, OPEN_Y]], [T.gather, [1.0, .5, 13.6, OPEN_Y]], [T.ask + .2, [0, .5, 8.6, CODE_Y]],
+  const [x, y, z, cy, look = 0] = keys(t, [
+    [0, [-1.4, .5, 14, OPEN_Y]], [T.touch - .2, [-.6, .5, 14, OPEN_Y]], [T.touch + .5, [-.3, .5, 13.2, OPEN_Y]], [T.gather, [.8, .5, 13.2, OPEN_Y]], [T.ask + .2, [0, .5, 8.6, CODE_Y]],
     [T.fn, [.4, .6, 8.2, CODE_Y]], [T.type - .1, [-.6, .6, 8.2, CODE_Y]],
     [T.port, [-4.6, 1.7, 8.4, CODE_Y]], [T.right + 1.7, [-4.0, 1.6, 8.6, CODE_Y]],
-    [T.bound + .9, [0, 1.0, 11.4, CODE_Y]], [T.refuse, [.5, 1.0, 11.4, CODE_Y]], [T.fix, [-.3, 1.0, 11.2, CODE_Y]],
+    [T.bound + .9, [0, 1.0, 11.4, CODE_Y, 0]], [T.reach, [.1, 1.0, 11.4, CODE_Y, 0]],
+    // it pushes in with the task, up to the bound, and eases back
+    [T.refuse, [.9, .7, 10.3, CODE_Y, .55]], [T.refuse + .35, [.9, .7, 10.3, CODE_Y, .55]], [T.refuse + 1.6, [.3, 1.0, 11.3, CODE_Y, 0]], [T.fix, [-.3, 1.0, 11.2, CODE_Y, 0]],
     [T.box + 1.2, [-2.1, 1.9, 11.2, CODE_Y]], [T.all - .1, [-2.8, 1.9, 11.2, CODE_Y]],
     [T.all + 1.5, [-1.0, 1.0, 14, OPEN_Y]], [T.logo - .2, [.9, 1.0, 14, OPEN_Y]], [T.logo + 1.3, [0, 0, 11, 240]], [T.end, [0, 0, 11, 240]],
   ]);
+  const jolt = t > T.refuse && t < T.refuse + .4 ? (1 - P(t, T.refuse, T.refuse + .4)) * .035 : 0;
   camera.position.set(x, y, z);
-  camera.lookAt(0, 0, 0);
+  camera.lookAt(look + Math.sin(t * 70) * jolt, Math.cos(t * 55) * jolt * .6, 0);
   camera.setViewOffset(1280, 720, 0, 360 - cy, 1280, 720);
   camera.updateMatrixWorld();
 });
@@ -289,40 +294,41 @@ const PLACES = [
   ["folder", 165, 120], ["key", 130, 300], ["globe", 250, 450], ["pkg", 395, 75],
   ["server", 885, 75], ["laptop", 1115, 120], ["db", 1150, 300], ["hacker", 1030, 450],
 ].map(([k, x, y], i) => ({ k, i, ok: !["key", "laptop", "hacker"].includes(k), p: V((x - 640) * .0104, (285 - y) * .0104, Math.sin(i * 2.4) * .7), s: icon(k, k === "hacker" ? 1.45 : 1.25), cross: makeCross() }));
-const SWARM = [...Array(6).keys()].map(i => ({ i, cube: makeCube(), box: makeContainer() }));
+const SWARM = [...Array(6).keys()].map(i => ({ i, cube: makeCube(scene, true), box: makeContainer() }));
 const swarmAt = (i, t) => { const a = i * Math.PI / 3 + t * .32; return V(Math.cos(a) * 1.45 + Math.sin(t * 1.3 + i * 2) * .12, Math.sin(a) * .85 + Math.cos(t * 1.1 + i * 3) * .1, Math.sin(a + 1) * .9); };
 const OPEN = SWARM.flatMap(s => [0, 1].map(j => ({ s, d: PLACES[(s.i * 2 + j) * 3 % 8], beam: makeBeam(3) })));
 const CLOSE = PLACES.map(d => ({ d, beam: makeBeam(4) }));
 const bigShell = makeShell();
-const BIG = 2.42;
+const BIG = 2.42, SHELL = 1.5;   // the shells' sizes, around all the tasks and around one
 R.push(t => {
   const opening = t < T.gather + 1.2, closing = t >= T.all && t < T.logo + 1.2;
   const g0 = eio(P(t, T.gather, T.gather + 1)), out0 = 1 - P(t, T.gather, T.gather + .5);
   const in1 = eio(P(t, T.all + .1, T.all + 1.3)), g1 = eio(P(t, T.logo, T.logo + .9)), out1 = 1 - P(t, T.logo - .1, T.logo + .4);
   SWARM.forEach(s => {
-    s.cube.visible = opening && t < T.gather + 1 || closing && t < T.logo + .9;
-    const p = swarmAt(s.i, t).multiplyScalar(opening ? 1 - g0 : in1 * (1 - g1));
+    // in the close, the first of them is the one task itself (below), and the others appear in their places
+    const born = opening ? 1 : s.i ? eo(P(t, T.all + .5 + s.i * .08, T.all + 1 + s.i * .08)) : 0;
+    s.cube.visible = opening && t < T.gather + 1 || closing && born > 0 && t < T.logo + .9;
+    const p = swarmAt(s.i, t).multiplyScalar(opening ? 1 - g0 : 1 - g1);
     s.cube.position.copy(p);
     s.cube.rotation.set(Math.sin(t * .7 + s.i) * .3 * (opening ? 1 - g0 : 1 - g1), Math.sin(t * .6 + s.i * 2) * .5 * (opening ? 1 - g0 : 1 - g1), 0);
-    s.cube.scale.setScalar(opening ? lerp(.46, 1, g0) : lerp(lerp(.8, .36, in1), 1, g1));
-    s.box.g.position.copy(p); s.box.g.rotation.copy(s.cube.rotation); s.box.g.scale.setScalar(lerp(1, .44, in1));
-    s.box.set(closing ? 1 : 0, out1 * eo(P(in1, .35, .9)));
+    s.cube.scale.setScalar(opening ? lerp(.46, 1, g0) : born * lerp(.36, 1, g1) + .001);
+    s.box.g.position.copy(p); s.box.g.rotation.copy(s.cube.rotation); s.box.g.scale.setScalar(.44 * born + .001);
+    s.box.set(closing && born > 0 ? 1 : 0, out1);
   });
   // the places: grey, and red while something reaches them; in the close, green where it is allowed
   const dec = eo(P(t, T.decide, T.decide + .4));
+  const hot = P(t, T.touch, T.touch + .25), hotColor = new THREE.Color("#a0a0a6").lerp(new THREE.Color(RED), hot);
   PLACES.forEach(d => {
     const o = opening ? lerp(.4, 1, eo(P(t, .2 + d.i * .08, .9 + d.i * .08))) * out0 : eo(P(t, T.all + .9 + d.i * .05, T.all + 1.4 + d.i * .05)) * out1;
     d.s.position.copy(d.p); fade(d.s, o * (closing ? lerp(.8, d.ok ? 1 : .4, dec) : .95));
-    const hit = (.5 + .5 * Math.sin(t * 4 + d.i * 2.3)) * eo(P(t, .8, 1.6));
-    d.s.material.color.set(GREY).lerp(new THREE.Color(closing && d.ok ? GREEN : RED), closing ? dec : hit);
+    d.s.material.color.set(GREY).lerp(new THREE.Color(closing && d.ok ? GREEN : RED), closing ? dec : hot);
   });
   OPEN.forEach((l, n) => {
     const a = l.s.cube.position, b = a.clone().lerp(l.d.p, 1 - .55 / a.distanceTo(l.d.p));
-    l.beam.set(a, b, eo(P(t, .5 + n * .1, 1.2 + n * .1)), RED, opening ? out0 : 0, t + n * .37);
+    l.beam.set(a, b, eo(P(t, .3 + n * .09, 1.0 + n * .09)), hotColor, opening ? out0 : 0, t + n * .37);
   });
   // the close: one beam a place, from the middle of the bound's edge outward
   CLOSE.forEach(({ d, beam }, n) => {
-    const s = SWARM.reduce((a, b) => b.cube.position.distanceTo(d.p) < a.cube.position.distanceTo(d.p) ? b : a);
     // from the shell's middle, so that a line does not jump from one task to the next
     const dir = d.p.clone().normalize(), a = dir.clone().multiplyScalar(1.75), b = d.p.clone().addScaledVector(dir, -.6);
     const stop = (BIG - 1.75) / a.distanceTo(b);
@@ -332,8 +338,8 @@ R.push(t => {
     d.cross.position.copy(dir).multiplyScalar(BIG); d.cross.scale.setScalar(.34 * k); fade(d.cross, closing && k ? out1 : 0);
   });
   bigShell.m.visible = closing;
-  bigShell.m.scale.setScalar(BIG * lerp(.72, 1, in1) * lerp(1, .4, g1));
-  bigShell.u.o.value = out1 * eo(P(t, T.all, T.all + .4)) * (1 + .8 * (1 - dec) * P(t, T.decide - .3, T.decide));
+  bigShell.m.scale.setScalar(BIG * lerp(SHELL / BIG, 1, in1) * lerp(1, .4, g1));
+  bigShell.u.o.value = out1 * (1 + .8 * (1 - dec) * P(t, T.decide - .3, T.decide));
 });
 
 // ===================================================================
@@ -342,10 +348,10 @@ R.push(t => {
 const main = makeCube();
 const parens = [-1, 1].map(s => {
   const pts = [...Array(33).keys()].map(i => { const a = lerp(-.62, .62, i / 32); return V(s * (Math.cos(a) * 1.35 - 1.35), Math.sin(a) * 1.35); });
-  return { s, m: mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, .045, 14), new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .08, roughness: .35, transparent: true })) };
+  return { s, m: mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, .045, 14), new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .08, roughness: .35, transparent: true }), main) };
 });
 // the type: a square opening on the task's side, which only a square piece fits
-const port = group();
+const port = group(main);
 const portMat = new THREE.MeshStandardMaterial({ color: WHITE, emissive: WHITE, emissiveIntensity: .1, roughness: .35, transparent: true });
 const H = .27;
 [[0, H], [0, -H]].forEach(([y, z]) => { const m = mesh(new THREE.BoxGeometry(.12, 2 * H + .07, .07), portMat, port); m.position.set(0, y, z); });
@@ -356,41 +362,59 @@ const pieceMat = c => new THREE.MeshPhysicalMaterial({ color: c, emissive: c, em
 const wrong = mesh(new THREE.SphereGeometry(.3, 48, 32), pieceMat(PIECE));
 const right = mesh(new RoundedBoxGeometry(.4, .4, .4, 6, .06), pieceMat(PIECE));
 
-const shell = makeShell(), SHELL = 1.62;
+const shell = makeShell();
 const box = makeContainer();
-const host = icon("laptop", 1.7), beam = makeBeam(5), cross = makeCross();
+const host = icon("laptop", 1.7), beam = makeBeam(5, 3), cross = makeCross();
 const HOST = V(4.1, 0, 0), HIT = V(SHELL, 0, 0);
 
 const colorTo = (m, a, b, k) => { m.color.set(a).lerp(new THREE.Color(b), k); m.emissive.copy(m.color); };
 R.push(t => {
-  const solo = t >= T.gather + 1 && t < T.all + .1, logo = t >= T.logo + .9;
+  const solo = t >= T.gather + 1 && t < T.logo + .9, logo = t >= T.logo + .9;
   main.visible = solo || logo;
   // it turns a little while it is alone, and faces front for the logo
   const beat = (a, d = .5) => t > a && t < a + d ? Math.sin((t - a) / d * Math.PI) : 0;
   const inBox = eio(P(t, T.box, T.box + .7));
   const face = logo ? 0 : 1 - eio(P(t, T.port - 1.4, T.port - .4)) * (1 - eio(P(t, T.bound, T.bound + .8)));
-  main.rotation.set(logo ? 0 : Math.sin(t * .9) * .07 * face, logo ? 0 : Math.sin(t * .6) * .22 * face * (1 - inBox), 0);
+  // everything holds still for a moment when it is refused
+  const idle = t < T.refuse ? t : Math.max(T.refuse, t - .15);
+  main.rotation.set(logo ? 0 : Math.sin(idle * .9) * .07 * face, logo ? 0 : Math.sin(idle * .6) * .22 * face * (1 - inBox), 0);
   main.scale.setScalar(logo ? lerp(1, 1.3, eio(P(t, T.logo + .9, T.logo + 1.7))) : lerp(1, .8, inBox) + .08 * beat(T.gather + .95) + .06 * beat(T.right + .75));
   main.position.set(logo ? -1.22 * eio(P(t, T.logo + 1.7, T.logo + 2.5)) : -.09 * beat(T.wrong + .75, .25), 0, 0);
-  if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .07 * beat(T.refuse, .35);
+  if (!logo) main.position.x = .07 * beat(T.wrong + .7, .3) - .14 * beat(T.refuse + .1, .45);
 
   // the λ, drawn on its face
   lam.visible = logo; lam.position.copy(main.position); lam.position.z = .5 * main.scale.z + .004; lam.scale.set(main.scale.x, main.scale.y, .2);
   LAM[0](P(t, T.logo + 1.0, T.logo + 1.15)); LAM[1](P(t, T.logo + 1.15, T.logo + 1.5)); LAM[2](P(t, T.logo + 1.4, T.logo + 1.7));
 
-  // the function: brackets close around it
-  const po = env(t, T.fn + 1.1, T.port - .9, .5, .6), px = lerp(2.4, 1.02, eo5(P(t, T.fn + 1.1, T.fn + 2)));
-  parens.forEach(({ s, m }) => { m.position.set(s * px, 0, 0); fade(m, po); });
+  // in the close it goes to its place among the others, and back to the middle
+  const kept = 1 - P(t, T.logo - .1, T.logo + .4);
+  box.g.position.set(0, 0, 0); box.g.rotation.set(0, 0, 0); box.g.scale.setScalar(1);
+  if (!logo && t >= T.all) {
+    const go = eio(P(t, T.all, T.all + 1.2)), g1 = eio(P(t, T.logo, T.logo + .9)), a = go * (1 - g1);
+    main.position.copy(swarmAt(0, t)).multiplyScalar(a);
+    main.rotation.set(lerp(main.rotation.x, Math.sin(t * .7) * .3, go) * (1 - g1), lerp(main.rotation.y, Math.sin(t * .6) * .5, go) * (1 - g1), 0);
+    main.scale.setScalar(lerp(lerp(.8, .36, go), 1, g1));
+    box.g.position.copy(main.position); box.g.rotation.copy(main.rotation); box.g.scale.setScalar(lerp(1, .44, go));
+  }
+
+  // the function: brackets close around it, and then stay on its face
+  const po = Math.min(eo(P(t, T.fn + 1.1, T.fn + 1.6)), kept), on = eio(P(t, T.port - 1.1, T.port - .4));
+  const px = lerp(lerp(2.4, 1.02, eo5(P(t, T.fn + 1.1, T.fn + 2))), .33, on);
+  parens.forEach(({ s, m }) => {
+    m.position.set(s * px, 0, .53 * on); m.scale.setScalar(lerp(1, .4, on));
+    m.material.color.set(WHITE).lerp(new THREE.Color("#aeb4cc"), on); fade(m, logo ? 0 : po);
+  });
 
   // the type, and the two inputs
-  const to = env(t, T.port, T.bound + .3, .4, .5), fit = eo(P(t, T.right + .75, T.right + 1));
+  const to = logo ? 0 : Math.min(eo(P(t, T.port, T.port + .4)), kept), quiet = eo(P(t, T.bound, T.bound + .6)), fit = eo(P(t, T.right + .75, T.right + 1));
   port.visible = to > .003; portMat.opacity = to; hole.material.opacity = to;
-  port.position.set(-.5 - .05 + main.position.x, 0, 0); port.scale.setScalar(pop(t, T.port, .5) || .001);
-  const bad = t >= T.wrong + .72 && t < T.wrong + 1.5 ? 1 - P(t, T.wrong + 1.1, T.wrong + 1.5) : 0;
-  portMat.color.set(WHITE).lerp(new THREE.Color(RED), bad).lerp(new THREE.Color(GREEN), fit); portMat.emissive.copy(portMat.color);
-  const wi = P(t, T.wrong, T.wrong + .72) ** 1.6, wf = P(t, T.wrong + .72, T.wrong + 1.7);
-  wrong.position.set(lerp(-3.6, -.9, wi) - wf * 1.7, wf * 1.0 - wf * wf * 3.4, 0);
-  fade(wrong, Math.min(eo(P(t, T.wrong, T.wrong + .2)), 1 - P(t, T.wrong + 1.0, T.wrong + 1.3)));
+  port.position.set(-.55, 0, 0); port.scale.setScalar(pop(t, T.port, .5) || .001);
+  const bad = t >= T.wrong + .72 && t < T.wrong + 1.9 ? 1 - P(t, T.wrong + 1.5, T.wrong + 1.9) : 0;
+  portMat.color.set(WHITE).lerp(new THREE.Color(RED), bad).lerp(new THREE.Color(GREEN), fit).multiplyScalar(lerp(1, .5, quiet)); portMat.emissive.copy(portMat.color);
+  // the wrong one is knocked back, hangs there in red long enough to be read, and drops
+  const wi = P(t, T.wrong, T.wrong + .72) ** 1.6, wb = eo(P(t, T.wrong + .72, T.wrong + 1.1)), wf = P(t, T.wrong + 1.65, T.wrong + 2.2);
+  wrong.position.set(lerp(-3.6, -.9, wi) - wb * .75, -wf * wf * 1.6, 0);
+  fade(wrong, Math.min(eo(P(t, T.wrong, T.wrong + .2)), 1 - P(t, T.wrong + 1.75, T.wrong + 2.05)));
   colorTo(wrong.material, PIECE, RED, P(t, T.wrong + .7, T.wrong + .78));
   const ri = eio(P(t, T.right, T.right + 1.15));
   right.position.set(lerp(-3.6, -.28, ri), 0, 0); right.rotation.x = (1 - P(t, T.right, T.right + .6)) * 1.2;
@@ -404,19 +428,18 @@ R.push(t => {
   shell.u.sweep.value = lerp(-.05, 1.05, eio(P(t, T.bound + .5, T.bound + 1.7)));
   shell.u.o.value = so * (1 + .9 * beat(T.refuse, .6) + .7 * beat(T.valid, .9));
   shell.u.color.value.set(AMBER).lerp(new THREE.Color(GREEN), .9 * eo(P(t, T.valid, T.valid + .3)) * (1 - P(t, T.valid + 1.2, T.valid + 2.2)));
-  shell.u.wave.value = P(t, T.refuse, T.refuse + 1.4);
+  shell.u.wave.value = P(t, T.refuse, T.refuse + .9);
   const ho = env(t, T.reach - .3, T.fix + 1.6, .5, .6), refused = t >= T.refuse;
   host.position.copy(HOST); host.material.color.set(GREY).lerp(new THREE.Color(WHITE), refused ? 0 : P(t, T.reach, T.refuse)); fade(host, ho * (refused ? lerp(1, .45, P(t, T.refuse + .3, T.refuse + 1)) : 1));
   const back0 = 1 - eio(P(t, T.fix + .2, T.fix + .9));
-  beam.set(V(.55, 0), V(3.2, 0), P(t, T.reach + .1, T.refuse + .02) * (SHELL - .55) / 2.65 * back0, refused ? RED : WHITE, t >= T.reach && back0 > 0 ? 1 : 0, t);
+  beam.set(V(.55, 0), V(3.2, 0), P(t, T.reach + .1, T.refuse) ** 2.4 * (SHELL - .55) / 2.65 * back0, refused ? RED : WHITE, t >= T.reach && back0 > 0 ? 1 : 0, idle);
   const ck = pop(t, T.refuse + .02) * back0;
   cross.position.copy(HIT); cross.scale.setScalar(.46 * ck); fade(cross, ck > .01 ? 1 : 0);
 
   // the container, built around it, and pinned
-  box.set(P(t, T.box, T.box + 1.3) * (t < T.all + .1 ? 1 : 0), 1 - P(t, T.all - .2, T.all + .1));
-  box.g.rotation.set(0, 0, 0);
+  box.set(P(t, T.box, T.box + 1.3) , logo ? 0 : kept);
   const pk = P(t, T.box + 1.25, T.box + 1.55);
-  pin.visible = pk > 0 && t < T.all + .1; pin.scale.setScalar(1.05);
+  pin.visible = pk > 0 && t < T.all + .3; pin.children.forEach(m => { m.material.transparent = true; m.material.opacity = 1 - P(t, T.all, T.all + .3); }); pin.scale.setScalar(1.05);
   pin.position.set(CW - .12, CH + (1 - pk * pk) * 1.1, CD - .1); pin.rotation.z = -.32;
 });
 
@@ -431,18 +454,18 @@ function S(e, { o = 1, x = 0, y = 0, s = 1, b = 0 }) {
 // a gradient-filled word; the padding keeps descenders (y, g) inside the painted area
 const grad = (s, a, b) => `<span style="display:inline-block;padding:0 .04em .18em;margin:0 -.04em -.18em;background:linear-gradient(90deg,${a},${b});-webkit-background-clip:text;background-clip:text;color:transparent">${s}</span>`;
 const gB = s => grad(s, "#2997ff", "#5ac8fa"), gG = s => grad(s, "#30d158", "#a6f4c5"), gA = s => grad(s, "#ffb340", "#ffd60a"), gR = s => grad(s, "#ff453a", "#ff9f0a"), gW = s => grad(s, "#f5f5f7", "#c7c7cc");
-function words(html, a, b, y = 420, size = 54) {
+function words(html, a, b, y = 430, size = 54) {
   const e = add(html, "w", `font-size:${size}px`);
   R.push(t => { const o = env(t, a, b, .6, .4); S(e, { o, y: y + (1 - eo5(P(t, a, a + .8))) * 20, b: (1 - o) * 10 }); });
 }
-words(`Your ${gB("agents")} write tasks now.`, -1, 2.5, 574, 62);
-words(`They can touch ${gR("anything")}.`, 2.6, 5.4, 574, 62);
+words(`Your ${gB("agents")} write tasks now.`, -1, 1.95, 574, 62);
+words(`They can touch ${gR("anything")}.`, 1.95, 5.4, 574, 62);
 words(`Ask for one.`, T.ask + .1, T.fn - .1);
-words(`It writes a ${gW("function")}.`, T.fn + .7, T.type - .1);
-words(`Gives it a ${gG("type")}.`, T.type + .3, T.wrong + .5);
-words(`Wrong input never gets in.`, T.wrong + 1.35, T.bound - .1);
+words(`It writes a ${gW("function")}.`, T.fn + .2, T.type - .1);
+words(`Gives it a ${gG("type")}.`, T.type + .3, T.wrong + .2);
+words(`Wrong input never gets in.`, T.wrong + .5, T.bound - .1);
 words(`You set the ${gA("bounds")}.`, T.bound + .5, T.reach - .2);
-words(`Out of bounds? ${gR("Refused")}.`, T.refuse + .2, T.fix - .1);
+words(`${gR("Refused")}. Before it runs.`, T.refuse + .05, T.fix - .1);
 words(`So the agent fixes it.`, T.fix + .2, T.box + .7);
 words(`In a pinned ${gB("container")}.`, T.box + 1.0, T.all - .1);
 words(`Every task, inside your ${gA("bounds")}.`, T.all + .5, T.logo - .1, 574, 62);
@@ -474,14 +497,14 @@ const D0 = "deploy() = $[#local] node deploy.js", D1 = "deploy(env: Env) = $[#lo
 const TYPE = `type Env = String where it == "staging" || it == "production"`;
 const ACC = `access Sandboxed = { runs: ["container"] }`, WITHIN = "within Sandboxed";
 const EDITS = [  // [from, to, before, after, row]
-  [T.ask + .5, T.ask + 1.5, "", ASK, 2], [T.fn + .1, T.fn + 1.3, "", D0, 2],
+  [T.ask + .5, T.ask + 1.5, "", ASK, 2], [T.fn, T.fn + 1.1, "", D0, 2],
   [T.type + .3, T.type + 1.6, "", TYPE, 1], [T.type + 1.7, T.type + 2.1, D0, D1, 2], [T.type + 2.1, T.type + 2.5, D1, D2, 2],
   [T.fix + .5, T.box, D2, D3, 2],
 ];
 function row(e, n, t, text) {
   let caret = -1;
   for (const [a, b, x, y, r] of EDITS) {
-    if (r !== n || t < a - .6 || t >= b + .1) continue;
+    if (r !== n || t < a - (y === D0 ? 0 : .6) || t >= b + .1) continue;
     [text, caret] = t < a ? [x, -1] : edit(x, y, P(t, a, b));   // until the typing starts, the text before it
     break;
   }
@@ -493,7 +516,7 @@ function row(e, n, t, text) {
 R.push(t => {
   const own = t >= T.bound + .2 && t < T.reach - .2;     // the project's own lines, while the bound is set
   const two = t < T.bound + .2 ? eio(P(t, T.type - .1, T.type + .4)) : own ? 1 : 0;
-  const swap = 1 - Math.max(env(t, T.fn - .25, T.fn + .1, .2, .2), env(t, T.bound, T.bound + .4, .2, .2), env(t, T.reach - .4, T.reach, .2, .2));
+  const swap = 1 - Math.max(env(t, T.fn - .25, T.fn + .05, .2, .1), env(t, T.bound, T.bound + .4, .2, .2), env(t, T.reach - .4, T.reach, .2, .2));
   row(row1, 1, t, own ? ACC : t < T.type ? "" : TYPE);
   row(row2, 2, t, own ? WITHIN : t < T.fn ? ASK : t < T.type + 1.6 ? D0 : t < T.fix ? D2 : D3);
   row1.style.opacity = swap * two; row2.style.opacity = swap;
@@ -511,9 +534,9 @@ R.push(t => {
 });
 
 // what the two pieces are, under them
-const labels = [[wrong, `"prod"`, RED, T.wrong, T.wrong + 1.2, .7], [right, `"production"`, GREEN, T.right, T.right + 1.1, .65]].map(([m, s, c, a, b, hit]) => ({ m, c, a, b, hit, e: add(s, "label") }));
+const labels = [[wrong, `"prod"`, RED, T.wrong, T.wrong + 1.95, .7], [right, `"production"`, GREEN, T.right, T.right + 1.1, .65]].map(([m, s, c, a, b, hit]) => ({ m, c, a, b, hit, e: add(s, "label") }));
 R.push(t => labels.forEach(l => {
-  const p = l.m.position.clone(); p.y -= .48; p.project(camera);
+  const p = l.m.position.clone(); p.y -= .46; p.project(camera);
   S(l.e, { o: env(t, l.a, l.b, .25, .25), x: (p.x + 1) * 640 - l.e.offsetWidth / 2, y: (1 - p.y) * 360 });
   l.e.style.color = t >= l.a + l.hit ? l.c : WHITE;
 }));
