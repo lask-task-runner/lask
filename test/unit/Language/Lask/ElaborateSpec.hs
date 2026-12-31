@@ -164,6 +164,12 @@ spec = do
       accepts "f(n: Number, --acc: Number): Number = if (n == 0) { acc } else { f(n - 1, acc = acc + n) }"
     it "rejects a recursive call that leaves out a required keyword parameter" $
       rejects "f(n: Number, --acc: Number): Number = if (n == 0) { acc } else { f(n - 1) }" ETypeKeyword
+    it "accepts a recursive call that gives a keyword parameter with a default" $
+      accepts "f(n: Number, --k: Number = 1): Number = n == 0 ? k : f(n - 1, k = k + 1)"
+    it "accepts one through another declaration of the cycle" $
+      accepts "a(n: Number, --k: Number = 1): Number = n == 0 ? k : b(n - 1, k = k)\nb(n: Number, --k: Number = 1): Number = a(n, k = k + 1)"
+    it "accepts one in a binding of a lambda" $
+      accepts "f = \\(n: Number, --k: Number = 1): Number -> n == 0 ? k : f(n - 1, k = k + 1)"
     it "rejects missing positional arguments" $
       rejects "f(a: Number, b: Number) = a\nx = f(1)" ETypeArity
     it "rejects excess arguments without variadic" $
@@ -981,6 +987,17 @@ spec = do
     it "rejects build arguments that are not literals, since they decide the image" $ do
       rejects "v = \"1.2.3\"\ne = #./D(build_args = {\"VERSION\": v})" ETypeEnvConstruct
       rejects "v = \"1.2.3\"\ne = #./D(build_args = {\"VERSION\": \"#{v}\"})" ETypeEnvConstruct
+    it "accepts the inputs of a recipe" $ do
+      accepts "e = #./D(inputs = [\"package.json\", \"src\"])"
+      accepts "e = #./D(inputs = [])"
+    it "rejects inputs that are not literals, or that lead out of the context" $ do
+      rejects "v = \"a\"\ne = #./D(inputs = [v])" ETypeEnvConstruct
+      rejects "v = [\"a\"]\ne = #./D(inputs = v)" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"\"])" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"../a\"])" ETypeEnvConstruct
+      rejects "e = #./D(inputs = [\"/a\"])" ETypeEnvConstruct
+    it "rejects inputs on a registry reference" $
+      rejects "e = #alpine:3.20(inputs = [\"a\"])" ETypeEnvConstruct
     it "rejects build arguments on a registry reference" $
       rejects "e = #alpine:3.20(build_args = {\"V\": \"1\"})" ETypeEnvConstruct
     it "rejects a container option of the wrong type" $

@@ -146,6 +146,15 @@ jobs:
           # leaves it to the current context in ~/.docker/config.json.
           set-host: true
 
+      # The example's image, rancher/cowsay, is published for amd64 only,
+      # and Docker Engine on ARM Linux has no emulation of its own, as
+      # Docker Desktop has.
+      - name: Set up QEMU
+        if: matrix.target == 'linux-arm64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: amd64
+
       # cowsay_hello runs in a Linux container, so this step covers every
       # platform whose runner can start one — see the matrix for the one
       # that cannot.

@@ -17,7 +17,7 @@ The bounds are the project owner's decision, not yours. Your job is to make task
    - Read `main.lask`: the `command { ... } on ...` declarations say which image provides each program, and `access` / `within` say what tasks may reach.
 2. Edit `main.lask`.
 3. Run `lask check`. It needs no network and runs nothing. Fix every error before going on. A Claude Code hook in this plugin runs it after each edit to a `.lask` file and shows you what it reports.
-4. If you added or changed an image, or `lask.json` dependencies, run `lask sync`: it pulls images and writes `lask.lock.json`. `run` never pulls; a missing image is `E-IO-IMAGE-MISSING`.
+4. If you added or changed an image, or `lask.json` dependencies, run `lask sync`: it pulls images and writes `lask.lock.json`. `lask sync <function>` limits the images to those one function uses. `run` never pulls; a missing image is `E-IO-IMAGE-MISSING`.
 5. Run with `lask run <task> [args]`. `lask run` prints nothing on stdout; use `lask eval <task>` to see a task's value.
 
 Prefer the project's tasks, or `lask cmd <program> ...` for one declared program, to running `npm`, `pip`, `go`, `terraform` and the like directly on this machine. Run through Lask, they get the pinned image and the project's bounds; run directly, they get neither.

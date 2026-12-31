@@ -1,4 +1,4 @@
-# The image the docker environment of main.lask builds and tests lask in
+# The image the docker environment of tasks/shared.lask builds and tests lask in
 # (doc/development.md): Debian 13, whose GCC 14 and CMake build the Z3
 # lask links (tools/z3/build.sh), with Stack and the GHC that stack.yaml's
 # snapshot names. No official haskell image is on a Debian this new.
@@ -30,4 +30,4 @@ ENV LANG=C.UTF-8
 # The GHC of stack.yaml's snapshot, installed into the image rather than
 # downloaded by every run.
 ENV STACK_ROOT=/opt/stack
-RUN stack --resolver ghc-9.10.3 setup && chmod -R a+rwX /opt/stack
+RUN stack --resolver ghc-9.14.2 setup && chmod -R a+rwX /opt/stack

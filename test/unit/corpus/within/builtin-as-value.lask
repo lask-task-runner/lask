@@ -1,0 +1,29 @@
+// A built-in function that uses an environment, named other than by a
+// call, is not followed to what it is called with (10.11).
+access Contained = { runs: ["container"] }
+type Runner = Function<Runnable, String, CommandResult>
+
+bound(): String within Contained = do {
+  go = run  // expect: E-TYPE-WITHIN-UNPROVEN
+  go(#local, "uname").stdout
+}
+
+stored(): String within Contained = do {
+  r = { go: run }  // expect: E-TYPE-WITHIN-UNPROVEN
+  r.go(#local, "uname").stdout
+}
+
+call(go: Runner): String = go(#local, "uname").stdout
+given(): String within Contained = call(run)  // expect: E-TYPE-WITHIN-UNPROVEN
+
+read(): String within Contained = do {
+  get = read_file  // expect: E-TYPE-WITHIN-UNPROVEN
+  get("/etc/hosts", #local)
+}
+
+none(): Any within { runs: false } = run  // expect: E-TYPE-WITHIN-EXCEEDED
+
+free(): String = do {
+  go = run
+  go(#local, "uname").stdout
+}

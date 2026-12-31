@@ -8,6 +8,7 @@ module Language.Lask.Runtime.Eval
     StepLimitExceeded (..),
     evalCore,
     applyValue,
+    applyDeclared,
     topValue,
     castValue,
     castValueEither,
@@ -205,7 +206,7 @@ evalNode ctx scope (Core sp f) = case f of
     fv <- evalCore ctx scope fn
     posVs <- mapM (evalCore ctx scope) pos
     kwVs <- mapM (\(n, c) -> (,) n <$> evalCore ctx scope c) kw
-    applyValue ctx fv posVs kwVs
+    (if calledByName fn then applyDeclared else applyValue) ctx fv posVs kwVs
   CDot c fld -> do
     v <- evalCore ctx scope c
     case v of
@@ -309,16 +310,37 @@ evalNode ctx scope (Core sp f) = case f of
     VBool . isNothing <$> violation ctx scope k v
   where
     evalKv (n, c) = (,) n <$> evalCore ctx scope c
+    -- Whether the parameter information of the function is known where
+    -- it is called (spec 7.5): that of a declaration or of a lambda
+    -- called where it is written. A declaration that holds a function
+    -- made elsewhere has none.
+    calledByName fn = case coreF fn of
+      CLam _ -> True
+      CVar (TopRef p n) -> isJust (cdParams =<< Map.lookup (p, n) (cpDecls (rtProgram ctx)))
+      _ -> False
     -- A failure out of this expression is at it, unless it is at an
     -- expression inside (spec 12.4).
     at act = act `catch` (throwIO . failedAt sp)
 
--- | Function application (spec 8.3): bind positionals, collect the
--- variadic tail, then bind keyword parameters in declaration order —
--- unbound ones evaluate their defaults in an environment containing
--- the parameters bound so far.
+-- | A call through a function value: a variadic parameter is one
+-- parameter of the function's type, an array, and is given as one
+-- positional argument (spec 6.1, 7.5).
 applyValue :: RtCtx -> Value -> [Value] -> [(Text, Value)] -> IO Value
-applyValue ctx fv pos kw = case fv of
+applyValue = applyWith False
+
+-- | A call of a declaration by its name, whose positional arguments
+-- past the positional parameters are collected into the variadic one
+-- (spec 7.5).
+applyDeclared :: RtCtx -> Value -> [Value] -> [(Text, Value)] -> IO Value
+applyDeclared = applyWith True
+
+-- | Function application (spec 8.3): bind positionals and the
+-- variadic parameter, collecting the tail or given as an array, then
+-- bind keyword parameters in declaration order — unbound ones evaluate
+-- their defaults in an environment containing the parameters bound so
+-- far.
+applyWith :: Bool -> RtCtx -> Value -> [Value] -> [(Text, Value)] -> IO Value
+applyWith collects ctx fv pos kw = case fv of
   VClosure (Closure lam captured owner) -> instrument (maybe ctx (\k -> enterDecl ctx k (named lam)) owner) lam pos $ \inner -> do
     let nPos = length (lamPositional lam)
     when (length pos < nPos) $
@@ -327,7 +349,12 @@ applyValue ctx fv pos kw = case fv of
     let (bound, extra) = splitAt nPos pos
         scope1 = foldr (uncurry Map.insert) captured (zip (lamPositional lam) bound)
     scope2 <- case lamVariadic lam of
-      Just v -> pure (Map.insert v (VArray (V.fromList extra)) scope1)
+      Just v
+        | collects -> pure (Map.insert v (VArray (V.fromList extra)) scope1)
+        | [xs] <- extra -> pure (Map.insert v xs scope1)
+        | otherwise ->
+            throwIO . runtimeFailure ERuntimeAccess $
+              "expected one array for '" <> v <> "' of " <> lamName lam
       Nothing -> do
         when (not (null extra)) $
           throwIO . runtimeFailure ERuntimeAccess $

@@ -3,6 +3,7 @@
 -- | Calling functions from the command line: arguments, their types and names, standard input, and suggestions (spec 11.2).
 module Cli.ArgumentsSpec (spec) where
 
+import Data.List (isInfixOf)
 import Support.Harness
 import System.Exit (ExitCode (..))
 import System.IO (hClose, hGetContents)
@@ -12,6 +13,43 @@ import Test.Hspec
 
 spec :: Spec
 spec = beforeAll findLask $ do
+  describe "hostile arguments (spec 11.2, 14.3)" $ do
+    let proj =
+          [ ( "main.lask",
+              "a(r: Record<a: Number>): Number = r.a\nboom(x: String): Void = fail(error(3, x))\n"
+            )
+          ]
+
+    it "refuses JSON that has a key twice, decoded as json or auto" $ \lask ->
+      withProject proj $ \dir ->
+        mapM_
+          ( \mode -> do
+              r <- runLask lask dir ["eval", "--arg-decode", mode, "a", "{\"a\":1,\"a\":99}"] ""
+              (resExit r, resOut r) `shouldBe` (4, "")
+              resErr r `shouldContain` "has an object with the key 'a' more than once"
+          )
+          ["json", "auto"]
+
+    it "writes no control character of an argument to the terminal" $ \lask ->
+      withProject proj $ \dir -> do
+        r <- runLask lask dir ["run", "boom", "real\rfake\ESC]0;title\a\ESC[31m!"] ""
+        resExit r `shouldBe` 3
+        take 1 (lines (resErr r)) `shouldBe` ["E-RUNTIME: real\\rfake\\x1b]0;title\\x07!"]
+        u <- runLask lask dir ["run", "no\ESC[2Jsuch"] ""
+        resExit u `shouldBe` 4
+        resErr u `shouldContain` "no such function: 'no\\x1b[2Jsuch'"
+        j <- runLask lask dir ["run", "--log-format", "json", "boom", "a\rb"] ""
+        resErr j `shouldContain` "\"message\":\"a\\rb\""
+
+    it "ends on a module without an end" $ \lask ->
+      withProject proj $ \dir ->
+        mapM_
+          ( \args -> do
+              r <- timeout 60000000 (runLask lask dir args "")
+              fmap (\x -> resOut x <> resErr x) r `shouldSatisfy` maybe False (isInfixOf "longer than the 16 Mi characters")
+          )
+          [["check", "--module", "/dev/zero"], ["run", "--module", "/dev/zero", "--help"]]
+
   describe "generic functions from the CLI (spec 11.2)" $ do
     let proj =
           [ ( "main.lask",

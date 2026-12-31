@@ -29,7 +29,7 @@ import qualified Data.Aeson.Key as AK
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (nub, sortOn)
-import Data.Maybe (catMaybes, isNothing, listToMaybe)
+import Data.Maybe (catMaybes, isJust, isNothing, listToMaybe)
 import qualified Data.Set as Set
 import qualified Data.Map.Strict as Map
 import Data.Scientific (FPFormat (Generic), formatScientific, toBoundedInteger)
@@ -67,7 +67,7 @@ import Language.Lask.SecretStore.Resolve (newSecretResolver, readEnvVar, readEnv
 import Language.Lask.Obs.ExecLog (jsonLogSink, textLogSink)
 import Language.Lask.Runtime.AsyncTrack (AsyncSite (..), AsyncTracker (..), newAsyncTracker, renderSite)
 import Language.Lask.Runtime.CancelScope (cancelScope, withScope)
-import Language.Lask.Runtime.Eval (RtCtx (..), applyValue, mkRtCtx, topValue)
+import Language.Lask.Runtime.Eval (RtCtx (..), applyDeclared, applyValue, mkRtCtx, topValue)
 import Language.Lask.Runtime.Context (Runtime (..), endRuntime, newRuntime)
 import Language.Lask.Runtime.Secrets (maskFailure)
 import Language.Lask.Runtime.Shutdown (Interrupted (..), signalName, withGracefulShutdown)
@@ -77,7 +77,7 @@ import Language.Lask.Span (Position (..), Span (..))
 import qualified Language.Lask.Syntax.AST as AST
 import Language.Lask.Types (Type (..), renderType)
 import Language.Lask.Suggest (suggest)
-import Language.Lask.Utils (Pretty (pretty), cliPath, namespacesOf)
+import Language.Lask.Utils (Pretty (pretty), cliPath, namespacesOf, readSourceFile, terminalText)
 import Paths_lask (version)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitSuccess, exitWith)
@@ -136,7 +136,7 @@ runResolved cmd = case cmd of
   CmdEnvsNetwork envsOpts -> cmdEnvsNetwork (envsCommon envsOpts) (envsFunction envsOpts)
   CmdEnvsAccess envsOpts -> cmdEnvsAccess (envsCommon envsOpts) (envsFunction envsOpts)
   CmdEnvsSecrets envsOpts -> cmdEnvsSecrets (envsCommon envsOpts) (envsFunction envsOpts)
-  CmdSync opts frozen prune -> cmdSync opts frozen prune
+  CmdSync opts frozen prune fn -> cmdSync opts frozen prune fn
   CmdDepsList opts -> cmdDepsList opts
   CmdDepsGraph opts name depth -> cmdDepsGraph opts name depth
   CmdDepsAdd opts name source -> cmdDepsAdd opts name source
@@ -321,7 +321,9 @@ cmdRunEval printResult runOpts = do
         result <- (`catch` \(WithinMissed lf) -> pure (Left lf)) . try $ do
           fv <- topValue ctx key
           case fv of
-            VClosure _ -> applyValue ctx fv posVals kwVals
+            -- A declaration that holds a function made elsewhere is
+            -- called through its type alone (spec 11.2).
+            VClosure _ -> (if isJust (cdParams cd) then applyDeclared else applyValue) ctx fv posVals kwVals
             VBuiltin _ -> applyValue ctx fv posVals kwVals
             v
               | null posVals && null kwVals -> pure v
@@ -476,7 +478,7 @@ cmdHelp subcommand runOpts = do
   -- compile is exactly when its usage is wanted (spec 11.6).
   unless (null diags) $
     TIO.hPutStrLn stderr (renderDiagsLines (optLogJson opts) diags)
-  src <- either (const "") id <$> try' (TIO.readFile (optModule opts))
+  src <- either (const "") id <$> try' (readSourceFile (optModule opts))
   let core = partialCore partial
       path = optModule opts
       entry = maybe path cpEntry core
@@ -499,7 +501,7 @@ cmdHelp subcommand runOpts = do
         if defPath == progEntry prog
           then pure ((\d -> (n, HelpSource path src comments d key)) <$> lookup defName ownDecls)
           else do
-            defSrc <- either (const "") id <$> try' (TIO.readFile defPath)
+            defSrc <- either (const "") id <$> try' (readSourceFile defPath)
             let defComments = either (const []) snd (lexTokensWithComments defPath defSrc)
                 defDecl = do
                   lm <- Map.lookup defPath (progModules prog)
@@ -644,10 +646,10 @@ failureExitReporting report rt opts traceId uncaught = do
             ("frames", A.toJSON (lfFrames lf))
           ]
     else do
-      hPutStrLn stderr (T.unpack (codeLabel <> ": " <> msg))
+      TIO.hPutStrLn stderr (terminalText (codeLabel <> ": " <> msg))
       unless (null (lfFrames lf)) $ do
         hPutStrLn stderr "stack trace (innermost first):"
-        mapM_ (hPutStrLn stderr . T.unpack . ("  at " <>)) (lfFrames lf)
+        mapM_ (TIO.hPutStrLn stderr . terminalText . ("  at " <>)) (lfFrames lf)
   exitWith (ExitFailure (exitCodeOf (lfError lf)))
 
 exitCodeOf :: Value -> Int
@@ -714,7 +716,7 @@ confirmOrExit opts approved compiled fnName key cd posVals kwVals = do
       unless terminal . notConfirmed p $
         "there is no terminal to confirm at; pass --confirm to approve"
           <> (if ttyOnly then " (not accepted while LASK_CONFIRM=tty)" else "")
-      TIO.hPutStr stderr $
+      TIO.hPutStr stderr . terminalText $
         promptFunction p
           <> " will run"
           <> (if null (promptMatched p) then "" else " with " <> T.intercalate ", " (promptMatched p))
@@ -758,7 +760,7 @@ readStdinOrExit opts = do
         then
           TIO.hPutStrLn stderr . TE.decodeUtf8 . BL.toStrict . A.encode $
             A.object [("code", A.String (codeText code)), ("message", A.String msg)]
-        else TIO.hPutStrLn stderr (codeText code <> ": " <> msg)
+        else TIO.hPutStrLn stderr (terminalText (codeText code <> ": " <> msg))
       exitWith (ExitFailure 3)
 
 -- | An advisory in the JSON form of 14.3, marked by @severity@ (14.2).

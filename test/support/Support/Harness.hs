@@ -182,7 +182,9 @@ fakeDocker =
       "    f=\"$S/present/$(key \"$ref\")\"",
       "    [ -f \"$f\" ] || { echo \"Error: No such image: $ref\" >&2; exit 1; }",
       "    [ \"$3\" = \"--format\" ] && cat \"$f\"; exit 0 ;;",
-      "  build) tag=''; while [ $# -gt 0 ]; do [ \"$1\" = -t ] && tag=\"$2\"; shift; done",
+      -- @context@ records the files the build was given.
+      "  build) for a in \"$@\"; do ctx=\"$a\"; done; (cd \"$ctx\" && find . -type f | sort) > \"$S/context\"",
+      "    tag=''; while [ $# -gt 0 ]; do [ \"$1\" = -t ] && tag=\"$2\"; shift; done",
       "    printf '[]' > \"$S/present/$(key \"$tag\")\" ;;",
       -- A variable named by `--env NAME` is taken from the client's
       -- environment, as docker takes it; @env@ records what it found.

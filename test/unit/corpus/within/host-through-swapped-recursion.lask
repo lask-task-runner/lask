@@ -1,0 +1,16 @@
+// A call that comes back to a function may give its parameters something
+// else, and what it then reaches is reached.
+box = #alpine:3.22.2
+
+swap(a: Runnable, b: Runnable, n: Number): String =
+  n > 0 ? swap(b, a, n - 1) : $[a]{ uname }
+t(): String within { runs: ["container"] } = swap(box, #local, 1)  // expect: E-TYPE-WITHIN-EXCEEDED
+ok(): String within { runs: ["container"] } = swap(box, box, 1)
+
+rotate(a: Runnable, b: Runnable, c: Runnable, n: Number): String =
+  n > 0 ? rotate(b, c, a, n - 1) : $[a]{ uname }
+u(): String within { runs: ["container"] } = rotate(box, box, #local, 2)  // expect: E-TYPE-WITHIN-EXCEEDED
+
+even(a: Runnable, b: Runnable, n: Number): String = n > 0 ? odd(b, a, n - 1) : $[a]{ uname }
+odd(a: Runnable, b: Runnable, n: Number): String = n > 0 ? even(a, b, n - 1) : "odd"
+v(): String within { runs: ["container"] } = even(box, #local, 2)  // expect: E-TYPE-WITHIN-EXCEEDED

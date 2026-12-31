@@ -1,0 +1,18 @@
+// A function with a class bound that calls itself, or another that calls it
+// back, is walked once at each type (4.6, 10.11).
+type A = Record<a: Number>
+
+class step<T> { act(x: T): String }
+instance step<A> { act(x) = ${ echo host } }
+
+command { "echo" } on #local
+
+access Contained = { runs: ["container"] }
+
+again<T: step>(x: T, n: Number): String = n == 0 ? act(x) : again(x, n - 1)
+ping<T: step>(x: T, n: Number): String = n == 0 ? act(x) : pong(x, n - 1)
+pong<U: step>(y: U, n: Number): String = ping(y, n)
+
+free(a: A): String = again(a, 1)
+self(a: A): String within Contained = again(a, 1) // expect: E-TYPE-WITHIN-EXCEEDED
+mutual(a: A): String within Contained = ping(a, 1) // expect: E-TYPE-WITHIN-EXCEEDED

@@ -1,0 +1,7 @@
+// What a function is found to reach while another is being walked holds
+// when it is called on its own.
+first(n: Number): String = n > 0 ? second(n - 1) : $[#local]{ uname }
+second(n: Number): String = n > 0 ? first(n - 1) : "second"
+
+a(k: Number): String = first(k)
+b(k: Number): String within { runs: ["container"] } = second(k)  // expect: E-TYPE-WITHIN-EXCEEDED

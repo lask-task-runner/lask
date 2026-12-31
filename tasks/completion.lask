@@ -1,0 +1,65 @@
+// The shell completion scripts: `lask run completion <task>`.
+
+import { install_path } from "./shared.lask"
+
+internal home = get_env("HOME")
+
+// Where each shell looks for completion scripts, and what the file has
+// to be called there.
+dirs: Map<String, String> = {
+  "bash": path_join([home, ".bash_completion.d"]),
+  "zsh": path_join([home, ".zsh", "completions"]),
+  "fish": path_join([home, ".config", "fish", "completions"])
+}
+
+files: Map<String, String> = {
+  "bash": "lask",
+  "zsh": "_lask",
+  "fish": "lask.fish"
+}
+
+// The one line each shell still needs in its startup file. Only fish
+// loads a completion script from its directory unprompted.
+hints: Map<String, String> = {
+  "bash": "add to ~/.bash_profile (macOS) or ~/.bashrc: source $HOME/.bash_completion.d/lask",
+  "zsh": "add to ~/.zshrc, above compinit: fpath=($HOME/.zsh/completions $fpath)",
+  "fish": "nothing else to do"
+}
+
+// Install the shell completion script for one shell.
+//
+// Writes the script the installed binary generates into the directory
+// that shell reads. bash and zsh load nothing from that directory on
+// their own, so the line they still need is printed at the end rather
+// than written into your startup file.
+//
+// @param shell   Shell to install the completion script for.
+// @param output  Directory the binary was installed into.
+// @complete shell @keys dirs
+// @complete output @dir
+// @example lask run completion install --shell fish
+install(--shell: String = "zsh", --output = install_path): String = do {
+  if (!has_key(dirs, shell)) {
+    fail({ code: 4, message: "unknown shell: #{shell}" })
+  } else {
+    dir = dirs[shell]
+    $[#local] mkdir -p #{dir}
+    // Written aside and moved into place, so a failure leaves a
+    // hidden file no shell reads rather than a truncated script.
+    $[#local] #{output}/lask completion #{shell} > #{dir}/.lask-completion.tmp && \
+      mv #{dir}/.lask-completion.tmp #{dir}/#{files[shell]}
+    $[#local] echo '#{hints[shell]}'
+  }
+}
+
+// Remove the shell completion script for one shell.
+//
+// @param shell  Shell to remove the completion script for.
+// @complete shell @keys dirs
+uninstall(--shell: String = "zsh"): String = do {
+  if (!has_key(dirs, shell)) {
+    fail({ code: 4, message: "unknown shell: #{shell}" })
+  } else {
+    $[#local] rm -f #{dirs[shell]}/#{files[shell]}
+  }
+}

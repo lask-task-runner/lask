@@ -543,8 +543,13 @@ run c args = E (TLet sp (unE (rawRun sp c args)) check)
 rawRun :: Span -> Command -> E v 'TString -> E v CommandResult
 rawRun sp c (E args) =
   E . TNote (NoteCommand c) . unE $
-    node1 sp (\s -> CApp (Core sp (CVar (BuiltinRef "run"))) [cmdEnv c, escapeCommand (Core sp (commandString s))] []) args
+    node1 sp (\s -> CApp (Core sp (CVar (BuiltinRef "run"))) [cmdEnv c, escaped (Core sp (commandString s))] []) args
   where
+    -- A command that would run with a value it cannot escape is not
+    -- built: @lask check@ refuses the same command (spec 6.6).
+    escaped s = case escapeCommand s of
+      (e, []) -> e
+      (_, (_, why) : _) -> error ("Language.Lask.Embed: E-TYPE-COMMAND-SYNTAX: in a command of '" <> T.unpack (cmdWord c) <> "', a value cannot be written " <> T.unpack why)
     -- The word, then the arguments after a space; @run go ""@ is the
     -- command @go@, as @$ go@ is. What is not literal text is escaped
     -- as a hole of @$ go ...@ is (spec 6.6).

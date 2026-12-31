@@ -1,0 +1,117 @@
+// The tests: `lask run test <task>`. doc/development.md says what each
+// suite is for.
+
+import { envs } from "./shared.lask"
+
+// Run the unit test suite (test/unit): the library in process, with no
+// binary and no container engine. Seconds, not minutes.
+//
+// @param env    Environment to build and test in ("local" or "docker").
+// @param match  Run only the specs whose description holds this. Empty runs
+//               every spec (hspec reads it from HSPEC_MATCH).
+// @complete env @keys envs
+// @example lask run test unit --match Parser
+unit(--env: String = "docker", --match: String = "") =
+  $[envs[env]] tools/z3/build.sh && HSPEC_MATCH=#{match} stack test lask:lask-unit
+
+// Run the end-to-end suite (test/e2e): the built lask binary, as a
+// person or CI runs it. Some of it starts containers.
+//
+// @param env    Environment to build and test in ("local" or "docker").
+// @param match  Run only the specs whose description holds this. Empty runs
+//               every spec (hspec reads it from HSPEC_MATCH).
+// @complete env @keys envs
+// @example lask run test e2e --match Cli.Help
+e2e(--env: String = "docker", --match: String = "") =
+  $[envs[env]] tools/z3/build.sh && stack build && HSPEC_MATCH=#{match} stack test lask:lask-e2e
+
+// Measure how often the language server's completion offers the name
+// being written, over the examples: each name a file has written before
+// is cut back to one and two characters, and completion is asked for
+// there (bench/CompletionAccuracy.hs).
+//
+// @param env  Environment to build and measure in ("local" or "docker").
+// @complete env @keys envs
+completion_accuracy(--env: String = "docker") =
+  $[envs[env]] tools/z3/build.sh && stack bench lask:completion-accuracy
+
+// Run the diagnostics corpus (test/unit/corpus): programs whose expected
+// diagnostics are written on the lines that raise them.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @complete env @keys envs
+corpus(--env: String = "docker") = unit(env = env, match = "test/unit/corpus")
+
+// Run the property tests (QuickCheck) of the lexer, parser and formatter.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @complete env @keys envs
+properties(--env: String = "docker") = unit(env = env, match = "Syntax.Properties")
+
+// Compare the binary's output with test/e2e/golden, or with --accept,
+// write what it gives into the expected files: read the diff before
+// committing them.
+//
+// @param env     Environment to build and test in ("local" or "docker").
+// @param accept  Rewrite the expected files instead of comparing.
+// @complete env @keys envs
+// @example lask run test golden --accept
+golden(--env: String = "docker", --accept: Bool = false) =
+  $[envs[env]] tools/z3/build.sh && stack build && LASK_ACCEPT=#{accept ? "1" : "0"} HSPEC_MATCH=test/e2e/golden stack test lask:lask-e2e
+
+// Check the lask code blocks of doc/spec.md: the examples check
+// cleanly, and the fragments that name their errors report exactly
+// those.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @complete env @keys envs
+spec(--env: String = "docker") = e2e(env = env, match = "doc/spec.md examples")
+
+// Check every project under example/, synced the way a fresh clone is,
+// and run the commands the language examples tell a reader to run.
+// With --offline, the ones that declare dependencies are left pending
+// instead of reaching the network.
+//
+// @param env      Environment to build and test in ("local" or "docker").
+// @param offline  Leave the projects with dependencies pending.
+// @complete env @keys envs
+examples(--env: String = "docker", --offline: Bool = false) =
+  $[envs[env]] tools/z3/build.sh && stack build && LASK_TEST_OFFLINE=#{offline ? "1" : "0"} HSPEC_MATCH="example projects" stack test lask:lask-e2e
+
+// Raise every error and advisory code of spec chapter 14 through the
+// binary.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @complete env @keys envs
+error_codes(--env: String = "docker") = e2e(env = env, match = "ErrorCode")
+
+// Run the doctests of app/ and src/.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @complete env @keys envs
+doctest(--env: String = "docker") = $[envs[env]] tools/z3/build.sh && stack build --test --no-run-tests && stack exec doctest app/** src/**
+
+// Run every suite: the unit tests and the doctests in parallel, then
+// the end-to-end tests.
+//
+// @param env  Environment to build and test in ("local" or "docker").
+// @return The output of each suite, keyed by its name.
+// @complete env @keys envs
+// @example lask run test all --env local
+all(--env: String = "docker") = do {
+  t1 = async unit(env = env)
+  t2 = async doctest(env = env)
+  unit_output = await t1
+  doctest_output = await t2
+  {
+    unit: unit_output,
+    doctest: doctest_output,
+    e2e: e2e(env = env)
+  }
+}
+
+// Test the egress proxy (spec 10.12), which is Go and has no
+// dependency to fetch: so it builds with no network, and writes nothing
+// to the project.
+egress_proxy(): String within { outbound: false, files: { ".": "ro" } } =
+  $[#golang:1.26.2-alpine3.23{ network: "none", base_access: { ".": "ro" } }] cd egress-proxy && go vet ./... && go test ./...

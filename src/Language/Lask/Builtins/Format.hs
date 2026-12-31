@@ -12,8 +12,6 @@ module Language.Lask.Builtins.Format
   )
 where
 
-import qualified Data.Aeson as A
-import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as Map
 import Data.Int (Int64)
 import Data.Scientific (Scientific, fromFloatDigits, toBoundedInteger, toRealFloat)
@@ -25,7 +23,7 @@ import qualified Data.Yaml as Y
 import Language.Lask.ErrorCode
 import Language.Lask.Number (fitNumber, numberText)
 import Language.Lask.Runtime.Value
-import Language.Lask.Serialize (encodeValue, encodeValuePretty, valueFromJson, valueToJson)
+import Language.Lask.Serialize (JsonProblem (..), decodeJsonText, encodeValue, encodeValuePretty, valueFromJson, valueToJson)
 import qualified Toml
 import qualified Toml.Pretty as TomlP
 import qualified Toml.Semantics.Types as TomlV
@@ -60,9 +58,11 @@ decodeFormat fmt s = case fmt of
   _ -> Left (unsupported fmt)
 
 decodeJson :: Text -> Either LaskFailure Value
-decodeJson s = case A.eitherDecode (BL.fromStrict (TE.encodeUtf8 s)) of
-  Right j -> fitted "JSON" (valueFromJson j)
-  Left e -> Left (dataError ("invalid JSON: " <> T.pack e))
+decodeJson s = case decodeJsonText s of
+  Right v -> Right v
+  Left (NotJson e) -> Left (dataError ("invalid JSON: " <> e))
+  Left (DuplicateKey k) -> Left (dataError ("invalid JSON: an object has the key '" <> k <> "' more than once"))
+  Left (BeyondNumber n) -> Left (outOfRange "JSON" n)
 
 -- | A decoded value, or the failure for a number in it beyond the
 -- range of Number (spec 4.1).

@@ -19,21 +19,18 @@ module Command.Lask.ArgCodec
   )
 where
 
-import qualified Data.Aeson as A
 import Data.Bifunctor (first)
 import Data.Char (isDigit)
-import qualified Data.ByteString.Lazy as BL
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Encoding as TE
 import Language.Lask.Elaborate (StaticParams (..))
 import Language.Lask.Runtime.Eval (castValueEither, renderCastMismatch)
 import Language.Lask.Runtime.Value (MapKey (..), Value (..), keyValue)
 import Language.Lask.Number (numberText)
-import Language.Lask.Serialize (valueFromJson)
+import Language.Lask.Serialize (JsonProblem (..), decodeJsonText)
 import Language.Lask.Types
   ( Bound (..),
     NamedBound (..),
@@ -133,15 +130,17 @@ parseCliArgs flags = go
 decodeArgValue :: ArgDecodeMode -> Text -> Either Text Value
 decodeArgValue mode raw = case mode of
   DecodeText -> Right (VString raw)
-  DecodeJson -> case decodeJson raw of
-    Just v -> fitted v
-    Nothing -> Left ("argument is not valid JSON: '" <> raw <> "'")
-  DecodeAuto -> maybe (Right (VString raw)) fitted (decodeJson raw)
+  DecodeJson -> decoded (Left ("argument is not valid JSON: '" <> raw <> "'"))
+  DecodeAuto -> decoded (Right (VString raw))
   where
-    decodeJson t = valueFromJson <$> A.decode (BL.fromStrict (TE.encodeUtf8 t))
-    -- JSON with a number beyond the range of Number (spec 4.1) is
-    -- refused, not read as the String it is spelled as.
-    fitted = either (\n -> Left ("argument '" <> raw <> "' has the number " <> numberText n <> ", outside the range of Number (about 1.8e308)")) Right
+    -- JSON that no value has, for a number beyond the range of Number
+    -- (spec 4.1) or a key given twice (13.1), is refused, not read as
+    -- the String it is spelled as.
+    decoded notJson = case decodeJsonText raw of
+      Right v -> Right v
+      Left (NotJson _) -> notJson
+      Left (DuplicateKey k) -> Left ("argument '" <> raw <> "' has an object with the key '" <> k <> "' more than once")
+      Left (BeyondNumber n) -> Left ("argument '" <> raw <> "' has the number " <> numberText n <> ", outside the range of Number (about 1.8e308)")
 
 -- | Bind decoded CLI arguments against the declaration parameter info
 -- (spec 11.2): positionals in order (excess collected by a variadic

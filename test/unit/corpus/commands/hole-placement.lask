@@ -1,0 +1,25 @@
+// A value is written where it can be escaped to reach the command as
+// text (6.6); anywhere else it is an error, not a guess.
+nested(x: String): String = $[#local] echo "$(echo "#{x}" '#{x}' #{x})" `echo #{x}`
+after_dollar(x: String): String = $[#local] echo "cost: $#{x}"
+after_comment(x: String): String = $[#local]{
+  true && # it's fine
+    echo #{x}
+}
+after_document(x: String): String = $[#local]{ cat <<EOF && echo #{x}
+it's
+EOF
+}
+variable(x: String): String = $[#local]{ v=#{x}; cat <<EOF
+$v
+EOF
+}
+in_comment(x: String): String = $[#local]{ true # #{x} // expect: E-TYPE-COMMAND-SYNTAX
+}
+in_document(x: String): String = $[#local]{ cat <<EOF
+#{x} // expect: E-TYPE-COMMAND-SYNTAX
+EOF
+}
+in_arithmetic(x: Number): String = $[#local] echo $((1 + #{x})) // expect: E-TYPE-COMMAND-SYNTAX
+in_parameter(x: String): String = $[#local] echo "${NAME:-#{x}}" // expect: E-TYPE-COMMAND-SYNTAX
+raw_is_the_authors(x: String): String = $[#local] echo $((1 + #!{x}))

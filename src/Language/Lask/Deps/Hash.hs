@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 
 -- | Content hashes for external dependencies (spec chapter 5).
 --
@@ -19,7 +20,7 @@ where
 
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Base16 as B16
+import qualified "base16-bytestring" Data.ByteString.Base16 as B16
 import Data.List (sort)
 import Data.Text (Text)
 import qualified Data.Text as T

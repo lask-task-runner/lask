@@ -1,0 +1,182 @@
+// The smoke tests, which need a real container engine or real shells:
+// `lask run smoke <task>`.
+
+import { absolute, built_lask } from "./shared.lask"
+
+// Run a containerized task from a directory whose path holds a colon.
+//
+// The base directory reaches `docker run` as the mount source, and it
+// used to be pasted into `-v <source>:/work`, where every colon in it
+// became a field separator, so a directory whose name holds a colon
+// was split there.
+//
+// EnvironmentSpec already asserts the argument vector. Only the daemon
+// can say whether it accepts what we build, so that assertion is worth
+// this container.
+//
+// @param dir   Directory the hello-world example is copied into.
+// @param lask  The lask binary to drive.
+// @complete dir @dir
+// @complete lask @file
+colon_dir(--dir = path_join([get_env_or("RUNNER_TEMP", "/tmp"), "colon:dir"]), --lask = built_lask()): String = do {
+  $[#local] mkdir -p #{dir} && cp -R example/01-projects/01-hello-world/. #{dir}/
+  // A task never pulls its image (spec 10.3): `lask sync` pulls it and
+  // pins its digest in lask.lock.json first.
+  $[#local] cd #{dir} && #{lask} sync
+  out = $[#local] cd #{dir} && #{lask} run cowsay-hello Lask 2>&1
+  // The captured stream also carries the trace, and the trace echoes
+  // the command — so a bare `Hello, Lask!` matches even when nothing
+  // ran. The framed form is drawn by cowsay and appears only when the
+  // container produced it.
+  if (!contains(out, "< Hello, Lask! >")) {
+    fail(error(1, "cowsay-hello did not draw its greeting"))
+  }
+  out
+}
+
+// Drive lask on one container engine: pull and pin, build a recipe,
+// run with run options, read and write files, pass a variable by name,
+// and stop an abandoned container (spec 10.10).
+//
+// The fake client of the Haskell tests can only say what lask asked;
+// this says what the engine did with it. Not part of `ci all`, which
+// needs only Docker: CI runs it once for each of podman and nerdctl.
+//
+// @param engine  docker, podman or nerdctl.
+// @param lask    The lask binary to drive.
+// @complete engine docker podman nerdctl
+// @complete lask @file
+// @example lask run smoke engine podman
+engine(engine: String, --lask = built_lask()): String = do {
+  bin = absolute(lask)
+  absolute(engine)
+  tmp = trim($[#local]{ mktemp -d })
+  try {
+    $[#local] cp -R example/01-projects/01-hello-world #{tmp}/hello && cp -R example/02-language/04-environments #{tmp}/envs && cp -R tasks/smoke/engine #{tmp}/own
+    // Runs lask in one of the projects just copied.
+    drive = \(project: String, args: String) ->
+      $*[#local] cd #{tmp}/#{project} && LASK_CONTAINER_ENGINE=#{engine} SMOKE_TOKEN=s3cr3t #{bin} #!{args}
+    report([
+      // A registry image: pulled and pinned by sync, then run.
+      expect("sync pulls and pins", "1 image (", drive("hello", "sync")),
+      expect("a pinned image runs", "< Hello, #{engine}! >", drive("hello", "run cowsay-hello #{shell_quote(engine)}")),
+      expect("envs list finds it", "present", drive("hello", "envs list")),
+      // A recipe, built by sync, and run options of every kind.
+      expect("sync pulls and builds", "3 images (", drive("envs", "sync")),
+      expect("the recipe image runs", "\"built\":\"jq-1.8.2\"", drive("envs", "eval tool-versions")),
+      expect("lask cmd runs a declared command", "jq-1.8.2", drive("envs", "cmd jq --version")),
+      expect("sync pins a fresh image", "lask.lock.json updated", drive("own", "sync")),
+      expect("write_file and read_file in a container", "\"kept\"", drive("own", "eval files")),
+      check("the file is in the base directory", file_exists("#{tmp}/own/note.txt", #local), "no note.txt"),
+      expect("run options reach the engine", "Read-only file system", drive("own", "eval sealed-write")),
+      expect("a variable passed by name arrives", "token=s3cr3t", drive("own", "eval token")),
+      expect("the loser of a race is killed", "killed", drive("own", "eval raced")),
+      no_container_left(engine)
+    ])
+  } finally {
+    // What a container wrote as root may not be ours to remove.
+    $[#local] rm -rf #{tmp} 2>/dev/null || true
+  }
+}
+
+internal no_container_left(engine: String): Bool = do {
+  $[#local] sleep 2
+  names = $[#local] #{engine} ps --format '{{.Names}}'
+  left = filter(lines(names), \(n: String) -> starts_with(n, "lask-"))
+  check("no container is left running", is_empty(left), join(left, " "))
+}
+
+// Drive the generated completion scripts through bash, zsh and fish.
+//
+// The scripts are shell code, so the only place their quoting and word
+// splitting can be checked is a shell, where the Haskell tests cannot
+// see them. Every case completes this repository's own main.lask. The
+// shells are the host's, since they run the lask binary built for it;
+// one that is missing is skipped, not failed.
+//
+// @param lask  The lask binary whose scripts are tested.
+// @complete lask @file
+completion(--lask = built_lask()): String = do {
+  bin = absolute(lask)
+  tmp = trim($[#local]{ mktemp -d })
+  try {
+    report(flatten([
+      installed("bash") ? completes_in_bash(bin, tmp) : [],
+      installed("zsh") ? completes_in_zsh(bin, tmp) : [],
+      installed("fish") ? completes_in_fish(bin, tmp) : []
+    ]))
+  } finally {
+    $[#local] rm -rf #{tmp}
+  }
+}
+
+internal completes_in_bash(lask: String, tmp: String): Array<Bool> = do {
+  script = "#{tmp}/lask.bash"
+  $[#local] #{lask} completion bash > #{script}
+  complete = \(words: Array<String>) ->
+    $*[#local] PATH=#{dirname(lask)}:"$PATH" bash --norc tasks/smoke/completion.bash #{script} lask #!{join(map(words, shell_quote), " ")}
+  [
+    expect("bash: syntax", "", $*[#local]{ bash -n #{script} }),
+    expect("bash: completes groups", "test", complete(["run", ""])),
+    expect("bash: completes function names", "doctest", complete(["run", "test", ""])),
+    expect("bash: completes keyword parameters", "--output", complete(["run", "install", "--"])),
+    expect("bash: completes command words", "uname", complete(["cmd", ""])),
+    // bash splits --opt=value at the '='; the script has to put it back.
+    expect("bash: rejoins --opt=value", "main.lask", complete(["check", "--module", "=", "ma"]))
+  ]
+}
+
+internal completes_in_zsh(lask: String, tmp: String): Array<Bool> = do {
+  script = "#{tmp}/_lask"
+  $[#local] #{lask} completion zsh > #{script}
+  complete = \(words: Array<String>) ->
+    $*[#local] PATH=#{dirname(lask)}:"$PATH" zsh -f tasks/smoke/completion.zsh #{script} #!{join(map(words, shell_quote), " ")}
+  [
+    expect("zsh: syntax", "", $*[#local]{ zsh -n #{script} }),
+    expect("zsh: completes groups", "test", complete(["run", ""])),
+    expect("zsh: completes function names with descriptions", "doctest:Run the doctests", complete(["run", "test", ""])),
+    expect("zsh: completes keyword parameters", "--output", complete(["run", "install", "--"])),
+    expect("zsh: completes command words", "uname", complete(["cmd", ""])),
+    expect("zsh: falls back to files where nothing is known", "FILES", complete(["run", "install", ""]))
+  ]
+}
+
+internal completes_in_fish(lask: String, tmp: String): Array<Bool> = do {
+  script = "#{tmp}/lask.fish"
+  $[#local] #{lask} completion fish > #{script}
+  // `complete -C` runs the completion machinery without a terminal.
+  complete = \(line: String) ->
+    $*[#local] PATH=#{dirname(lask)}:"$PATH" fish --no-config -c 'source $argv[1]; complete -C $argv[2]' #{script} #{line}
+  [
+    expect("fish: syntax", "", $*[#local]{ fish --no-execute #{script} }),
+    expect("fish: completes groups", "test", complete("lask run ")),
+    expect("fish: completes function names", "doctest", complete("lask run test ")),
+    expect("fish: completes keyword parameters", "--output", complete("lask run install --")),
+    expect("fish: completes command words", "uname", complete("lask cmd "))
+  ]
+}
+
+internal installed(shell: String): Bool = do {
+  found = $*[#local] command -v #{shell}
+  if (found.code != 0) { log("skip #{shell} is not installed") }
+  found.code == 0
+}
+
+// Whether a command succeeded with its stdout or stderr holding a text.
+internal expect(label: String, needle: String, r: CommandResult): Bool =
+  check(label, r.code == 0 && (contains(r.stdout, needle) || contains(r.stderr, needle)), "no '#{needle}' in (exit #{r.code}):\n#{r.stdout}#{r.stderr}")
+
+// One check of a smoke test. A failed one is logged and the rest still
+// run; `report` fails for them all.
+internal check(label: String, passed: Bool, detail: String): Bool = do {
+  log(passed ? "ok   #{label}" : "FAIL #{label}: #{detail}")
+  passed
+}
+
+internal report(checks: Array<Bool>): String = do {
+  failed = size(filter(checks, \(passed: Bool) -> !passed))
+  if (failed > 0) {
+    fail(error(1, "#{failed} of #{size(checks)} checks failed"))
+  }
+  "#{size(checks)} checks passed"
+}

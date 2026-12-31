@@ -1126,6 +1126,7 @@ Module loading unit:
 
 Import path resolution:
 
+- A module is at most 16,777,216 characters long. Reading stops there, so that a file with no end (`/dev/zero`) is an error rather than a check that does not finish.
 - An `ImportPath` starting with `./` or `../` is a local import. It is resolved relative to the directory of the importing module.
 - Any other `ImportPath` (a bare path) is an external import. It must consist of exactly one path segment, which must be a dependency name declared in the project file (see "External dependencies" below); otherwise it is a static error (`E-MODULE-UNRESOLVED`).
 - If the dependency is a single `.lask` file, the dependency name is the module path (e.g. `import { send } from "notify"`).
@@ -1264,7 +1265,7 @@ Lock file:
 - `images` records the container images the resolved graph requires (10.3). A key is `#` followed by the image: a registry reference as written in its head (6.7) (`#alpine:3.20`), or the path of a recipe's Dockerfile relative to the base directory, written without a leading `./` (`#infra/Dockerfile` for the head `#./infra/Dockerfile`). A recipe written in a dependency is keyed by its path under `.lask/deps` (Fetching and verification, below), which holds the dependency's content hash, so the recipes of two dependencies never share a key unless they are the same content. A recipe built with no network is keyed with `(build_network = "none")` after its path (10.3).
 - A registry reference is recorded once for the whole graph, whichever module writes it: one reference names one image wherever it appears, and resolving it when a command runs (10.4) needs nothing but the reference. Its entry holds the reference as written (`ref`) and the digest it is pinned to (`digest`).
 - The egress proxy (10.12) is recorded as a registry reference written with its digest, when the program requires it.
-- An entry that no image of the program references any more is dropped when the images are next materialized.
+- An entry that no image of the program references any more is dropped when the images of the whole program are next materialized.
 - `commands` records, for each command word declared on the image that `sync` probes (11.7), whether the image provides it: `"present"` or `"missing"`. A word that was not probed has no key, and an entry with none has no `commands`. Any other value is a static error (`E-MODULE-LOCK-STALE`).
 
 Consistency:
@@ -1384,7 +1385,12 @@ Keyword arguments:
 - The name of a keyword argument must match a keyword parameter name of the callee (the declaration parameter information of 7.5). Unknown names, naming of positional or variadic parameters, and duplicate bindings to the same parameter are static errors (`E-TYPE-KEYWORD`).
 - Keyword arguments can be used only when the callee resolves statically to a function declaration or a lambda expression. Calls that resolve only to a value of function type (7.5) cannot consult the declaration parameter information, so they accept only positional arguments, and all keyword parameters are completed with their default values.
 - A function declaration or lambda expression with a required keyword parameter therefore cannot become a function value: a call through the value could not bind it. Referring to such a declaration other than as the callee of a call (`map(xs, f)`, `g = f`, `ns.f` as an argument), and writing such a lambda anywhere but as the callee of a call, is a static error (`E-TYPE-KEYWORD`). A pipe (`x |> f`) is a call that gives no keyword arguments, so piping into such a function is a static error as well.
-- A recursive call of a function with a required keyword parameter binds it like any other call. Since the declaration is still being checked, its parameter information is taken from its annotations: every keyword parameter with a default must then have a type annotation, and a recursive call otherwise is a static error (`E-TYPE-KEYWORD`).
+- A recursive call binds its arguments like any other call of a declaration: keyword arguments, defaults and variadic collection included. Since the declaration is still being checked, the type of a keyword parameter is taken from its annotation. One with a default and no annotation takes the type of its default (4.3), which is not known yet: a recursive call that gives it is a static error (`E-TYPE-KEYWORD`), and one that leaves it to its default is not.
+
+  ```lask
+  count(n: Number, --found: Number = 0): Number = n == 0 ? found : count(n - 1, found = found + 1)
+  total(...xs: Array<Number>, --acc: Number = 0): Number = is_empty(xs) ? acc : total(acc = acc + sum(xs))
+  ```
 - Keyword arguments may be written in any order (e.g. `f(1, c = 3, b = 2)`).
 
 Variadic parameters:
@@ -1970,11 +1976,24 @@ Here `run` is a core function (15.5), which the command sugar refers to whatever
 
 Escaping:
 
-- A hole substitutes its value as text: the shell expands what is substituted to exactly the stringified value (6.2), and never parses it as shell source. Which escaping that takes depends on the shell quoting the hole is written in, determined from the literal text of the command string before it with the POSIX rules for backslash, `'...'` and `"..."` (a `\` outside single quotes escapes the next character):
+- A hole substitutes its value as text: the shell expands what is substituted to exactly the stringified value (6.2), and never parses it as shell source. Which escaping that takes depends on the shell quoting the hole is written in, read from the literal text of the command string with the POSIX rules, comments, here-documents, expansions and command substitutions included:
   - Outside quotes, the value is substituted as one shell word, as `shell_quote` writes it (15.5): `$ cp #{src} dist/` copies the file `src` names, whatever characters it holds.
   - Inside `"..."`, each `\`, `"`, `$` and `` ` `` of the value is preceded by `\`: `$ echo "hello, #{name}"` prints the name.
-  - Inside `'...'`, each `'` of the value is written `'\''`: `$ sh -c 'grep -q "^#{name}:" /etc/passwd'`.
-- A hole in `$(...)` or backquotes is escaped for the quoting in force where the substitution is written; the shell's own reparsing of the substitution is not followed.
+  - Inside `'...'`, each `'` of the value is written `'\''`: `$ grep -q '^#{name}:' /etc/passwd`.
+  - Inside `"..."`, where the value would continue what is before it, a `$` or a variable's name (`"$HOME#{suffix}"`), and inside `"..."` in a command substitution, the quotes are closed for the value and reopened: `"$HOME"'<value>'""`.
+- `$(...)` is read as a script of its own, so a hole in it is escaped for the quoting it has there, whatever quotes the substitution is in: in `"$(basename #{path})"` the hole is outside quotes. So is a substitution in backquotes, where each `\`, `$` and `` ` `` of the escaped value is preceded by a further `\`, which the shell removes.
+- Where no escaping keeps a value from being read as something else, or the shells differ on where the construct before it ends, a hole is a static error (`E-TYPE-COMMAND-SYNTAX`) that says why. These are a hole:
+  - in a comment, which a newline of the value would end;
+  - in a here-document, which a line of the value could end;
+  - in an arithmetic expression, `$((...))`, `((...))` or `$[...]`, which the shell evaluates;
+  - in a parameter expansion `${...}`;
+  - in `$'...'`, and after one that holds a backslash;
+  - right after an unquoted `$`, or after a `\` that would escape the value's first character;
+  - in backquotes inside backquotes;
+  - in a command substitution, or after it, once it holds a comment, a here-document or a `case` before the hole; and after an arithmetic or parameter expansion, or a here-document, whose end cannot be told.
+
+  A shell variable carries the value to most of them: `$ v=#{text}; cat <<EOF` with `$v` in the document.
+- What a program does with an argument is not followed. One that parses its argument as a program of its own reads the value in it as such: in `$ sh -c 'echo #{x}'`, the inner shell runs what `x` holds. Give the value as an argument of its own, `$ sh -c 'echo "$1"' sh #{x}`, or in `env`.
 - A raw hole `#!{e}` is substituted without escaping, so the shell parses the value: `$ go build #!{flags}` passes each flag in `flags` as a word of its own. It is written with its own delimiter, not with a function, so that what the shell parses is visible where the hole is written: no expression inside an ordinary hole, whatever function it calls, is substituted unescaped. Because the shell parses the value, a value from outside the program (an argument, a file, a command's output) must not reach a raw hole: it would run what it contains.
 - The escaping is POSIX shell escaping, which the shell of every environment reads (10.2).
 - Only holes of a command execution expression are escaped. A string passed to `run` (15.5) is a command line as it is, so a value interpolated into it is quoted with `shell_quote` where it needs to be.
@@ -2513,7 +2532,7 @@ The evaluation procedure for `f(a1, ..., an)` is as follows.
 
 1. Evaluate `f` and confirm that it is a function closure.
 2. Evaluate the arguments from left to right in written order (positional arguments, followed by keyword arguments in written order).
-3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5).
+3. Bind positional arguments to the positional parameters in declaration order, bind those exceeding the number of positional parameters as array elements of the variadic parameter (preserving evaluation order), and bind keyword arguments to keyword parameters whose names match (7.5). When `f` is called only as a function value, nothing is collected: the array of the variadic parameter is the one positional argument given for it (6.1).
 4. The default-value expression of a keyword parameter is evaluated only when the corresponding argument is not given.
 5. Check each parameter whose type is refined against its contract (4.7), in declaration order. A value that breaks one fails the call (`E-RUNTIME-REFINEMENT`) before the body is evaluated.
 6. Evaluate the function body in the extended environment, check the result against the contract of a refined result type, and return it.
@@ -3012,15 +3031,20 @@ The host running Lask is a POSIX system, such as Linux or macOS. Windows is not 
 - `container`: execution inside a container, run by the container engine of 10.10, whichever it is
   - The image is named by the head of the environment expression (6.7), in one of two forms.
     - **Registry reference**: `#<reference>`, an image in a registry. It may carry a registry, a tag or a digest, or none of them: a bare repository name names its `latest`. Whatever a reference names upstream, the lock pins the image it resolved to when it was materialized (10.3), so a reference that moves upstream does not move a run.
-    - **Recipe**: `#./<path>`, a Dockerfile, with the image options `context`, naming its build context, and `build_args`, supplying the build arguments the recipe hash covers (10.3). `context` defaults to the directory containing the Dockerfile. `context` and `build_args` given to a registry reference are static errors (`E-TYPE-ENV-CONSTRUCT`), because there is then no build for them to reach.
-  - Image options: `platform` (`String`) for either form, and `context` (`String`), `build_args` (`Map<String, String>`) and `build_network` (`"none"` or `"default"`, 10.3) for a recipe. They decide which image is materialized and run: `platform` selects a variant of a multi-platform image, or the platform a recipe is built for. They are given only in a head's own argument list, as literals containing no interpolation (6.7), so that the set of images a program uses is determinable by reading its source (10.3).
+    - **Recipe**: `#./<path>`, a Dockerfile, with the image options `context`, naming its build context, `inputs`, naming the files of it the build is given, and `build_args`, supplying the build arguments the recipe hash covers (10.3). `context` defaults to the directory containing the Dockerfile. `context`, `inputs` and `build_args` given to a registry reference are static errors (`E-TYPE-ENV-CONSTRUCT`), because there is then no build for them to reach.
+  - Image options: `platform` (`String`) for either form, and `context` (`String`), `inputs` (`Array<String>`), `build_args` (`Map<String, String>`) and `build_network` (`"none"` or `"default"`, 10.3) for a recipe. They decide which image is materialized and run: `platform` selects a variant of a multi-platform image, or the platform a recipe is built for. They are given only in a head's own argument list, as literals containing no interpolation (6.7), so that the set of images a program uses is determinable by reading its source (10.3).
+  - `inputs` lists the files and directories a build is given, as paths relative to `context` that do not leave it (`E-TYPE-ENV-CONSTRUCT`). The build sees them, at those paths, and nothing else of the context: a `COPY` of a file that is not among them fails, and a recipe without `inputs` builds from its Dockerfile alone.
+    - A directory stands for every file under it, except what is in a directory named `.git`; `"."` is the whole context. An empty directory is not given.
+    - A symbolic link is given as a link, never followed. A path that reaches an input through a link leading out of the context is refused.
+    - Of a file's mode, only whether its owner may execute it is kept.
+    - A `.dockerignore` has no effect unless it is an input itself.
   - The Dockerfile and `context` are relative to the directory of the module in which the expression is written, and must resolve inside the tree of that module. A path escaping that tree is a static error (`E-TYPE-ENV-CONSTRUCT`). A recipe is therefore covered by the module's content hash (Chapter 5) and cannot be altered without invalidating the pin.
   - Both keep naming the same file wherever the environment is later used: from a module that imports it, or from a project that depends on the tree. A library can therefore ship the recipes of its environments beside them.
   - Run options configure the container. They are given to `runnable` (15.5), or in braces after a head (6.7), and make a `Runnable`. Implementations may provide further run options (e.g. `memory`, `cpus`); an unknown option name must be a static error (7.7).
   - A run option takes any expression of its type, like an argument anywhere else. It is resolved when a command runs.
   - The order options are written in is not part of the value. Two runnables with the same image and the same options set are structurally equal (8.8), so dispatch does not see them as two environments (10.9).
   - A run option must not be able to unsettle what this chapter fixes elsewhere: the image, the process launch method, the mount of the base directory beyond moving it and narrowing what it permits (10.5), the streams (9.1, 11.8), or the rule that images are materialized only by `sync` (10.3). An option that would override one of those is outside what may be provided.
-  - Notation examples: `#alpine:3.12`, `#./infra/Dockerfile(context = ".")`, `#node:24.21.0-alpine3.24(platform = "linux/amd64")`; with run options, `#alpine:3.12{ memory: "4g" }`, `runnable(e, memory = "4g")`
+  - Notation examples: `#alpine:3.12`, `#./infra/Dockerfile(context = ".")`, `#./Dockerfile(inputs = ["package.json", "package-lock.json"])`, `#node:24.21.0-alpine3.24(platform = "linux/amd64")`; with run options, `#alpine:3.12{ memory: "4g" }`, `runnable(e, memory = "4g")`
 
 The run options this implementation provides:
 
@@ -3090,8 +3114,12 @@ Materialization:
 - A reference written with a digest (`#alpine@sha256:...`) pins itself: it is recorded with that digest.
 - A reference with `platform` is pulled for that platform. The digest the lock records is the one the reference resolves to, which for a multi-platform image is that of its index and covers every platform; the same reference used with several platforms is one lock entry, materialized once per platform.
 - The pin moves only when the program does. Writing another reference — a new tag — materializes a new image; the same tag pointing somewhere new upstream changes nothing until its entry is removed from the lock.
-- A recipe is built, for its `platform` if one is given. The resulting image is tagged `lask/<recipe hash>`, the recipe hash being the 64 lower-case hexadecimal digits of a SHA-256 that covers the contents of the Dockerfile, the path of the build context, the declared build arguments, the platform, and a build with no network (below). A changed recipe therefore yields a different image and cannot reuse a cached one. The tag names no dependency: a recipe in a dependency has a context path under `.lask/deps` that holds the dependency's content hash (Chapter 5), so two dependencies share an image only when their recipes are the same content.
-- Builds are performed with no host mount other than the declared context, without privileged mode, and without host networking.
+- A recipe is built, for its `platform` if one is given. Two hashes, each the 64 lower-case hexadecimal digits of a SHA-256, tell it apart:
+  - The recipe hash covers the recipe as declared: the contents of the Dockerfile, the path of the build context, the paths of the `inputs`, the declared build arguments, the platform, and a build with no network (below). The lock records it, as `lask/<recipe hash>`.
+  - The image is tagged `lask/<image hash>`, the image hash covering the recipe hash and the contents of the `inputs`: the path of each file, whether it is executable, and its bytes. What is hashed is what the build is given (10.2).
+  - A changed recipe or a changed input therefore yields a different image and cannot reuse a cached one, in the same project or in another. An input that changes does not make the lock stale, since the project's own version control pins it: `run` then reports the image missing (`E-IO-IMAGE-MISSING`) until `sync` builds it, and `sync --frozen` builds it.
+  - The recipe hash names no dependency: a recipe in a dependency has a context path under `.lask/deps` that holds the dependency's content hash (Chapter 5), so two dependencies share an image only when their recipes are the same content.
+- Builds are performed with no host mount, with a context that holds the declared inputs only (10.2), without privileged mode, and without host networking.
 - What a build's steps reach is the network the engine gives a build, unless the recipe is given `build_network = "none"`, which builds it with no network at all. A recipe a dependency writes builds as it is written, so what a project's builds may reach is read in its recipes, and `sync`'s summary and `envs list` show a recipe built with no network as `(no network)`. A build cannot be given `egress` (10.12): an engine places a build's steps on no network Lask makes, so it is reached either without a network or with the engine's own.
 - A recipe built with no network is an image of its own: its hash covers that too, so an image a build with the network made is never taken for one, and its lock entry is keyed `#<Dockerfile>(build_network = "none")`. A recipe built with the default network hashes as it did before `build_network` was covered, whether it gives `"default"` or nothing.
 
@@ -3368,7 +3396,9 @@ Resolution:
 - A use whose environment or static options depend on a parameter of the declaration it is written in is **parametric**. It is resolved at each call of the declaration from the argument given there, or the default of a keyword parameter not given, by the same rules; an argument that is a parameter of the calling declaration leaves it parametric in that one, so resolution proceeds outward through the calls.
 - A call of a parameter of function type — directly, or by a built-in function that calls the function it is given — reaches the uses of the argument given at each call: those of a lambda, of a top-level function named, or, for a parameter of the calling declaration, those resolved further out.
 - A use that reaches the function invoked by `run` or `eval` (11.2) still parametric is resolved from the command line, before anything is evaluated: the arguments given there, and the defaults of the keyword parameters not given. A parameter of type `Environment` or `Runnable` takes its default, since none can be given there (11.2).
+- A call that comes back to a function being resolved is resolved again with what it gives the parameters: each can then be what either call gives it, and is static only where both give the same value, until a call adds nothing.
 - A function whose uses are parametric, referenced other than by a call or as an argument of a call of a top-level function — stored in a value, returned, or given to a built-in function — leaves them unresolved where they would be resolved. When a constraint covers them, the reference is `E-TYPE-WITHIN-UNPROVEN`: the function is to be called by name. A constraint covers them both where the function is covered and where a covered declaration reaches a top-level value the function is stored in (`r = { go: run_in }` called as `r.go(e)`); a local binding of it is followed to its calls as any local binding is.
+- A built-in function that uses an environment (Uses, above) named other than by a call — bound to a name (`f = run`), stored in a value, returned, or given to a function — is not followed to what it is called with. When a constraint covers the reference, it is `E-TYPE-WITHIN-UNPROVEN`, whichever components the constraint bounds: the function is to be called by name, in a lambda where a function is wanted. Under `runs: false` it is `E-TYPE-WITHIN-EXCEEDED`.
 
 Secret flow:
 
@@ -3382,7 +3412,7 @@ Secret flow:
   - a call of a top-level function carries what its result expressions carry, with its parameters given what the arguments of that call carry, as a parametric use is resolved;
   - a call of a built-in function carries what any of its arguments does, and a parameter of a lambda given to one carries what the other arguments do;
   - except that the functions a table of variables is built with keep what each entry carries: `merge` keeps the entries of both tables, the later winning; `from_entries` of `entries` of a table, filtered or not, keeps that table's entries, one filtered out included; `reduce` over an array that is statically empty is its initial value; and `cast` keeps what its argument carries. The entries of a table that is static are known as well.
-- An expression whose static type is `Bool`, `Number`, `Null` or `Void` carries nothing, whatever it is built from: what it can tell of a secret is not the secret.
+- An expression whose static type is `Bool`, `Number`, `Null` or `Void` carries nothing, whatever it is built from: what it can tell of a secret is not the secret. A program can still work out a secret from such answers, by comparing it piece by piece: `secrets` bounds where a secret is given, and is not a proof that nothing about it is.
 - The result of a use carries nothing: what a command writes, or a file holds, is not followed.
 - The `secrets` component of a use is what the expressions it is given carry: the options of its environment, as resolved above, and its command string or its arguments. It is **unresolved** when its environment is, or when one of these expressions calls a function value that is not resolved, which may carry anything. A secret given in a table of `env` whose keys are not static still reaches the use by the channel `env`.
 - What depends on a parameter is resolved at each call, from what the argument carries, as a parametric use is. A parameter of the function invoked by `run` or `eval` carries nothing unless it is `!!`-marked: the command line gives a secret only to a parameter that says it takes one.
@@ -3605,7 +3635,7 @@ lask envs files [--module <path>] [--verbose] [<function>]
 lask envs network [--module <path>] [<function>]
 lask envs access [--module <path>] [<function>]
 lask envs secrets [--module <path>] [<function>]
-lask sync [--module <path>] [--frozen] [--prune]
+lask sync [--module <path>] [--frozen] [--prune] [<function>]
 lask deps list [--module <path>]
 lask deps graph [--module <path>] [<name>] [--depth <n>]
 lask deps add <name> (--git <url> [--rev <rev>] | --url <url>) [--module <path>]
@@ -3689,7 +3719,7 @@ Argument decoding modes:
 - `--arg-decode auto`: JSON if interpretable as JSON, otherwise `String`.
 - The default when unspecified is `auto`.
 - Decoding applies to the values of both positional and keyword arguments.
-- JSON with a number beyond the range of `Number` (4.1), such as `1e400`, is `E-CLI-USAGE` under `json` and under `auto` alike: it is JSON, and `auto` does not take it as the `String` it is spelled as.
+- JSON with a number beyond the range of `Number` (4.1), such as `1e400`, or with an object that has a key more than once (13.1), is `E-CLI-USAGE` under `json` and under `auto` alike: it is JSON, and `auto` does not take it as the `String` it is spelled as.
 
 Type conformance rules:
 
@@ -3813,7 +3843,7 @@ Columns:
 
 - `ENVIRONMENT`: the head, in the notation of 6.7 (`#local`, `#alpine:3.20`, `#./infra/Dockerfile`). A registry reference used with a `platform` lists the platforms it is used with, `native` for the daemon's own. The content-hash directory of a cached dependency in a path is shown as `…`.
 - `KIND`: `local`, `registry` or `recipe`.
-- `PINNED`: what the lock resolves it to: the digest of a registry reference, the content-addressed tag of a recipe, shown to its first twelve hexadecimal digits (`sha256:be7c8de0160a`, `lask/b61fd44bd7eb`). `—` when there is nothing to resolve or the lock does not pin it yet.
+- `PINNED`: what the lock resolves it to: the digest of a registry reference, or the content-addressed tag of the image a recipe builds (10.3), shown to its first twelve hexadecimal digits (`sha256:be7c8de0160a`, `lask/b61fd44bd7eb`). `—` when there is nothing to resolve or the lock does not pin it yet.
 - `REQUIRED BY`: where each head naming it is written: the module — a file of the project by its path, a dependency by its name — and the declaration, or the command word of the entry module whose environment it is; `(default --<name>)` when the head is the default of a keyword parameter (10.3). A head that dispatch copies into a command string (10.9) is shown where it is written. Two are shown, and how many more.
 - `STATUS`: `ok` for `local`; for a `container` environment `present`, `missing (lask sync)`, `not pinned (lask sync)`, or `?` when the daemon cannot be reached.
 
@@ -4251,7 +4281,7 @@ Output destination and exit codes:
 Syntax:
 
 ```text
-lask sync [--module <path>] [--frozen] [--prune]
+lask sync [--module <path>] [--frozen] [--prune] [<function>]
 ```
 
 Rules (modules):
@@ -4268,7 +4298,7 @@ Rules (images):
 - `sync` materializes every image the program requires (10.3): every head reachable from the entry module, in the root project or in any dependency. Registry references are pulled and verified against their locked digest, and recipes are built, each for its `platform` if one is given.
 - An image named only in a dependency's declarations that nothing reachable references is neither materialized nor recorded in the lock. The lock entry of an image nothing references any more is dropped.
 - When any image fails to materialize, the images recorded in the lock are left as they were: no pin is added, replaced or dropped, and the summary reports the lock file unchanged (or updated for its modules only). A failed `sync` therefore never costs a pin that still worked.
-- Images are content-addressed, so an image whose registry digest or recipe hash is unchanged is not re-materialized.
+- Images are content-addressed, so an image whose registry digest or image hash (10.3) is unchanged is not re-materialized.
 - The images are materialized after the modules, since reading the program needs its modules; a program that does not compile keeps its modules synced and reports the static error. A project that declares no dependency still has its images materialized.
 - When the program requires the egress proxy (10.12), `sync` materializes it with the other images and records it in the lock under its reference.
 - `sync` executes no command inside the resulting containers, except the probe below.
@@ -4276,7 +4306,7 @@ Rules (images):
 Rules (command probes):
 
 - After the images are materialized, `sync` probes the command words of every declaration whose words are probed (Chapter 5), in every module the program loads, whose image materialized: in a container of the image, run with the run options its environment evaluated to and the base directory mounted as for a command (10.5), `/bin/sh` reports for each word whether `command -v` finds it. Words declared on one image with different run options are probed in a container per set of options, and a word any of them finds is present. The result is recorded in the image's lock entry as `commands`.
-- An image whose lock entry is unchanged and already records every word declared on it is not probed again.
+- An image whose lock entry is unchanged and already records every word declared on it is not probed again, unless it is a recipe with `inputs`, whose contents the lock entry does not cover (10.3).
 - A word the image does not provide is reported as `E-IO-COMMAND-MISSING`, naming the word, the image and the declaration, and `sync` exits with `3`. The images and their pins are still recorded, and so is the word as `"missing"`, so that `run` refuses the commands that use it (Chapter 5) until the declaration or the image is corrected.
 - An image whose `/bin/sh` cannot be started provides none of its words: lask runs every command string through it (10.2), so each is recorded as `"missing"`, and the diagnostic says so.
 - A probe that cannot be run for another reason, such as an engine that stops answering, records nothing for that image and is reported as the failure it is (`E-IO-ENV-RESOLVE`).
@@ -4285,7 +4315,11 @@ Rules (command probes):
 General rules:
 
 - Apart from `deps add`, which fetches the source it records (11.5), `sync` is the only subcommand permitted to access the network or to start an image build. All other subcommands resolve modules and images exclusively from the cache and the lock file, except that `repl` may pull an image (10.3).
-- `sync` takes no selector: it always brings the whole program in line.
+- Without `<function>`, `sync` brings the whole program in line. With it, only the images are limited, to those used on the call graph reachable from that function, by the rules of `envs list` (11.4), the egress proxy included when a runnable on it is given `egress`; a job that runs one task then waits for no image of another. It names a function the command line can call, as `run` takes it (11.2), and is resolved once the modules are synced, since reading the program needs them.
+  - The modules are synced as without it, all of them.
+  - The lock entries of the images the function does not use are left as they are, those nothing references any more included.
+  - An image it uses is probed for every command word declared on it, whichever declaration uses the word, so its lock entry is the one `sync` without a function writes.
+  - That the lock is out of date on the images it does not use is still told, as far as it can be without the container engine: an image the program requires that has no entry, a recipe whose recipe hash is not the one recorded, or an entry the program does not require. It is a warning, and under `--frozen` it is `E-MODULE-LOCK-STALE`, before any image is materialized. What takes the engine to tell, a digest or a command word of such an image, is left to `sync` without a function.
 - `--frozen` fails instead of writing the lock file when resolution would change it — its modules or its images (`E-MODULE-LOCK-STALE`). It is the intended form for continuous integration: it asserts that the committed lock is what resolution produces. With `--prune`, a dependency it would remove is such a change, and nothing is written.
 
 Progress and the summary:
@@ -4491,7 +4525,7 @@ lask fmt --stdin [--check]
 Targets:
 
 - Each `<path>` is a file, or a directory whose `.lask` files are formatted, recursively. Without one, the target is the directory of the entry module (`--module`, default the `main.lask` found as 11.1 describes): the whole project.
-- A directory whose name begins with `.` is not entered — among them `.lask`, where external dependencies are cached (11.5) — and neither is a symbolic link to a directory.
+- A directory whose name begins with `.` is not entered — among them `.lask`, where external dependencies are cached (11.5). A symbolic link found in a directory is not followed, to a file or to a directory: what it leads to is formatted where it is, and may be outside the project. A `<path>` that is itself a link is taken as what it leads to.
 - With `--stdin`, standard input is formatted to standard output instead, and no `<path>` may be given.
 
 What changes, and what does not:
@@ -5160,6 +5194,8 @@ An implementation must include at least the following when reporting an error.
 - `traceId`: the identifier of 12.5, when available
 - `location`: line and column, or span, where possible. Lines and columns count from 1. A column counts characters (Unicode scalar values): a tab, a wide character such as `字` and a character outside the Basic Multilingual Plane such as `😀` are each one column. `lsp serve` (11.1) gives a position in the UTF-16 code units the Language Server Protocol counts, in which only a character outside the Basic Multilingual Plane differs, as two.
 
+- In text output, a diagnostic writes no control character but a newline and a tab, since what it quotes may come from outside the program and would act on the terminal: a color sequence (`ESC [ ... m`) is left out, a carriage return is written `\r`, or left out before a newline, and any other as `\xNN`. JSON output escapes them as JSON does.
+
 Additional requirements related to types and names:
 
 - For type mismatches, include `expected` and `actual`.
@@ -5748,7 +5784,7 @@ JSON conversion rules of `from_json` / `decode`:
 - JSON boolean -> `Bool`
 - JSON null -> `Null`
 - JSON array -> array value (elements have these rules applied recursively)
-- JSON object -> a record, whose fields are the object's keys. `cast` (and a type head of `case`, 6.4) accepts it as a `Map<String, T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two, and as a `Map<Number, T>` when every key is the text of a number.
+- JSON object -> a record, whose fields are the object's keys. An object that has a key more than once, at any depth, is `E-IO-DATA-DECODE` (13.1). `cast` (and a type head of `case`, 6.4) accepts it as a `Map<String, T>` as well as a `Record<...>`, by the rule below, so a program sees no difference between the two, and as a `Map<Number, T>` when every key is the text of a number.
 - Tagged metadata representations (objects with a `$type` field) are also not treated specially, and are converted as ordinary objects under the above rules. Restoration of `Void`, `Environment`, and `FunctionRef` is not performed (round-trip rules of 13.1).
 
 Type migration via `cast`:

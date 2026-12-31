@@ -1,0 +1,40 @@
+// Installing the lask built from this checkout.
+
+import { envs, install_path } from "./shared.lask"
+
+// Build lask and install the binary.
+//
+// @param output  Directory the binary is installed into.
+// @param env     Environment to build in ("local" or "docker").
+// @complete env @keys envs
+// @complete output @dir
+install(--output = install_path, --env: String = "local") = do {
+  if (env == "local") {
+    $[#local] stack --local-bin-path #{output} install
+  } else {
+    build_on_docker(output = output)
+  }
+}
+
+// Build in the docker environment and move the binary into place.
+//
+// Only supported on Linux hosts, because the container build shares
+// the host's work directory.
+//
+// @param output  Directory the binary is moved into.
+// @complete output @dir
+build_on_docker(--output = install_path) = do {
+  host_os = $[#local] uname -s
+  if (host_os != "Linux\n") {
+    fail({ code: 1, message: "install on docker is only supported on Linux." })
+  } else {
+    $[envs["docker"]] stack --local-bin-path . install --allow-different-user
+    $[#local] mv ./lask #{output}/lask
+  }
+}
+
+// Remove the installed binary.
+//
+// @param output  Directory the binary was installed into.
+// @complete output @dir
+uninstall(--output = install_path) = $[#local] rm #{output}/lask

@@ -25,6 +25,15 @@ codeOf _ = Nothing
 
 spec :: Spec
 spec = do
+  describe "json (spec 13.1, 15.8)" $ do
+    it "refuses an object that has a key twice, at any depth" $
+      map
+        (codeOf . decodeFormat "json")
+        ["{\"a\":1,\"a\":1}", "[0,{\"b\":{\"c\":[],\"d\":{},\"c\":2}}]", "{\"a\":{\"x\":1},\"\\u0061\":2}"]
+        `shouldBe` replicate 3 (Just EIoDataDecode)
+    it "takes the same key in different objects" $
+      decodeFormat "json" "{\"a\":{\"a\":1},\"b\":[{\"a\":2},{\"a\":3}]}"
+        `shouldBe` Right (vmap [("a", vmap [("a", VNumber 1)]), ("b", varr [vmap [("a", VNumber 2)], vmap [("a", VNumber 3)]])])
   describe "yaml (spec 15.8)" $ do
     it "decodes scalars by the same rules as JSON" $
       decodeFormat "yaml" "name: lask\nport: 8080\ndebug: true\n"

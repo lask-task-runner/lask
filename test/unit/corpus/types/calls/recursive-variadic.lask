@@ -1,0 +1,4 @@
+// A recursive call collects variadic arguments as any other call does (6.1, 7.5).
+total(...xs: Array<Number>, --acc: Number = 0): Number = is_empty(xs) ? acc : total(acc = acc + sum(xs))
+pair(...xs: Array<Number>): Number = size(xs) == 2 ? sum(xs) : pair(1, 2)
+array(...xs: Array<Number>): Number = is_empty(xs) ? 0 : array(drop(xs, 1)) // expect: E-TYPE-MISMATCH
