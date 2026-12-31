@@ -27,7 +27,7 @@ spec = describe "Language.Lask.Prover.Affix" $ do
 -- statement is asked to be true, and false, of the pins.
 agrees :: (String -> [Part] -> T.Text) -> (String -> String -> Bool) -> Property
 agrees f holds =
-  withMaxSuccess 300 . forAll needles $ \needle -> forAll pieces $ \ps ->
+  withNumTests 300 . forAll needles $ \needle -> forAll pieces $ \ps ->
     let terms = ["|p" <> T.pack (show i) <> "|" | i <- [0 .. length ps - 1 :: Int]]
         asParts = [if lit then Lit s else Term t | ((lit, s), t) <- zip ps terms]
         script = T.unlines $
