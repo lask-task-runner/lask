@@ -49,6 +49,7 @@ library
       Language.Lask.Builtins.Path
       Language.Lask.Builtins.Regex
       Language.Lask.Builtins.Shell
+      Language.Lask.Builtins.ShellHoles
       Language.Lask.Builtins.Sig
       Language.Lask.CommandSchema
       Language.Lask.Confirm

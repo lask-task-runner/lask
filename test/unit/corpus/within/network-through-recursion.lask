@@ -1,0 +1,5 @@
+// An environment made by a function that calls itself.
+make(net: String, n: Number): Runnable =
+  n > 0 ? make("bridge", n - 1) : #alpine:3.22.2{ network: net }
+t(): String within { outbound: false } =
+  $[make("none", 1)] true  // expect: E-TYPE-WITHIN-UNPROVEN

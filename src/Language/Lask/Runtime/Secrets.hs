@@ -84,7 +84,7 @@ registerSecret (SecretRegistry ref) value
   | T.null value = pure ()
   | otherwise = atomicModifyIORef' ref (\vs -> (value : quoted <> fragments <> vs, ()))
   where
-    quoted = nub [e | e <- map (`shellEscape` value) [QuoteSingle, QuoteDouble], e /= value]
+    quoted = nub [e | f <- [id, shellEscape InBackquotes], e <- map f (value : map (`shellEscape` value) [QuoteSingle, QuoteDouble]), e /= value]
     fragments
       | T.any (== '\n') value =
           filter ((>= minLineLength) . T.length) (map (T.dropWhileEnd (== '\r')) (T.lines value))

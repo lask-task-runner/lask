@@ -272,6 +272,9 @@ data UseKind
   | -- | A top-level function named other than by a call, through
     -- which the uses it leaves to its parameters are not followed.
     UseEscape Key
+  | -- | A built-in function that uses an environment, named other
+    -- than by a call: what it is called with is not followed.
+    UseNamed Text
   deriving (Show, Eq, Ord)
 
 -- | One use of an environment (spec 10.11): where it is written, what
@@ -390,7 +393,29 @@ passedFrom call v =
 fsFunctions :: [Text]
 fsFunctions = ["read_file", "write_file", "file_exists", "remove_file", "make_dir", "list_dir", "glob"]
 
-type Walk = State (Map (Key, Maybe [(Text, AVal)]) [UseSite])
+-- | What a walk remembers.
+data WalkState = WalkState
+  { -- | The uses of the declarations walked, by what they were given.
+    wsMemo :: Map WalkKey [UseSite],
+    -- | The uses found so far of those being walked that a call may
+    -- come back to.
+    wsFound :: Map WalkKey [UseSite],
+    -- | Those a call has come back to.
+    wsRead :: Set WalkKey
+  }
+
+-- | A declaration, what its parameters are bound to (nothing when it is
+-- walked on its own), and the keyword parameters left at their
+-- defaults, which it evaluates.
+type WalkKey = (Key, Maybe [(Text, AVal)], Set Text)
+
+type Walk = State WalkState
+
+-- | A declaration being walked, and what its parameters are bound to.
+data Walking = Walking {wkKey :: WalkKey, wkBinds :: Map Text AVal}
+
+startWalk :: WalkState
+startWalk = WalkState Map.empty Map.empty Set.empty
 
 -- | Every use of an environment reachable from the entry module, or
 -- with a declaration, from it (spec 11.4), with the constraints that
@@ -406,44 +431,121 @@ collectUseSites cons core scope = walkRoots cons core roots
 walkRoots :: Constraints -> CoreProgram -> [Key] -> [UseSite]
 walkRoots cons core roots =
   Set.toList . Set.fromList $
-    evalState (concat <$> mapM (\k -> maybe (pure []) (walkOne k) (Map.lookup k (cpDecls core))) roots) Map.empty
+    evalState (concat <$> mapM (\k -> maybe (pure []) (walkOne k) (Map.lookup k (cpDecls core))) roots) startWalk
   where
     -- A declaration with a class bound runs only as specialized (spec
     -- 4.6), and each specialization is a declaration walked as any.
     walkOne k cd
       | isTemplate cd = pure []
-      | otherwise = walkDecl cons core [] [] Nothing k cd Nothing
+      | otherwise = walkDecl cons core [] [] Nothing k cd Nothing (keywordsOf cd)
+
+-- | The keyword parameters of a declaration.
+keywordsOf :: CoreDecl -> Set Text
+keywordsOf cd = case coreF (cdCore cd) of
+  CLam lam -> Set.fromList (map fst (lamKeywords lam))
+  _ -> Set.empty
 
 -- | A declaration, walked with what a call binds its parameters to, or
 -- on its own. Walks are remembered by what they were given, except a
 -- function value, which is not compared by what it closes over; what
 -- is remembered is what the declaration reaches from itself, and the
 -- declarations it is reached through (@outer@, innermost first) are
--- added to each use as it is returned. @guard@ is every declaration
--- being walked, which a call of one does not walk again.
+-- added to each use as it is returned. @omitted@ is the keyword
+-- parameters the call leaves at their defaults.
+--
+-- @guard@ is every declaration being walked, innermost first. A call
+-- that comes back to one may bind its parameters to something else, so
+-- it is walked again with what either call binds them to, until a call
+-- adds nothing ('widen'); that call reaches what the declaration has
+-- been found to reach, and the walk is repeated while that grows.
 --
 -- @self@ is the key the declaration is found by, which tells the
 -- specializations of one with a class bound apart (spec 4.6): they
 -- share the name the source gives it, which a use is reported by.
-walkDecl :: Constraints -> CoreProgram -> [Key] -> [Key] -> Maybe (Key, Span) -> Key -> CoreDecl -> Maybe [(Text, AVal)] -> Walk [UseSite]
-walkDecl cons core guard outer at self cd given = map (liftSite cons outer at) <$> do
-  let key = (cdModule cd, cdName cd)
-      memoKey = (self, given)
-      remembered = all (null . avFuns . snd) (maybe [] id given)
-  memo <- if remembered then gets (Map.lookup memoKey) else pure Nothing
-  case memo of
-    Just found -> pure found
-    Nothing -> do
-      if remembered then modify' (Map.insert memoKey []) else pure ()
-      found <- case coreF (cdCore cd) of
+walkDecl :: Constraints -> CoreProgram -> [Walking] -> [Key] -> Maybe (Key, Span) -> Key -> CoreDecl -> Maybe [(Text, AVal)] -> Set Text -> Walk [UseSite]
+walkDecl cons core guard outer at self cd given omitted =
+  map (liftSite cons outer at) <$> case earlier of
+    [] -> enter (self, given, omitted) binds0
+    w : _
+      | binds == wkBinds w, left == omittedOf w -> do
+          modify' (\st -> st {wsRead = Set.insert (wkKey w) (wsRead st)})
+          gets (Map.findWithDefault [] (wkKey w) . wsFound)
+      | length earlier >= maxReturns -> pure [unfollowed]
+      | otherwise -> enter (self, Just (Map.toAscList binds), left) binds
+      where
+        binds = Map.unionWith widen (wkBinds w) binds0
+        left = Set.union (omittedOf w) omitted
+  where
+    key = (cdModule cd, cdName cd)
+    earlier = [w | w <- guard, let (k, _, _) = wkKey w, k == self]
+    omittedOf w = let (_, _, o) = wkKey w in o
+    binds0 = case coreF (cdCore cd) of
+      CLam lam -> maybe (rootBinds core cd lam) Map.fromList given
+      _ -> Map.empty
+    -- Values widen in a few steps, so this is not reached; were it, the
+    -- uses would be left unresolved rather than unseen.
+    maxReturns = 32 :: Int
+    unfollowed = UseSite (fst key) (snd key) (coreSpan (cdCore cd)) UseCommand Set.empty True False (coveringsOf cons key) [] key [] Map.empty
+
+    enter wk@(_, g, left) binds = do
+      -- A function value is not compared by what it closes over.
+      let remembered = all (null . avFuns . snd) (maybe [] id g)
+      memo <- if remembered then gets (Map.lookup wk . wsMemo) else pure Nothing
+      maybe (repeated wk left binds remembered []) pure memo
+
+    -- What is remembered while the uses found so far are short of all
+    -- of them is dropped with them.
+    repeated wk left binds remembered found = do
+      before <- gets wsMemo
+      modify' (\st -> st {wsFound = Map.insert wk found (wsFound st), wsRead = Set.delete wk (wsRead st)})
+      new <- body wk left binds
+      back <- gets (Set.member wk . wsRead)
+      let merged = if back then settleSites key (found <> new) else new
+      if back && length merged > length found
+        then do
+          modify' (\st -> st {wsMemo = before})
+          repeated wk left binds remembered merged
+        else do
+          modify' $ \st ->
+            st
+              { wsMemo = if remembered then Map.insert wk merged (wsMemo st) else wsMemo st,
+                wsFound = Map.delete wk (wsFound st),
+                wsRead = Set.delete wk (wsRead st)
+              }
+          pure merged
+
+    body wk left binds = do
+      let walking = Walking wk binds : guard
+      case coreF (cdCore cd) of
         CLam lam -> do
-          let binds = maybe (rootBinds core cd lam) Map.fromList given
-          defaults <- concat <$> mapM (walk cons core (self : guard) [key] key binds) [d | (k, Just d) <- lamKeywords lam, maybe True (notElem k . map fst) given]
-          body <- walk cons core (self : guard) [key] key binds (lamBody lam)
-          pure (defaults <> body)
-        _ -> walk cons core (self : guard) [key] key Map.empty (cdCore cd)
-      if remembered then modify' (Map.insert memoKey found) else pure ()
-      pure found
+          defaults <- concat <$> mapM (walk cons core walking [key] key binds) [d | (k, Just d) <- lamKeywords lam, k `Set.member` left]
+          (defaults <>) <$> walk cons core walking [key] key binds (lamBody lam)
+        _ -> walk cons core walking [key] key Map.empty (cdCore cd)
+
+-- | The uses of a declaration that calls itself, directly or not: one
+-- reached only by going round again is the same use, and is kept only
+-- when nothing shorter reaches it.
+settleSites :: Key -> [UseSite] -> [UseSite]
+settleSites key us = Map.elems firsts <> Map.elems (Map.withoutKeys rounds (Set.map fst (Map.keysSet firsts)))
+  where
+    firsts = Map.fromListWith (\_ a -> a) [((bare u, take 1 (usCalls u)), u) | u <- us, not (again u)]
+    rounds = Map.fromListWith (\_ a -> a) [(bare u, u) | u <- us, again u]
+    again u = case usCalls u of
+      [] -> False
+      _ : more -> (usModule u, usDecl u) == key || key `elem` map fst more
+    bare u = (u {usUnder = [], usPath = [], usCalls = []}, Set.fromList (usUnder u))
+
+-- | What a parameter can be when either of two calls gives it. The
+-- first is what an earlier call gave, and is the result when the second
+-- adds nothing to it.
+widen :: AVal -> AVal -> AVal
+widen old new = joinV old new {avTargets = Set.filter (\t -> plain t `Set.notMember` known) (avTargets new), avFlow = flow}
+  where
+    known = Set.map plain (avTargets old)
+    plain t = t {tVia = Nothing, tSecrets = Map.map unplaced (tSecrets t)}
+    unplaced f = f {flSecrets = Map.map (\cr -> cr {crVia = Nothing}) (flSecrets f)}
+    -- A secret both give keeps the call that first gave it.
+    flow = (avFlow new) {flSecrets = Map.mapWithKey (\sc cr -> if sc `Map.member` flSecrets (avFlow old) then cr {crVia = Nothing} else cr) (flSecrets (avFlow new))}
 
 -- | A use a declaration reaches, as reached through the declarations
 -- that lead to it.
@@ -475,13 +577,13 @@ rootBinds core cd lam =
     here = (cdModule cd, cdName cd)
     keywordTypes = maybe [] spKeywords (cdParams cd)
     kwRoot k d = case (lookup k keywordTypes, d) of
-      (Just t, Just dc) | holdsEnv t -> reach core here Set.empty Map.empty dc
+      (Just t, Just dc) | holdsEnv t -> reach core here Map.empty Map.empty dc
       _ -> paramV
 
 -- | The uses an expression reaches. @scope@ is the declarations the
 -- walk of the remembered declaration has entered, innermost first,
 -- which a lambda a parameter holds adds its own to.
-walk :: Constraints -> CoreProgram -> [Key] -> [Key] -> Key -> Map Text AVal -> Core -> Walk [UseSite]
+walk :: Constraints -> CoreProgram -> [Walking] -> [Key] -> Key -> Map Text AVal -> Core -> Walk [UseSite]
 walk cons core guard scope here binds c = case coreF c of
   CApp (Core _ (CVar (BuiltinRef "run"))) (envC : rest) kws -> do
     inner <- concat <$> mapM go (envC : rest <> map snd kws)
@@ -510,10 +612,7 @@ walk cons core guard scope here binds c = case coreF c of
         let env = value envC
             binds' = Map.fromList [(x, if x == box then env else unknownV) | x <- lamPositional lam]
         outer <- go envC
-        inner <-
-          if (p, n) `elem` guard
-            then pure []
-            else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList binds'))
+        inner <- walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList binds')) (keywordsOf callee)
         pure (use UseSession env Map.empty : outer <> inner)
   -- A call of a top-level function: its body, with what this call
   -- gives its parameters. A function given as an argument is bound,
@@ -535,10 +634,7 @@ walk cons core guard scope here binds c = case coreF c of
     | Just callee <- Map.lookup (p, n) (cpDecls core),
       CLam lam <- coreF (cdCore callee) -> do
         args <- concat <$> mapM go [a | a <- pos <> map snd kws, not (namesFunction a)]
-        inner <-
-          if (p, n) `elem` guard
-            then pure []
-            else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
+        inner <- walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee (Just (Map.toAscList (callBinds core here (call c) Map.empty binds lam pos kws))) (omittedBy callee kws)
         pure (args <> inner)
   -- A call of a function a parameter or a binding holds: the body of
   -- each function it may be, with what this call gives it.
@@ -556,15 +652,20 @@ walk cons core guard scope here binds c = case coreF c of
         let escape = case coreF (cdCore callee) of
               CLam _ -> [use (UseEscape (p, n)) unknownV Map.empty]
               _ -> []
-        inner <- if (p, n) `elem` guard then pure [] else walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee Nothing
+        inner <- walkDecl cons core guard scope (Just (here, coreSpan c)) (p, n) callee Nothing (keywordsOf callee)
         pure (escape <> inner)
+  -- A built-in function that uses an environment, named other than by
+  -- one of the calls above: bound, stored, or given to a function.
+  CVar (BuiltinRef n)
+    | n `elem` ("run" : "with_container" : fsFunctions) -> pure [use (UseNamed n) dynV Map.empty]
   CLam lam -> walkLam noFlow lam
   CDo stmts -> walkStmts binds stmts
   _ -> concat <$> mapM go (coreChildren c)
   where
     go = walk cons core guard scope here binds
-    value = reach core here Set.empty binds
+    value = reach core here Map.empty binds
     call e = Via (fst here) (snd here) (coreSpan e)
+    omittedBy callee kws = keywordsOf callee `Set.difference` Set.fromList (map fst kws)
     isLam a = case coreF a of
       CLam _ -> True
       _ -> False
@@ -601,23 +702,22 @@ walk cons core guard scope here binds c = case coreF c of
     callFun pos kws f = case f of
       FunTop k
         | Just callee <- Map.lookup k (cpDecls core),
-          CLam lam <- coreF (cdCore callee),
-          k `notElem` guard ->
-            walkDecl cons core guard scope (Just (here, coreSpan c)) k callee (Just (Map.toAscList (callBinds core here (call c) Set.empty binds lam pos kws)))
+          CLam lam <- coreF (cdCore callee) ->
+            walkDecl cons core guard scope (Just (here, coreSpan c)) k callee (Just (Map.toAscList (callBinds core here (call c) Map.empty binds lam pos kws))) (omittedBy callee kws)
       FunTop _ -> pure []
       FunLam lam closure origin -> do
-        let given = callBinds core here (call c) Set.empty binds lam pos kws
+        let given = callBinds core here (call c) Map.empty binds lam pos kws
         walk cons core guard (if origin `elem` scope then scope else origin : scope) origin (Map.union given closure) (lamBody lam)
     walkStmts _ [] = pure []
     walkStmts bs (CSBind x e : more) = do
       a <- walk cons core guard scope here bs e
-      b <- walkStmts (Map.insert x (boundValue core here Set.empty bs x e) bs) more
+      b <- walkStmts (Map.insert x (boundValue core here Map.empty bs x e) bs) more
       pure (a <> b)
     walkStmts bs (CSExpr e : more) = (<>) <$> walk cons core guard scope here bs e <*> walkStmts bs more
 
 -- | What a call binds the parameters of the function it calls to: the
 -- arguments it gives, and the defaults of those it leaves.
-callBinds :: CoreProgram -> Key -> Via -> Set Key -> Map Text AVal -> Lam -> [Core] -> [(Text, Core)] -> Map Text AVal
+callBinds :: CoreProgram -> Key -> Via -> Seen -> Map Text AVal -> Lam -> [Core] -> [(Text, Core)] -> Map Text AVal
 callBinds core here call seen binds lam pos kws =
   let -- An argument the rules leave unresolved is still static when it
       -- only computes, as an option is (spec 10.11): a record of an
@@ -636,10 +736,14 @@ callBinds core here call seen binds lam pos kws =
         given
         (lamKeywords lam)
 
+-- | The declarations being read, each with what its parameters are
+-- bound to.
+type Seen = Map Key (Map Text AVal)
+
 -- | What an expression can be (spec 10.11, Resolution), and what it
 -- carries: nothing, where its type is one that can tell nothing of a
 -- secret (Secret flow).
-reach :: CoreProgram -> Key -> Set Key -> Map Text AVal -> Core -> AVal
+reach :: CoreProgram -> Key -> Seen -> Map Text AVal -> Core -> AVal
 reach core here seen binds c
   | scalarResult core c = v {avFlow = noFlow}
   | otherwise = v
@@ -649,7 +753,7 @@ reach core here seen binds c
 -- | What a binding of @x@ to @e@ binds it to: a binding through
 -- @mark_secret@ originates a secret named by it (spec 10.11, Secret
 -- flow), as a parameter when it rebinds one (6.10).
-boundValue :: CoreProgram -> Key -> Set Key -> Map Text AVal -> Text -> Core -> AVal
+boundValue :: CoreProgram -> Key -> Seen -> Map Text AVal -> Text -> Core -> AVal
 boundValue core here seen binds x e = case coreF e of
   CApp (Core _ (CVar (BuiltinRef "mark_secret"))) [inner] [] ->
     let kind = case (coreF inner, coreF . cdCore <$> Map.lookup here (cpDecls core)) of
@@ -705,7 +809,7 @@ scalarResult core c = case coreF c of
   where
     scalar t = t `elem` [TyBool, TyNumber, TyNull, TyVoid]
 
-reachRaw :: CoreProgram -> Key -> Set Key -> Map Text AVal -> Core -> AVal
+reachRaw :: CoreProgram -> Key -> Seen -> Map Text AVal -> Core -> AVal
 reachRaw core here seen binds c = case coreF c of
   CNull -> staticV SNull
   CBool b -> staticV (SBool b)
@@ -744,25 +848,37 @@ reachRaw core here seen binds c = case coreF c of
   -- A value checked against a refinement is the value: where the check
   -- fails, nothing after it runs (spec 4.7), so no use is reached.
   CCheck a _ _ -> go a
+  -- Named rather than called, it marks what is not followed from here.
+  CVar (BuiltinRef "mark_secret") -> originates (Secret (fst here) (snd here) "" SecretCall (coreSpan c)) unknownV
   CVar (LocalRef x) -> Map.findWithDefault unknownV x binds
   CVar (TopRef p n)
     | Just cd <- Map.lookup (p, n) (cpDecls core) -> case coreF (cdCore cd) of
         -- A function as a value carries what its body does, which a
         -- call of it may return.
         CLam lam
-          | (p, n) `Set.member` seen -> unknownV {avFuns = [FunTop (p, n)]}
-          | otherwise -> unknownV {avFuns = [FunTop (p, n)], avFlow = avFlow (reach core (p, n) (Set.insert (p, n) seen) Map.empty (lamBody lam))}
+          | (p, n) `Map.member` seen -> unknownV {avFuns = [FunTop (p, n)]}
+          | otherwise -> unknownV {avFuns = [FunTop (p, n)], avFlow = avFlow (reach core (p, n) (Map.insert (p, n) Map.empty seen) Map.empty (lamBody lam))}
         _
-          | (p, n) `Set.member` seen -> unknownV
+          | (p, n) `Map.member` seen -> unknownV
           | otherwise -> topValue (p, n) cd
   CLam lam -> unknownV {avFuns = [FunLam lam binds here], avFlow = avFlow (reach core here seen (foldr Map.delete binds (lamPositional lam <> map fst (lamKeywords lam))) (lamBody lam))}
   CApp (Core _ (CVar (TopRef p n))) pos kws
     | Just cd <- Map.lookup (p, n) (cpDecls core),
-      CLam lam <- coreF (cdCore cd),
-      (p, n) `Set.notMember` seen ->
-        let seen' = Set.insert (p, n) seen
-            call = Via (fst here) (snd here) (coreSpan c)
-         in evaluated c (reach core (p, n) seen' (callBinds core here call seen binds lam pos kws) (lamBody lam))
+      CLam lam <- coreF (cdCore cd) ->
+        let call = Via (fst here) (snd here) (coreSpan c)
+            given = callBinds core here call seen binds lam pos kws
+            result bs = reach core (p, n) (Map.insert (p, n) bs seen) bs (lamBody lam)
+            arguments = unionV (map go (pos <> map snd kws))
+         in case Map.lookup (p, n) seen of
+              Nothing -> evaluated c (result given)
+              -- A call that comes back to a function being read: it
+              -- gives what the arguments do, and an environment made
+              -- from them, unless they add nothing to an earlier call's.
+              Just before
+                | returnsEnv cd, wider /= before -> joinV arguments (result wider)
+                | otherwise -> arguments
+                where
+                  wider = Map.unionWith widen before given
   CIndex _ (Core _ (CVar (TopRef p n))) (Core _ (CStrLit k))
     | Just e <- entry (p, n) k -> go e
   CDot (Core _ (CVar (TopRef p n))) k
@@ -774,6 +890,9 @@ reachRaw core here seen binds c = case coreF c of
   _ -> unionV (map go (coreChildren c))
   where
     go = reach core here seen binds
+    returnsEnv cd = case cdType cd of
+      TyFun _ t -> holdsEnv t
+      _ -> True
     -- An option the rules above leave unresolved is still static when
     -- evaluating it can do nothing but compute (spec 10.11).
     evaluated o v
@@ -803,8 +922,8 @@ reachRaw core here seen binds c = case coreF c of
     -- secret named by it.
     topValue key cd = case coreF (cdCore cd) of
       CApp (Core _ (CVar (BuiltinRef "mark_secret"))) [inner] [] ->
-        originates (Secret (fst key) (snd key) (snd key) SecretValue (coreSpan (cdCore cd))) (reach core key (Set.insert key seen) Map.empty inner)
-      _ -> reach core key (Set.insert key seen) Map.empty (cdCore cd)
+        originates (Secret (fst key) (snd key) (snd key) SecretValue (coreSpan (cdCore cd))) (reach core key (Map.insert key Map.empty seen) Map.empty inner)
+      _ -> reach core key (Map.insert key Map.empty seen) Map.empty (cdCore cd)
     -- What a run option carries, by channel: a value of @env@ by the
     -- name of its variable, when the table is a literal.
     optionFlows k v
@@ -1352,6 +1471,7 @@ siteFindings core u = case usKind u of
   where
     unknownEnv cv
       | conRuns (cvConstraint cv) == Just [] = Exceeds "runs" (usedHere (usKind u))
+      | UseNamed n <- usKind u = Unproven ("function " <> n)
       | otherwise = Unproven "environment"
     usedHere k = case k of
       UseFile _ _ -> "a filesystem function uses an environment here"
@@ -1373,6 +1493,8 @@ siteFindings core u = case usKind u of
       let (code, msg) = case f of
             Exceeds k what -> (ETypeWithinExceeded, what <> ", which " <> renderCovering cv <> " of " <> coveredLabel cv <> " does not allow (" <> k <> ")")
             Unproven "environment" -> (ETypeWithinUnproven, "the environment here is not known without running the program, so " <> renderCovering cv <> " of " <> coveredLabel cv <> " cannot be shown to hold")
+            Unproven k
+              | Just n <- T.stripPrefix "function " k -> (ETypeWithinUnproven, "'" <> n <> "' is named as a value, so what it is called with is not followed and " <> renderCovering cv <> " of " <> coveredLabel cv <> " cannot be shown to hold; call it by name")
             Unproven k -> (ETypeWithinUnproven, "'" <> option k <> "' is not known here without running the program, so " <> renderCovering cv <> " of " <> coveredLabel cv <> " cannot be shown to hold")
        in withNote ("reached through " <> T.intercalate " → " (usPath u <> [usDecl u | lastMay (usPath u) /= Just (usDecl u)]) <> ", at " <> location (usSpan u)) $
             withNote ("the constraint is at " <> location (cvSpan cv)) $
@@ -1408,10 +1530,10 @@ checkInvocation cons core key args = case Map.lookup key (cpDecls core) of
         let given = Map.fromList [(n, staticV v) | (n, v) <- args]
             binds =
               foldl
-                (\acc (k, d) -> if Map.member k acc then acc else Map.insert k (maybe unknownV (reach core key Set.empty acc) d) acc)
+                (\acc (k, d) -> if Map.member k acc then acc else Map.insert k (maybe unknownV (reach core key Map.empty acc) d) acc)
                 given
                 (lamKeywords lam)
-            found = evalState (walkDecl cons core [] [] Nothing key cd (Just (Map.toAscList binds))) Map.empty
+            found = evalState (walkDecl cons core [] [] Nothing key cd (Just (Map.toAscList binds)) (keywordsOf cd `Set.difference` Set.fromList (map fst args))) startWalk
          in map (withNote "with the arguments the command line gives, and the defaults of those it does not") (settle (concatMap (siteFindings core) found))
   _ -> []
 
@@ -1422,7 +1544,7 @@ checkCommandEnv cons core declaring word env =
   case Map.lookup declaring cons of
     Just (m, _)
       | cvs@(_ : _) <- filter (bounds . cvConstraint) m ->
-          let v = reach core (declaring, "") Set.empty Map.empty env
+          let v = reach core (declaring, "") Map.empty Map.empty env
               site = UseSite declaring ("command \"" <> word <> "\"") (coreSpan env) UseCommand (avTargets v) (avDyn v) (avParam v) cvs [] (declaring, "") [] Map.empty
            in settle (siteFindings core site)
     _ -> []

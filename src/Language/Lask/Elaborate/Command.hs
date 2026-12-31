@@ -76,11 +76,12 @@ elabCommand ::
   [TextPart] ->
   TC (Core, Type)
 elabCommand ctx path locals sp stream mEnv parts = do
-  (cmdCore, _) <- first escapeCommand <$> elabString ctx path locals sp parts
+  ((cmdCore, refused), _) <- first escapeCommand <$> elabString ctx path locals sp parts
   -- The shell syntax is checked before dispatch (6.6), whose own
   -- reading cannot segment a string with an open region.
   let reading = readShell parts
   checkShellSyntax sp reading
+  checkHoles sp refused
   (envCore, shownEnv, viaWords) <- case mEnv of
     Just envExpr -> do
       (c, t) <- infer ctx path locals envExpr
@@ -131,6 +132,15 @@ checkShellSyntax sp reading = case srProblem reading of
   Just (psp, why) ->
     abort . diag ETypeCommandSyntax (if psp == NoSpan then sp else psp) $
       "this command is not valid shell syntax: " <> why
+
+-- | A hole stands where its value can be escaped to reach the command
+-- as text (6.6).
+checkHoles :: Span -> [(Span, Text)] -> TC ()
+checkHoles sp refused = case refused of
+  [] -> pure ()
+  (at, why) : _ ->
+    abort . diag ETypeCommandSyntax (if at == NoSpan then sp else at) $
+      "a value cannot be written " <> why
 
 -- Command declarations and dispatch (spec ch. 5, 10.9) -----------------------
 
