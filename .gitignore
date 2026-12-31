@@ -7,7 +7,7 @@
 *~
 .lask/
 
-# Tour video: what doc/assets/pv/render.mjs writes, and its dependencies
+# The video: what doc/assets/pv/render.mjs writes, and its dependencies
 doc/assets/pv/node_modules/
 doc/assets/pv/frames/
 doc/assets/pv/stills/
