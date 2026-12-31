@@ -370,7 +370,7 @@ test-suite lask-e2e
       test/support
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      QuickCheck >=2.14 && <3
+      QuickCheck >=2.18 && <3
     , aeson >=2.0 && <3
     , aeson-pretty >=0.8 && <1
     , array >=0.5 && <1
@@ -508,7 +508,7 @@ test-suite lask-unit
       test/support
   ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      QuickCheck >=2.14 && <3
+      QuickCheck >=2.18 && <3
     , aeson >=2.0 && <3
     , aeson-pretty >=0.8 && <1
     , array >=0.5 && <1

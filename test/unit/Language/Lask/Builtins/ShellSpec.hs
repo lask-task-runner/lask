@@ -49,9 +49,9 @@ holes = go 0
 -- | The command a string with holes runs as when each has this value,
 -- or why it does not run.
 filled :: String -> Text -> Either Text Text
-filled template v = T.concat <$> mapM part atoms
+filled command v = T.concat <$> mapM part atoms
   where
-    atoms = holes template
+    atoms = holes command
     places = holePlaces atoms :: Map Int Place
     part a = case a of
       Lit c -> Right (T.singleton c)

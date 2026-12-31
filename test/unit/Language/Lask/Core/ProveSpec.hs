@@ -27,7 +27,7 @@ import Test.QuickCheck.Monadic (assert, monadicIO, monitor, run)
 spec :: Spec
 spec = describe "proveDecl" $ do
   it "proves only what holds of every value, and refutes only what holds of none" $
-    withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
+    withNumTests 150 . property $ \(Program param body predicate) -> monadicIO $ do
       let src = programOf param body predicate
           tried = samplesOf param
       verdicts <- run (verdictsOf src)
@@ -40,7 +40,7 @@ spec = describe "proveDecl" $ do
         _ -> True
 
   it "proves only what holds of every array built, and refutes only what holds of none" $
-    withMaxSuccess 150 . property $ \(Iteration src tried) -> monadicIO $ do
+    withNumTests 150 . property $ \(Iteration src tried) -> monadicIO $ do
       verdicts <- run (verdictsOf src)
       outcomes <- run (mapM (outcome src) tried)
       monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
@@ -51,7 +51,7 @@ spec = describe "proveDecl" $ do
         _ -> True
 
   it "proves of a reduce only what holds of every array reduced" $
-    withMaxSuccess 200 . property $ \(Reduce src tried) -> monadicIO $ do
+    withNumTests 200 . property $ \(Reduce src tried) -> monadicIO $ do
       verdicts <- run (verdictsOf src)
       outcomes <- run (mapM (outcome src) tried)
       monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
@@ -62,7 +62,7 @@ spec = describe "proveDecl" $ do
         _ -> True
 
   it "knows of the string and array built-ins only what holds when run" $
-    withMaxSuccess 300 . property $ \(Builtins src tried) -> monadicIO $ do
+    withNumTests 300 . property $ \(Builtins src tried) -> monadicIO $ do
       verdicts <- run (verdictsOf src)
       outcomes <- run (mapM (outcome src) tried)
       monitor (counterexample (T.unpack src) . counterexample (show (verdicts, zip tried outcomes)))
@@ -73,7 +73,7 @@ spec = describe "proveDecl" $ do
         _ -> True
 
   it "shows only values under which the check fails when run" $
-    withMaxSuccess 150 . property $ \(Program param body predicate) -> monadicIO $ do
+    withNumTests 150 . property $ \(Program param body predicate) -> monadicIO $ do
       let src = programOf param body predicate
       verdicts <- run (verdictsOf src)
       case verdicts of

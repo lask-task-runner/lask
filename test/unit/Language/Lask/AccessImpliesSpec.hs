@@ -15,20 +15,20 @@ spec :: Spec
 spec = do
   describe "implies" $ do
     it "is exact: it fails only where the first admits a use the second does not" $
-      withMaxSuccess 2000 . property $ \(Con a) (Con b) ->
+      withNumTests 2000 . property $ \(Con a) (Con b) ->
         let admitted = [u | u <- witnesses a b, within a u]
             counter = [u | u <- admitted, not (within b u)]
          in counterexample (show counter) (implies a b === null counter)
 
     it "is sound on any use" $
-      withMaxSuccess 2000 . property $ \(Con a) (Con b) (Use u) ->
+      withNumTests 2000 . property $ \(Con a) (Con b) (Use u) ->
         -- Most pairs are not implied, so this is a plain implication
         -- rather than a precondition that would discard them.
         let ok = not (implies a b && within a u) || within b u
          in counterexample (show u) ok
 
     it "is reflexive and transitive" $
-      withMaxSuccess 1000 . property $ \(Con a) (Con b) (Con c) ->
+      withNumTests 1000 . property $ \(Con a) (Con b) (Con c) ->
         implies a a .&&. (implies a b && implies b c ==> implies a c)
 
     it "compares secrets by the names they give" $ do
@@ -45,7 +45,7 @@ spec = do
       admitsNothing [noConstraint {conRuns = Just [ProfileLocal]}, noConstraint {conRuns = Just [ProfileContainer]}] `shouldBe` True
 
     it "agrees with the uses that fit every term" $
-      withMaxSuccess 2000 . property $ \(Con a) (Con b) ->
+      withNumTests 2000 . property $ \(Con a) (Con b) ->
         admitsNothing [a, b] === null [u | u <- witnesses a b, within a u, within b u]
 
 within :: Constraint -> AccessSet -> Bool

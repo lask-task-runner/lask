@@ -103,7 +103,7 @@ spec = do
       observedAccess "/p" Nothing [] ["run", "--network", "a", "--network", "b", "alpine"] `shouldSatisfy` isLeft'
 
     it "agrees with the static reading of the same run options" $
-      withMaxSuccess 300 . property $ \(Opts opts) (Con c) -> ioProperty $
+      withNumTests 300 . property $ \(Opts opts) (Con c) -> ioProperty $
         withSystemTempDirectory "lask-guard" $ \dir -> do
           mapM_ (createDirectoryIfMissing True . (dir </>)) ["src", "dist/x", ".git"]
           static <- pure (targetAccess (Target (HeadRegistry "alpine" Nothing) (Map.map (Known . toS) (Map.filter (/= VNull) opts)) Nothing Map.empty))
